@@ -1,0 +1,898 @@
+/* Moteur radio de la carte : implémente radio.h.
+ *
+ *  tâche radio : USB/C100, FIC (services, heure), MSC → superframes → AU → tampon différé ; scan
+ *  tâche audio : tampon différé → FAAD2 → PCM → SAI ; PAD (DLS, DL+, diaporama) au moment de
+ *                l'écoute, pour que l'écran suive le son ; sonnerie de secours ; montée du volume.
+ *
+ * L'interface n'appelle que les fonctions radio_* : les commandes passent par une file vers la
+ * tâche radio, l'état se lit par copie sous verrou.
+ */
+#include "radio.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "audio_out.h"
+#include "c100.h"
+#include "clock.h"
+#include "dab.h"
+#include "log.h"
+#include "neaacdec.h"
+#include "queue.h"
+#include "semphr.h"
+#include "settings.h"
+#include "slide.h"
+#include "stations.h"
+#include "task.h"
+#include "timeshift.h"
+#include "tones.h"
+#include "usbh_c100.h"
+
+/* ------------------------------------------------------------------------------------------ */
+/* État partagé                                                                               */
+
+typedef enum { CMD_PLAY, CMD_STOP, CMD_SCAN, CMD_SCAN_CANCEL, CMD_TIMESYNC } cmd_type_t;
+typedef struct {
+    cmd_type_t type;
+    uint16_t sid;
+    bool reset;
+} cmd_t;
+
+static QueueHandle_t cmdq;
+static SemaphoreHandle_t st_lock;
+static radio_status_t status;
+
+static volatile bool scan_cancel;
+static volatile bool tone_on;
+static volatile uint8_t tone_id;
+static volatile bool tone_restart;
+
+/* Son superposé (minuteur, essai) */
+static volatile bool ov_on, ov_restart;
+static volatile uint8_t ov_tone;
+static volatile uint32_t ov_until;     /* échéance en ticks, 0 = sans fin */
+static volatile bool paused;
+static volatile bool new_station;      /* la tâche audio doit repartir de zéro */
+static volatile bool playing;          /* flux DAB+ en cours d'écriture dans le tampon différé */
+
+/* Volume et montée progressive (tâche audio) */
+static volatile uint8_t volume = 30;
+static volatile bool muted;
+static volatile uint8_t fade_target;
+static volatile uint32_t fade_start, fade_ms;
+
+#define LOCK() xSemaphoreTake(st_lock, portMAX_DELAY)
+#define UNLOCK() xSemaphoreGive(st_lock)
+
+/* Format compact d'une AU dans le tampon différé : index dans cette table */
+static dab_sf_format_t formats[16];
+static uint8_t fmt_byte(const dab_sf_format_t *f)
+{
+    return (uint8_t)(f->dac | f->sbr << 1 | f->ps << 2 | f->stereo << 3);
+}
+
+static uint8_t signal_quality(uint16_t s)
+{
+    if (s >= 3000)
+        return 0;
+    return (uint8_t)(100 - s / 30);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Tâche radio                                                                                */
+
+static dab_ensemble_t ens __attribute__((section(".sdram")));
+static dab_sf_t sf;
+static uint8_t fic[C100_FIC_LEN];
+static uint8_t msc[C100_MSC_MAX];
+static bool dongle_ready;
+static bool usb_started;
+
+static void on_au(void *ctx, const uint8_t *au, size_t len, const dab_sf_format_t *fmt)
+{
+    (void)ctx;
+    uint8_t b = fmt_byte(fmt);
+    formats[b] = *fmt;
+    ts_write(au, (uint16_t)len, b);
+}
+
+static void set_state(radio_state_t s)
+{
+    LOCK();
+    status.state = s;
+    UNLOCK();
+}
+
+/* Traite la file de commandes sans attendre ; retourne true si une commande interrompt l'action */
+static bool pending_cmd(cmd_t *c)
+{
+    return xQueueReceive(cmdq, c, 0) == pdTRUE;
+}
+
+/* Fait avancer la pile USB pendant `ms` */
+static void usb_wait(uint32_t ms)
+{
+    TickType_t t0 = xTaskGetTickCount();
+    do {
+        usb_host_poll();
+        vTaskDelay(1);
+    } while (xTaskGetTickCount() - t0 < pdMS_TO_TICKS(ms));
+}
+
+/* Alimente et initialise le dongle. Retourne false si absent ou muet. */
+static bool dongle_on(void)
+{
+    if (dongle_ready && c100_present())
+        return true;
+    dongle_ready = false;
+    set_state(RADIO_STARTING);
+    if (!usb_started) {
+        usb_host_init();
+        usb_started = true;
+    } else {
+        usb_host_power(true);
+    }
+    /* Énumération : jusqu'à 15 s (le dongle met plusieurs secondes à démarrer) */
+    TickType_t t0 = xTaskGetTickCount();
+    while (!c100_present() && xTaskGetTickCount() - t0 < pdMS_TO_TICKS(15000))
+        usb_wait(10);
+    if (!c100_present()) {
+        LOG("radio", "dongle absent");
+        set_state(RADIO_ERROR);
+        return false;
+    }
+    for (int i = 0; i < 3 && !dongle_ready; i++)
+        dongle_ready = c100_init();
+    if (!dongle_ready) {
+        set_state(RADIO_ERROR);
+        return false;
+    }
+    LOCK();
+    status.dongle_fw = c100_fw();
+    snprintf(status.dongle_id, sizeof status.dongle_id, "%s", c100_ident());
+    UNLOCK();
+    return true;
+}
+
+static void dongle_off(void)
+{
+    if (dongle_ready && c100_present())
+        c100_stop();
+    dongle_ready = false;
+    if (usb_started)
+        usb_host_power(false);
+}
+
+/* Heure DAB : on règle l'horloge en forme longue, ou au changement de minute en forme courte
+ * (la FIG 0/10 courte est émise au début de chaque minute). */
+static uint32_t last_time_seq;
+static int64_t last_utc;
+static void check_time(void)
+{
+    if (!ens.has_time || ens.time_seq == last_time_seq)
+        return;
+    last_time_seq = ens.time_seq;
+    bool exact = ens.utc_long || (last_utc && ens.utc != last_utc);
+    last_utc = ens.utc;
+    if (exact && settings_get()->auto_time) {
+        int64_t now = clock_utc();
+        clock_set_utc(ens.utc, ens.utc_ms, true);
+        if (now < ens.utc - 2 || now > ens.utc + 2)
+            LOG("radio", "heure réglée par le DAB (écart %ld s)", (long)(ens.utc - now));
+    }
+}
+
+static void read_fic_if_ready(const c100_status_t *cs)
+{
+    if (cs->fic < C100_FIC_LEN || !c100_read_fic(fic))
+        return;
+    dab_fic_feed(&ens, fic, C100_FIC_LEN);
+    check_time();
+}
+
+/* Lit le FIC jusqu'à un ensemble complet et stable (dabtest.py collect_fic) */
+static uint16_t collect_fic(uint32_t timeout_ms, uint32_t settle_ms)
+{
+    dab_fic_init(&ens);
+    uint32_t sig_sum = 0, sig_n = 0;
+    TickType_t t0 = xTaskGetTickCount(), last_change = t0;
+    uint32_t prev_ok = 0;
+    int prev_n = 0;
+    while (xTaskGetTickCount() - t0 < pdMS_TO_TICKS(timeout_ms) && !scan_cancel) {
+        c100_status_t cs;
+        if (!c100_status(&cs))
+            break;
+        sig_sum += cs.signal;
+        sig_n++;
+        if (cs.fic >= C100_FIC_LEN && c100_read_fic(fic)) {
+            if (dab_fic_feed(&ens, fic, C100_FIC_LEN) || ens.n_services != prev_n) {
+                last_change = xTaskGetTickCount();
+                prev_n = ens.n_services;
+            }
+            if (dab_fic_complete(&ens) && xTaskGetTickCount() - last_change > pdMS_TO_TICKS(settle_ms))
+                break;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        (void)prev_ok;
+    }
+    return sig_n ? (uint16_t)(sig_sum / sig_n) : 0xFFFF;
+}
+
+static void fill_station(station_t *st, const dab_service_t *svc, uint32_t khz, uint8_t quality)
+{
+    memset(st, 0, sizeof *st);
+    st->sid = svc->sid;
+    st->eid = ens.eid;
+    st->khz = khz;
+    st->subch = (uint8_t)svc->subch;
+    st->ascty = (uint8_t)svc->ascty;
+    st->bitrate = ens.bitrate[svc->subch & 63];
+    st->pty = svc->pty;
+    st->signal = quality;
+    if (svc->label[0])
+        snprintf(st->label, sizeof st->label, "%s", svc->label);
+    else
+        snprintf(st->label, sizeof st->label, "%04X", svc->sid);
+    snprintf(st->short_label, sizeof st->short_label, "%s", svc->short_label);
+    snprintf(st->ensemble, sizeof st->ensemble, "%s", ens.label);
+}
+
+/* Scan de la bande III. Un même multiplex peut verrouiller sur des canaux voisins : on garde
+ * le meilleur (taux de FIB valides, puis signal). */
+#define SCAN_MAX_ENS 24
+typedef struct {
+    uint16_t eid;
+    float score;
+    int n;
+    station_t list[48];
+} scan_ens_t;
+static scan_ens_t scan_found[SCAN_MAX_ENS] __attribute__((section(".sdram")));
+
+static void do_scan(bool reset)
+{
+    if (!dongle_on())
+        return;
+    scan_cancel = false;
+    int n_ens = 0, total = 0;
+    LOCK();
+    status.state = RADIO_SCANNING;
+    status.scan_total = (uint8_t)dab_channel_count;
+    status.scan_found = 0;
+    status.sid = 0;
+    UNLOCK();
+
+    for (int i = 0; i < dab_channel_count && !scan_cancel; i++) {
+        LOCK();
+        status.scan_index = (uint8_t)i;
+        UNLOCK();
+        cmd_t c;
+        if (xQueuePeek(cmdq, &c, 0) == pdTRUE && c.type != CMD_SCAN_CANCEL)
+            break;  /* une autre commande arrive : on abandonne le scan */
+        if (!c100_tune(dab_channels[i].khz, 5)) {
+            LOG("scan", "%4s -", dab_channels[i].name);
+            continue;
+        }
+        uint16_t sig = collect_fic(5000, 1000);
+        float ratio = (float)ens.fib_ok / (float)(ens.fib_ok + ens.fib_bad ? ens.fib_ok + ens.fib_bad : 1);
+        const dab_service_t *svcs[48];
+        int n = dab_fic_audio_services(&ens, svcs, 48);
+        LOG("scan", "%4s verrouillé %-16s EId=%04X %d services FIB %d%% signal=%u", dab_channels[i].name, ens.label,
+            ens.eid, n, (int)(ratio * 100), sig);
+        if (!ens.has_eid)
+            continue;
+        float score = ratio * 10000.0f - (float)sig;
+        scan_ens_t *e = NULL;
+        for (int k = 0; k < n_ens; k++)
+            if (scan_found[k].eid == ens.eid)
+                e = &scan_found[k];
+        if (e && e->score >= score)
+            continue;
+        if (!e) {
+            if (n_ens == SCAN_MAX_ENS)
+                continue;
+            e = &scan_found[n_ens++];
+        } else {
+            total -= e->n;
+        }
+        e->eid = ens.eid;
+        e->score = score;
+        e->n = 0;
+        for (int k = 0; k < n; k++) {
+            if (svcs[k]->ascty != 63 || svcs[k]->subch < 0 || !ens.bitrate[svcs[k]->subch])
+                continue;  /* seul le DAB+ est pris en charge */
+            fill_station(&e->list[e->n++], svcs[k], dab_channels[i].khz, signal_quality(sig));
+        }
+        total += e->n;
+        LOCK();
+        status.scan_found = (uint16_t)total;
+        UNLOCK();
+    }
+
+    if (!scan_cancel) {
+        if (reset)
+            stations_clear();
+        for (int k = 0; k < n_ens; k++)
+            stations_merge_ensemble(scan_found[k].eid, scan_found[k].list, scan_found[k].n);
+        stations_save();
+        LOG("scan", "%d stations enregistrées", stations_count());
+    } else {
+        LOG("scan", "annulé");
+    }
+    c100_stream(false);
+    set_state(RADIO_OFF);
+}
+
+/* Lecture d'une station : boucle jusqu'à la prochaine commande, rendue dans *next (true),
+ * ou abandon sur erreur (false). */
+static bool do_play(uint16_t sid, cmd_t *next)
+{
+    const station_t *st = stations_find(sid);
+    if (!st) {
+        LOG("radio", "station %04X inconnue", sid);
+        return false;
+    }
+    station_t s = *st;
+    LOCK();
+    status.sid = s.sid;
+    snprintf(status.label, sizeof status.label, "%s", s.label);
+    snprintf(status.ensemble, sizeof status.ensemble, "%s", s.ensemble);
+    snprintf(status.channel, sizeof status.channel, "%s", dab_channel_name(s.khz));
+    status.pty = s.pty;
+    status.bitrate = s.bitrate;
+    status.dls[0] = status.artist[0] = status.title[0] = 0;
+    status.dls_seq++;
+    status.format[0] = 0;
+    UNLOCK();
+    settings_get()->last_sid = sid;
+    settings_save();
+
+    if (!dongle_on())
+        return false;
+
+    playing = false;
+    new_station = true;
+    ts_reset();
+    dab_fic_init(&ens);
+    last_time_seq = 0;
+    last_utc = 0;
+
+    for (;;) {
+        set_state(RADIO_TUNING);
+        LOG("radio", "accord %s %s (%lu kHz), sous-canal %u, %u kbit/s", s.label, dab_channel_name(s.khz),
+            (unsigned long)s.khz, s.subch, s.bitrate);
+        bool locked = c100_tune(s.khz, 10) && c100_start_audio(s.khz, s.bitrate, s.subch);
+        if (locked)
+            break;
+        set_state(RADIO_NO_SIGNAL);
+        for (int i = 0; i < 40; i++) {
+            if (pending_cmd(next))
+                return true;
+            usb_wait(50);
+        }
+        if (!c100_present() && !dongle_on())
+            return false;
+    }
+
+    dab_sf_init(&sf, s.bitrate, on_au, NULL);
+    playing = true;
+    set_state(RADIO_PLAYING);
+    uint16_t cif = (uint16_t)(s.bitrate * 3);
+    uint16_t chunk = (uint16_t)(C100_MSC_MAX / cif * cif);
+    TickType_t last_report = xTaskGetTickCount(), last_data = last_report;
+    uint32_t errors = 0;
+
+    bool got_cmd = false;
+    for (;;) {
+        if (pending_cmd(next)) {
+            got_cmd = true;
+            break;
+        }
+        c100_status_t cs;
+        if (!c100_status(&cs)) {
+            if (++errors > 20 || !c100_present()) {
+                LOG("radio", "dongle perdu, réinitialisation");
+                playing = false;
+                dongle_ready = false;
+                if (!dongle_on())
+                    break;
+                errors = 0;
+                if (!c100_tune(s.khz, 10) || !c100_start_audio(s.khz, s.bitrate, s.subch))
+                    set_state(RADIO_NO_SIGNAL);
+                playing = true;
+            }
+            continue;
+        }
+        errors = 0;
+        read_fic_if_ready(&cs);
+        if (cs.msc >= cif) {
+            uint16_t n = cs.msc < chunk ? (uint16_t)(cs.msc / cif * cif) : chunk;
+            int got = c100_read_msc(msc, n);
+            if (got > 0) {
+                dab_sf_feed(&sf, msc, (size_t)got);
+                last_data = xTaskGetTickCount();
+            }
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(8));
+        }
+
+        TickType_t now = xTaskGetTickCount();
+        if (now - last_report >= pdMS_TO_TICKS(500)) {
+            last_report = now;
+            const dab_service_t *svc = dab_fic_find(&ens, s.sid);
+            LOCK();
+            status.signal = signal_quality(cs.signal);
+            status.au_ok = sf.stats.au_ok;
+            status.au_bad = sf.stats.au_bad;
+            status.rs_fixed = sf.stats.rs_fixed;
+            status.rs_failed = sf.stats.rs_failed;
+            status.sync_lost = sf.stats.sync_lost;
+            snprintf(status.format, sizeof status.format, "%s", sf.stats.format);
+            if (svc && svc->pty)
+                status.pty = svc->pty;
+            bool no_signal = now - last_data > pdMS_TO_TICKS(3000);
+            status.state = no_signal ? RADIO_NO_SIGNAL : RADIO_PLAYING;
+            UNLOCK();
+        }
+    }
+    playing = false;
+    return got_cmd;
+}
+
+/* Lecture de l'heure seule (nuit) : on écoute le FIC jusqu'à un réglage exact */
+static void do_time_sync(void)
+{
+    const settings_t *set = settings_get();
+    const station_t *st = stations_find(set->last_sid);
+    if (!st && stations_count())
+        st = stations_get(0);
+    if (!st || !dongle_on())
+        goto off;
+    set_state(RADIO_TUNING);
+    if (!c100_tune(st->khz, 10)) {
+        LOG("radio", "remise à l'heure : %s non verrouillé", dab_channel_name(st->khz));
+        goto off;
+    }
+    dab_fic_init(&ens);
+    last_time_seq = 0;
+    last_utc = 0;
+    int64_t before = clock_last_dab_sync();
+    TickType_t t0 = xTaskGetTickCount();
+    while (xTaskGetTickCount() - t0 < pdMS_TO_TICKS(70000) && clock_last_dab_sync() == before) {
+        if (uxQueueMessagesWaiting(cmdq))
+            break;
+        c100_status_t cs;
+        if (!c100_status(&cs))
+            break;
+        if (cs.fic >= C100_FIC_LEN)
+            read_fic_if_ready(&cs);
+        else
+            vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    LOG("radio", "remise à l'heure %s", clock_last_dab_sync() != before ? "faite" : "impossible (heure non diffusée)");
+off:
+    dongle_off();
+    set_state(RADIO_OFF);
+}
+
+static void radio_task(void *arg)
+{
+    (void)arg;
+    cmd_t c;
+    bool have = false;
+    for (;;) {
+        if (!have && xQueueReceive(cmdq, &c, pdMS_TO_TICKS(20)) != pdTRUE) {
+            if (usb_started)
+                usb_host_poll();
+            continue;
+        }
+        have = false;
+        switch (c.type) {
+        case CMD_PLAY:
+            have = do_play(c.sid, &c);
+            break;
+        case CMD_STOP:
+            playing = false;
+            dongle_off();
+            LOCK();
+            status.state = RADIO_OFF;
+            status.sid = 0;
+            UNLOCK();
+            break;
+        case CMD_SCAN:
+            playing = false;
+            do_scan(c.reset);
+            break;
+        case CMD_SCAN_CANCEL:
+            break;
+        case CMD_TIMESYNC:
+            if (status.state == RADIO_OFF || status.state == RADIO_ERROR)
+                do_time_sync();
+            break;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Tâche audio                                                                                */
+
+static dab_pad_t pad __attribute__((section(".sdram")));
+static uint8_t au_buf[TS_AU_MAX];
+static int16_t stereo[2048 * 2];
+
+#define LIVE_LATENCY_MS 600    /* retard visé en direct (PCM + AU en attente) */
+#define PCM_TARGET_MS 300      /* PCM décodé d'avance ; le reste attend sous forme d'AU */
+
+static void on_dls(void *ctx, const char *text, const char *artist, const char *title)
+{
+    (void)ctx;
+    LOCK();
+    snprintf(status.dls, sizeof status.dls, "%s", text);
+    snprintf(status.artist, sizeof status.artist, "%s", artist ? artist : "");
+    snprintf(status.title, sizeof status.title, "%s", title ? title : "");
+    status.dls_seq++;
+    UNLOCK();
+}
+
+static void on_slide(void *ctx, dab_slide_type_t type, const uint8_t *data, size_t len, const char *name)
+{
+    (void)ctx;
+    (void)name;
+    if (slide_submit(type == DAB_SLIDE_PNG, data, len)) {
+        LOCK();
+        status.slide_seq++;
+        UNLOCK();
+    }
+}
+
+static void apply_volume(void)
+{
+    uint8_t v = volume;
+    if (fade_ms) {
+        uint32_t t = xTaskGetTickCount() - fade_start;
+        if (t >= fade_ms) {
+            fade_ms = 0;
+            volume = v = fade_target;
+        } else {
+            v = (uint8_t)((uint32_t)fade_target * t / fade_ms);
+        }
+    }
+    audio_out_volume(muted ? 0 : v);
+}
+
+/* Sonneries synthétisées (tones.c) : voie principale (réveil) et voie superposée */
+static tone_gen_t main_gen __attribute__((section(".sdram")));
+static tone_gen_t ov_gen __attribute__((section(".sdram")));
+static int16_t tone_buf[480 * 2];
+
+static void tone_fill(void)
+{
+    if (tone_restart) {
+        tone_restart = false;
+        tone_init(&main_gen, tone_id, audio_out_rate());
+    }
+    while (audio_out_free() > 480 && audio_out_level() < 9600) {
+        memset(tone_buf, 0, sizeof tone_buf);
+        tone_render(&main_gen, tone_buf, 480, 1.0f);
+        audio_out_write(tone_buf, 480);
+    }
+}
+
+static void overlay_fill(void)
+{
+    if (ov_on && ov_until && (int32_t)(xTaskGetTickCount() - ov_until) >= 0)
+        ov_on = false;
+    if (!ov_on)
+        return;
+    if (ov_restart) {
+        ov_restart = false;
+        audio_out_overlay_flush();
+        tone_init(&ov_gen, ov_tone, audio_out_rate());
+    }
+    while (audio_out_overlay_level() < 4800) {   /* 100 ms d'avance */
+        memset(tone_buf, 0, sizeof tone_buf);
+        tone_render(&ov_gen, tone_buf, 480, 1.0f);
+        audio_out_overlay_write(tone_buf, 480);
+    }
+}
+
+static void audio_task(void *arg)
+{
+    (void)arg;
+    NeAACDecHandle dec = NULL;
+    int cur_fmt = -1;
+    uint32_t frames_per_au = 1920, out_rate = 48000;
+    bool prebuffer = true, was_tone = false, was_paused = false;
+    uint32_t last_reg = 0;
+    dab_pad_init(&pad, &(dab_pad_callbacks_t){on_dls, on_slide, NULL});
+
+    for (;;) {
+        apply_volume();
+        overlay_fill();
+
+        if (tone_on) {
+            if (!was_tone) {
+                audio_out_flush();
+                audio_out_regulate(0, 0);
+                was_tone = true;
+            }
+            tone_fill();
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        if (was_tone) {
+            /* après une sonnerie (minuteur), la radio reprend en direct */
+            audio_out_flush();
+            ts_seek_back(0);
+            was_tone = false;
+            prebuffer = true;
+        }
+
+        if (new_station) {
+            new_station = false;
+            audio_out_flush();
+            dab_pad_reset(&pad);
+            cur_fmt = -1;
+            prebuffer = true;
+            paused = false;
+        }
+
+        if (paused) {
+            if (!was_paused) {
+                /* On reprendra exactement là où l'on s'est arrêté : le PCM déjà décodé est jeté,
+                 * le lecteur du tampon différé recule d'autant */
+                uint32_t pcm = audio_out_level();
+                audio_out_flush();
+                audio_out_regulate(0, 0);
+                ts_seek_back(ts_delay_aus() + pcm / frames_per_au);
+                was_paused = true;
+            }
+            /* l'interface doit voir la pause et le retard qui grandit */
+            uint32_t ms_per_au = frames_per_au * 1000 / out_rate;
+            LOCK();
+            status.paused = true;
+            status.delay_s = ts_delay_aus() * ms_per_au / 1000;
+            status.buffer_s = ts_buffered_aus() * ms_per_au / 1000;
+            UNLOCK();
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        if (was_paused) {
+            was_paused = false;
+            prebuffer = true;
+            LOCK();
+            status.paused = false;
+            UNLOCK();
+        }
+
+        uint32_t au_ms = frames_per_au * 1000 / out_rate;
+        uint32_t target = out_rate * PCM_TARGET_MS / 1000;
+        if (prebuffer) {
+            /* Au démarrage (ou après une reprise), on attend d'avoir de quoi tenir */
+            if (ts_delay_aus() * au_ms < LIVE_LATENCY_MS) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
+            prebuffer = false;
+        }
+
+        if (audio_out_level() < target && audio_out_free() > 4096) {
+            uint8_t f;
+            uint16_t len = ts_read(au_buf, &f);
+            if (!len) {
+                if (audio_out_level() == 0 && playing)
+                    prebuffer = true;   /* plus rien : on rebufferise pour éviter les hachures */
+                vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
+            if (f != cur_fmt) {
+                if (dec)
+                    NeAACDecClose(dec);
+                dec = NeAACDecOpen();
+                NeAACDecConfigurationPtr cfg = NeAACDecGetCurrentConfiguration(dec);
+                cfg->outputFormat = FAAD_FMT_16BIT;
+                cfg->downMatrix = 0;
+                NeAACDecSetConfiguration(dec, cfg);
+                uint8_t asc[4];
+                size_t n = dab_sf_asc(&formats[f], asc);
+                unsigned long rate;
+                unsigned char ch;
+                if ((signed char)NeAACDecInit2(dec, asc, (unsigned long)n, &rate, &ch) < 0) {
+                    LOG("audio", "FAAD2 refuse le format %02x", f);
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                    continue;
+                }
+                cur_fmt = f;
+                out_rate = formats[f].out_rate;
+                frames_per_au = 960 * (formats[f].sbr ? 2 : 1);
+                audio_out_set_rate(out_rate);
+                LOG("audio", "décodeur : %lu Hz, %u canaux (ASC %u octets)", rate, ch, (unsigned)n);
+            }
+            NeAACDecFrameInfo info;
+            int16_t *pcm = NeAACDecDecode(dec, &info, au_buf, len);
+            dab_pad_feed_au(&pad, au_buf, len);
+            if (info.error || !pcm || !info.samples)
+                continue;
+            uint32_t frames = info.samples / info.channels;
+            if (frames > 2048)
+                frames = 2048;
+            if (info.channels == 1) {
+                for (uint32_t i = 0; i < frames; i++)
+                    stereo[2 * i] = stereo[2 * i + 1] = pcm[i];
+                pcm = stereo;
+            }
+            audio_out_write(pcm, frames);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+
+        /* Régulation de dérive en direct : retard total = PCM + AU en attente */
+        uint32_t now = xTaskGetTickCount();
+        if (now - last_reg >= 100) {
+            last_reg = now;
+            bool live = ts_delay_aus() * au_ms < 2 * LIVE_LATENCY_MS;
+            if (live && playing && !prebuffer) {
+                uint32_t total = audio_out_level() + ts_delay_aus() * frames_per_au;
+                audio_out_regulate(total, out_rate * LIVE_LATENCY_MS / 1000);
+            } else {
+                audio_out_regulate(0, 0);
+            }
+            LOCK();
+            status.paused = paused;
+            status.delay_s = (ts_delay_aus() * au_ms + audio_out_level() * 1000 / out_rate) / 1000;
+            if (live)
+                status.delay_s = 0;
+            status.buffer_s = ts_buffered_aus() * au_ms / 1000;
+            UNLOCK();
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* API                                                                                        */
+
+void radio_init(void)
+{
+    cmdq = xQueueCreate(8, sizeof(cmd_t));
+    st_lock = xSemaphoreCreateMutex();
+    memset(&status, 0, sizeof status);
+    status.state = RADIO_OFF;
+    volume = settings_get()->volume;
+    status.volume = volume;
+    ts_init();
+    slide_init();
+    xTaskCreate(radio_task, "radio", 2048, NULL, 4, NULL);
+    /* FAAD2 place de gros tableaux sur la pile (SBR + PS : X_left/X_right ≈ 40 Kio, plus
+     * l’hybride PS) : 96 Kio en DTCM (rapide, non accessible aux DMA) */
+    static StackType_t audio_stack[24 * 1024] __attribute__((section(".dtcm")));
+    static StaticTask_t audio_tcb __attribute__((section(".dtcm")));
+    xTaskCreateStatic(audio_task, "audio", sizeof audio_stack / sizeof audio_stack[0], NULL, 5, audio_stack,
+                      &audio_tcb);
+}
+
+void radio_get_status(radio_status_t *st)
+{
+    LOCK();
+    *st = status;
+    st->volume = volume;
+    st->muted = muted;
+    UNLOCK();
+}
+
+static void send(cmd_type_t t, uint16_t sid, bool reset)
+{
+    cmd_t c = {t, sid, reset};
+    if (t == CMD_SCAN_CANCEL)
+        scan_cancel = true;
+    if (t != CMD_SCAN_CANCEL && status.state == RADIO_SCANNING)
+        scan_cancel = true;
+    xQueueSend(cmdq, &c, pdMS_TO_TICKS(100));
+}
+
+void radio_play(uint16_t sid)
+{
+    send(CMD_PLAY, sid, false);
+}
+
+void radio_stop(void)
+{
+    tone_on = false;
+    send(CMD_STOP, 0, false);
+}
+
+void radio_set_volume(uint8_t v)
+{
+    fade_ms = 0;
+    volume = v > 100 ? 100 : v;
+}
+
+void radio_fade_in(uint8_t v, uint16_t seconds)
+{
+    fade_target = v > 100 ? 100 : v;
+    if (!seconds) {
+        fade_ms = 0;
+        volume = fade_target;
+        return;
+    }
+    volume = 0;
+    fade_start = xTaskGetTickCount();
+    fade_ms = seconds * 1000u;
+}
+
+void radio_mute(bool m)
+{
+    muted = m;
+}
+
+void radio_pause(void)
+{
+    paused = true;
+}
+
+void radio_resume(void)
+{
+    paused = false;
+}
+
+void radio_go_live(void)
+{
+    ts_seek_back(0);
+    audio_out_flush();
+    paused = false;
+}
+
+void radio_seek(int32_t seconds)
+{
+    /* AU de 40 ms en HE-AAC 48 kHz, 20 ms en AAC */
+    uint32_t au_ms = 40;
+    int32_t back = (int32_t)ts_delay_aus() - seconds * 1000 / (int32_t)au_ms;
+    if (back < 0)
+        back = 0;
+    audio_out_flush();
+    ts_seek_back((uint32_t)back);
+}
+
+void radio_scan_start(bool reset)
+{
+    send(CMD_SCAN, 0, reset);
+}
+
+void radio_scan_cancel(void)
+{
+    send(CMD_SCAN_CANCEL, 0, false);
+}
+
+void radio_sync_time(void)
+{
+    send(CMD_TIMESYNC, 0, false);
+}
+
+void radio_tone(bool on, uint8_t tone)
+{
+    if (on && (!tone_on || tone != tone_id)) {
+        tone_id = tone;
+        tone_restart = true;
+    }
+    tone_on = on;
+}
+
+void radio_overlay(uint8_t tone, uint32_t ms, uint8_t volume)
+{
+    if (!ms) {
+        ov_on = false;
+        audio_out_overlay_flush();
+        return;
+    }
+    audio_out_overlay_volume(volume);
+    ov_tone = tone;
+    ov_until = ms == RADIO_OVERLAY_FOREVER ? 0 : (xTaskGetTickCount() + pdMS_TO_TICKS(ms)) | 1;
+    ov_restart = true;
+    ov_on = true;
+}
+
+bool radio_get_slide(const uint16_t **pixels, uint16_t *w, uint16_t *h)
+{
+    return slide_get(pixels, w, h);
+}

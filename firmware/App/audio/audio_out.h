@@ -1,0 +1,51 @@
+/* Sortie audio : SAI1 → WM8994 (prise casque), PCM 16 bits stéréo.
+ *
+ * Un tampon circulaire PCM (SDRAM) découple le décodeur de la DMA. Le volume est appliqué
+ * numériquement dans l'interruption DMA (pas d'accès I2C hors de l'initialisation : le bus
+ * I2C4 est partagé avec le tactile). La dérive entre l'horloge de l'émetteur et celle du codec
+ * est compensée en ajustant la PLL2 (mode fractionnaire) selon le remplissage du tampon.
+ */
+#ifndef AUDIO_OUT_H
+#define AUDIO_OUT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+bool audio_out_init(void);
+/* Change la fréquence d'échantillonnage (32000 ou 48000) ; vide le tampon. */
+void audio_out_set_rate(uint32_t rate);
+uint32_t audio_out_rate(void);
+
+/* Ajoute des trames stéréo entrelacées. Retourne le nombre de trames acceptées. */
+uint32_t audio_out_write(const int16_t *frames, uint32_t n);
+/* Trames en attente dans le tampon */
+uint32_t audio_out_level(void);
+uint32_t audio_out_free(void);
+void audio_out_flush(void);
+
+/* Volume 0..100 (courbe logarithmique), appliqué progressivement */
+void audio_out_volume(uint8_t volume);
+/* Régulation de dérive, appelée ~toutes les 100 ms en direct : `level` est le retard total
+ * mesuré (trames PCM + AU en attente), `target` le retard visé. target = 0 la désactive. */
+void audio_out_regulate(uint32_t level, uint32_t target);
+
+/* Voie superposée (minuteur, essai de sonnerie) : mixée par-dessus la sortie principale,
+ * qui est alors baissée de 12 dB. Volume propre 0..100. */
+uint32_t audio_out_overlay_write(const int16_t *frames, uint32_t n);
+uint32_t audio_out_overlay_level(void);
+void audio_out_overlay_flush(void);
+void audio_out_overlay_volume(uint8_t volume);
+
+/* Son de touche, mixé par-dessus le son en cours */
+void audio_out_click(void);
+
+/* Coupe le codec (veille) / le rallume */
+void audio_out_power(bool on);
+
+typedef struct {
+    uint32_t underruns;
+    int32_t ppm;            /* correction appliquée */
+} audio_out_stats_t;
+void audio_out_stats(audio_out_stats_t *st);
+
+#endif

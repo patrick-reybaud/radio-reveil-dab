@@ -1,0 +1,493 @@
+/* Réglages : heure, affichage, son, stations et diagnostic. */
+#include <stdio.h>
+#include <string.h>
+
+#include "app.h"
+#include "clock.h"
+#include "platform.h"
+#include "settings.h"
+#include "stations.h"
+#include "tones.h"
+#include "ui_priv.h"
+
+#define TAB_W 180
+#define CONTENT_W (UI_W - TAB_W)
+#define ROW_W (CONTENT_W - 2 * 24)
+
+static lv_obj_t *tabview;
+
+/* Heure */
+static lv_obj_t *sw_auto, *lbl_sync, *roll_d, *roll_mo, *roll_y, *roll_hh, *roll_mi, *btn_set;
+/* Affichage */
+static lv_obj_t *sl_day, *sl_night, *lbl_day, *lbl_night, *lbl_nfrom, *lbl_nto, *btn_mode[2];
+/* Son */
+static lv_obj_t *sl_vmax, *lbl_vmax, *sw_click, *dd_ttone;
+/* Stations */
+static lv_obj_t *lbl_count;
+/* Diagnostic */
+static lv_obj_t *lbl_diag_k, *lbl_diag_v;
+
+#define YEAR_MIN 2024
+
+static lv_obj_t *section(lv_obj_t *tab, const char *text, int y)
+{
+    lv_obj_t *l = ui_label(tab, text, &ui_font_16, UI_COL_DIM);
+    lv_obj_set_pos(l, 0, y);
+    return l;
+}
+
+static lv_obj_t *roller(lv_obj_t *parent, const char *opts, int w)
+{
+    lv_obj_t *r = lv_roller_create(parent);
+    lv_roller_set_options(r, opts, LV_ROLLER_MODE_NORMAL);
+    ui_style_roller(r, &ui_font_20);
+    lv_roller_set_visible_row_count(r, 3);
+    lv_obj_set_width(r, w);
+    return r;
+}
+
+/* --- Heure --------------------------------------------------------------- */
+
+static void time_form_load(void)
+{
+    struct tm t;
+    clock_now(&t);
+    int y = t.tm_year + 1900 - YEAR_MIN;
+    lv_roller_set_selected(roll_d, (uint32_t)t.tm_mday - 1, LV_ANIM_OFF);
+    lv_roller_set_selected(roll_mo, (uint32_t)t.tm_mon, LV_ANIM_OFF);
+    lv_roller_set_selected(roll_y, (uint32_t)(y < 0 ? 0 : y), LV_ANIM_OFF);
+    lv_roller_set_selected(roll_hh, (uint32_t)t.tm_hour, LV_ANIM_OFF);
+    lv_roller_set_selected(roll_mi, (uint32_t)t.tm_min, LV_ANIM_OFF);
+}
+
+static void auto_cb(lv_event_t *e)
+{
+    settings_get()->auto_time = lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED);
+    settings_save();
+}
+
+static void set_time_cb(lv_event_t *e)
+{
+    (void)e;
+    struct tm t = { 0 };
+    t.tm_mday = (int)lv_roller_get_selected(roll_d) + 1;
+    t.tm_mon = (int)lv_roller_get_selected(roll_mo);
+    t.tm_year = (int)lv_roller_get_selected(roll_y) + YEAR_MIN - 1900;
+    t.tm_hour = (int)lv_roller_get_selected(roll_hh);
+    t.tm_min = (int)lv_roller_get_selected(roll_mi);
+    clock_set_local(&t);
+    settings_get()->auto_time = false;      /* sinon le DAB la remplacerait */
+    settings_save();
+    lv_obj_remove_state(sw_auto, LV_STATE_CHECKED);
+    ui_toast("Heure réglée");
+}
+
+static void build_time(lv_obj_t *tab)
+{
+    lv_obj_t *l = ui_label(tab, "Heure automatique (DAB)", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_pos(l, 0, 8);
+    sw_auto = lv_switch_create(tab);
+    ui_style_switch(sw_auto);
+    lv_obj_align(sw_auto, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_add_event_cb(sw_auto, auto_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lbl_sync = ui_label(tab, "", &ui_font_16, UI_COL_DIM);
+    lv_obj_set_pos(lbl_sync, 0, 42);
+
+    section(tab, "Réglage manuel", 92);
+    static char days[31 * 3], months[12 * 7], years[17 * 5], hours[24 * 3], mins[60 * 3];
+    days[0] = months[0] = years[0] = hours[0] = mins[0] = 0;
+    for (int i = 0; i < 60; i++) {
+        char t[8];
+        snprintf(t, sizeof(t), i ? "\n%02d" : "%02d", i);
+        if (i < 24)
+            strcat(hours, t);
+        strcat(mins, t);
+        if (i < 31) {
+            snprintf(t, sizeof(t), i ? "\n%d" : "%d", i + 1);
+            strcat(days, t);
+        }
+        if (i < 12) {
+            strcat(months, i ? "\n" : "");
+            strcat(months, ui_month_short[i]);
+        }
+        if (i < 17) {
+            snprintf(t, sizeof(t), i ? "\n%d" : "%d", YEAR_MIN + i);
+            strcat(years, t);
+        }
+    }
+    roll_d = roller(tab, days, 70);
+    lv_obj_set_pos(roll_d, 0, 120);
+    roll_mo = roller(tab, months, 100);
+    lv_obj_set_pos(roll_mo, 78, 120);
+    roll_y = roller(tab, years, 90);
+    lv_obj_set_pos(roll_y, 186, 120);
+    roll_hh = roller(tab, hours, 70);
+    lv_obj_set_pos(roll_hh, 312, 120);
+    lv_obj_t *c = ui_label(tab, ":", &ui_font_28, UI_COL_ACCENT);
+    lv_obj_set_pos(c, 388, 150);
+    roll_mi = roller(tab, mins, 70);
+    lv_obj_set_pos(roll_mi, 404, 120);
+    btn_set = ui_btn(tab, "Régler l'heure", &ui_font_20, set_time_cb, NULL);
+    lv_obj_set_size(btn_set, 220, 52);
+    lv_obj_set_pos(btn_set, 0, 270);
+    l = ui_label(tab, "Le réglage manuel désactive l'heure automatique.", &ui_font_16, UI_COL_FAINT);
+    lv_obj_set_pos(l, 0, 336);
+}
+
+/* --- Affichage ----------------------------------------------------------- */
+
+static void display_values(void)
+{
+    settings_t *s = settings_get();
+    char buf[48];
+    snprintf(buf, sizeof(buf), UI_SYM_SUN "  Luminosité de jour  %d %%", s->bright_day);
+    lv_label_set_text(lbl_day, buf);
+    snprintf(buf, sizeof(buf), UI_SYM_MOON "  Luminosité de nuit  %d %%", s->bright_night);
+    lv_label_set_text(lbl_night, buf);
+    snprintf(buf, sizeof(buf), "%d h", s->night_from);
+    lv_label_set_text(lbl_nfrom, buf);
+    snprintf(buf, sizeof(buf), "%d h", s->night_to);
+    lv_label_set_text(lbl_nto, buf);
+    for (int i = 0; i < 2; i++) {
+        if (s->standby_mode == i)
+            lv_obj_add_state(btn_mode[i], LV_STATE_CHECKED);
+        else
+            lv_obj_remove_state(btn_mode[i], LV_STATE_CHECKED);
+    }
+}
+
+static void bright_cb(lv_event_t *e)
+{
+    lv_obj_t *sl = lv_event_get_target_obj(e);
+    uint8_t v = (uint8_t)lv_slider_get_value(sl);
+    if (sl == sl_day)
+        settings_get()->bright_day = v;
+    else
+        settings_get()->bright_night = v;
+    platform_backlight(v);      /* aperçu immédiat ; app_tick rétablit ensuite */
+    settings_save();
+    display_values();
+}
+
+static void hour_step_cb(lv_event_t *e)
+{
+    int code = (int)(uintptr_t)lv_event_get_user_data(e);    /* 0/1 = début -/+, 2/3 = fin -/+ */
+    settings_t *s = settings_get();
+    uint8_t *h = code < 2 ? &s->night_from : &s->night_to;
+    *h = (uint8_t)((*h + (code & 1 ? 1 : 23)) % 24);
+    settings_save();
+    display_values();
+}
+
+static void mode_cb(lv_event_t *e)
+{
+    settings_get()->standby_mode = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    settings_save();
+    display_values();
+}
+
+static lv_obj_t *stepper(lv_obj_t *tab, int x, int y, int code)
+{
+    lv_obj_t *m = ui_btn(tab, LV_SYMBOL_MINUS, &ui_font_20, hour_step_cb, (void *)(uintptr_t)code);
+    lv_obj_set_size(m, 52, 48);
+    lv_obj_set_pos(m, x, y);
+    lv_obj_t *l = ui_label(tab, "", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_width(l, 64);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(l, x + 52, y + 12);
+    lv_obj_t *p = ui_btn(tab, LV_SYMBOL_PLUS, &ui_font_20, hour_step_cb, (void *)(uintptr_t)(code + 1));
+    lv_obj_set_size(p, 52, 48);
+    lv_obj_set_pos(p, x + 116, y);
+    return l;
+}
+
+static lv_obj_t *slider_row(lv_obj_t *tab, int y, lv_obj_t **label, int min, int max, lv_event_cb_t cb)
+{
+    *label = ui_label(tab, "", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_pos(*label, 0, y);
+    lv_obj_t *s = lv_slider_create(tab);
+    ui_style_slider(s);
+    lv_slider_set_range(s, min, max);
+    lv_obj_set_size(s, ROW_W - 24, 12);
+    lv_obj_set_pos(s, 8, y + 40);
+    lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    return s;
+}
+
+static void build_display(lv_obj_t *tab)
+{
+    sl_day = slider_row(tab, 0, &lbl_day, SETTINGS_BRIGHT_MIN, 100, bright_cb);
+    sl_night = slider_row(tab, 76, &lbl_night, SETTINGS_BRIGHT_MIN, 100, bright_cb);
+
+    lv_obj_t *l = ui_label(tab, "Nuit de", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_pos(l, 0, 172);
+    lbl_nfrom = stepper(tab, 90, 160, 0);
+    l = ui_label(tab, "à", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_pos(l, 274, 172);
+    lbl_nto = stepper(tab, 300, 160, 2);
+
+    section(tab, "En veille, l'écran", 236);
+    static const char *const modes[2] = { UI_SYM_CLOCK "  affiche l'heure", LV_SYMBOL_POWER "  s'éteint" };
+    for (int i = 0; i < 2; i++) {
+        btn_mode[i] = ui_btn(tab, modes[i], &ui_font_20, mode_cb, (void *)(uintptr_t)i);
+        ui_btn_set_checked_style(btn_mode[i]);
+        lv_obj_set_size(btn_mode[i], (ROW_W - 12) / 2, 56);
+        lv_obj_set_pos(btn_mode[i], i * ((ROW_W - 12) / 2 + 12), 264);
+    }
+    l = ui_label(tab, "Appui long sur le bouton bleu : arrêt complet.", &ui_font_16, UI_COL_FAINT);
+    lv_obj_set_pos(l, 0, 336);
+}
+
+/* --- Son ----------------------------------------------------------------- */
+
+static void vmax_cb(lv_event_t *e)
+{
+    settings_t *s = settings_get();
+    s->volume_max = (uint8_t)lv_slider_get_value(lv_event_get_target_obj(e));
+    if (s->volume > s->volume_max)
+        app_set_volume(s->volume_max);
+    settings_save();
+    char buf[40];
+    snprintf(buf, sizeof(buf), "Volume maximal  %d", s->volume_max);
+    lv_label_set_text(lbl_vmax, buf);
+}
+
+static void click_cb(lv_event_t *e)
+{
+    settings_get()->key_click_off = !lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED);
+    settings_save();
+}
+
+static void ttone_cb(lv_event_t *e)
+{
+    settings_get()->timer_tone = (uint8_t)lv_dropdown_get_selected(lv_event_get_target_obj(e));
+    settings_save();
+}
+
+static void ttone_listen_cb(lv_event_t *e)
+{
+    (void)e;
+    const settings_t *s = settings_get();
+    radio_overlay(s->timer_tone, 6000, s->volume < 50 ? 50 : s->volume);
+}
+
+static void build_sound(lv_obj_t *tab)
+{
+    sl_vmax = slider_row(tab, 0, &lbl_vmax, 10, 100, vmax_cb);
+    lv_obj_t *l = ui_label(tab, "Limite le volume d'écoute et protège les enceintes.\n"
+                                "Le volume de chaque réveil se règle dans Réveils.",
+                           &ui_font_16, UI_COL_FAINT);
+    lv_obj_set_pos(l, 0, 80);
+
+    l = ui_label(tab, "Son des touches", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_pos(l, 0, 168);
+    sw_click = lv_switch_create(tab);
+    ui_style_switch(sw_click);
+    lv_obj_align(sw_click, LV_ALIGN_TOP_RIGHT, 0, 160);
+    lv_obj_add_event_cb(sw_click, click_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    l = ui_label(tab, "Sonnerie du minuteur", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_pos(l, 0, 236);
+    static char opts[TONE_COUNT * 24];
+    opts[0] = 0;
+    for (int i = 0; i < TONE_COUNT; i++) {
+        size_t len = strlen(opts);
+        snprintf(opts + len, sizeof(opts) - len, i ? "\n%s" : "%s", tone_name((uint8_t)i));
+    }
+    dd_ttone = lv_dropdown_create(tab);
+    ui_style_dropdown(dd_ttone);
+    lv_dropdown_set_options(dd_ttone, opts);
+    lv_obj_set_size(dd_ttone, 240, 52);
+    lv_obj_align(dd_ttone, LV_ALIGN_TOP_RIGHT, -66, 222);
+    lv_obj_add_event_cb(dd_ttone, ttone_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_t *b = ui_btn(tab, LV_SYMBOL_PLAY, &ui_font_20, ttone_listen_cb, NULL);
+    lv_obj_set_size(b, 56, 52);
+    lv_obj_align(b, LV_ALIGN_TOP_RIGHT, 0, 222);
+}
+
+/* --- Stations ------------------------------------------------------------ */
+
+static void scan_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_show(UI_SCR_SCAN);
+}
+
+static void clear_presets_cb(lv_event_t *e)
+{
+    (void)e;
+    memset(settings_get()->presets, 0, sizeof(settings_get()->presets));
+    settings_save();
+    ui_toast("Présélections effacées");
+}
+
+static void build_stations(lv_obj_t *tab)
+{
+    lbl_count = ui_label(tab, "", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_pos(lbl_count, 0, 8);
+    lv_obj_t *b = ui_btn(tab, UI_SYM_SEARCH "  Rechercher les stations", &ui_font_20, scan_cb, NULL);
+    lv_obj_set_size(b, ROW_W, 64);
+    lv_obj_set_pos(b, 0, 56);
+    b = ui_btn(tab, LV_SYMBOL_TRASH "  Effacer les présélections", &ui_font_20, clear_presets_cb, NULL);
+    lv_obj_set_size(b, ROW_W, 64);
+    lv_obj_set_pos(b, 0, 136);
+    lv_obj_t *l = ui_label(tab, "Pour mémoriser une présélection : appui long sur une touche\n"
+                                "de l'écran radio, ou sur une station de la liste.",
+                           &ui_font_16, UI_COL_FAINT);
+    lv_obj_set_pos(l, 0, 222);
+}
+
+/* --- Diagnostic ---------------------------------------------------------- */
+
+static void build_info(lv_obj_t *tab)
+{
+    lbl_diag_k = ui_label(tab, "", &ui_font_16, UI_COL_DIM);
+    lv_obj_set_pos(lbl_diag_k, 0, 0);
+    lv_obj_set_style_text_line_space(lbl_diag_k, 10, 0);
+    lbl_diag_v = ui_label(tab, "", &ui_font_16, UI_COL_TEXT);
+    lv_obj_set_pos(lbl_diag_v, 190, 0);
+    lv_obj_set_width(lbl_diag_v, ROW_W - 190);
+    lv_obj_set_style_text_line_space(lbl_diag_v, 10, 0);
+    lv_label_set_text(lbl_diag_k, "État\nStation\nFormat\nSignal\nAU décodées\nAU en erreur\n"
+                                  "Reed-Solomon\nPertes de synchro\nRécepteur\nLogiciel\nHeure");
+}
+
+static void refresh_info(void)
+{
+    const radio_status_t *r = &ui_rs;
+    char sync[40] = "jamais réglée par le DAB";
+    int64_t last = clock_last_dab_sync();
+    if (last) {
+        struct tm t;
+        clock_local(last, &t);
+        snprintf(sync, sizeof(sync), "DAB, %02d/%02d %02d:%02d", t.tm_mday, t.tm_mon + 1, t.tm_hour, t.tm_min);
+    } else if (clock_is_set()) {
+        snprintf(sync, sizeof(sync), "réglée à la main");
+    }
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+             "%s\n%s%s%s\n%s%s%u kbit/s\n%u / 100\n%lu\n%lu\n%lu corrigés, %lu échecs\n%lu\n"
+             "C100 %s, firmware %u\n%s\n%s",
+             ui_state_text(r->state), r->sid ? r->label : "—", r->sid ? "  ·  " : "", r->channel,
+             r->format[0] ? r->format : "—", r->format[0] ? "  ·  " : "  ", r->bitrate,
+             r->signal, (unsigned long)r->au_ok, (unsigned long)r->au_bad,
+             (unsigned long)r->rs_fixed, (unsigned long)r->rs_failed, (unsigned long)r->sync_lost,
+             r->dongle_id[0] ? r->dongle_id : "?", r->dongle_fw, platform_version(), sync);
+    ui_set_text(lbl_diag_v, buf);
+}
+
+/* --- Écran --------------------------------------------------------------- */
+
+static lv_obj_t *add_tab(const char *name)
+{
+    lv_obj_t *t = lv_tabview_add_tab(tabview, name);
+    lv_obj_set_style_pad_all(t, 24, 0);
+    lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+    return t;
+}
+
+lv_obj_t *scr_settings_create(void)
+{
+    lv_obj_t *scr = ui_screen_create();
+    ui_header(scr, "Réglages", UI_SCR_RADIO);
+
+    tabview = lv_tabview_create(scr);
+    lv_tabview_set_tab_bar_position(tabview, LV_DIR_LEFT);
+    lv_tabview_set_tab_bar_size(tabview, TAB_W);
+    lv_obj_set_size(tabview, UI_W, UI_H - UI_HEADER_H);
+    lv_obj_set_pos(tabview, 0, UI_HEADER_H);
+    lv_obj_set_style_bg_color(tabview, UI_COL_BG, 0);
+    lv_obj_t *content = lv_tabview_get_content(tabview);
+    lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);   /* pas de glissement entre onglets */
+
+    lv_obj_t *t = add_tab(UI_SYM_CLOCK "  Heure");
+    build_time(t);
+    t = add_tab(UI_SYM_SUN "  Affichage");
+    build_display(t);
+    t = add_tab(LV_SYMBOL_VOLUME_MAX "  Son");
+    build_sound(t);
+    t = add_tab(UI_SYM_TOWER "  Stations");
+    build_stations(t);
+    t = add_tab(UI_SYM_INFO "  Infos");
+    build_info(t);
+
+    lv_obj_t *bar = lv_tabview_get_tab_bar(tabview);
+    lv_obj_set_style_bg_color(bar, UI_COL_PANEL, 0);
+    lv_obj_set_style_pad_top(bar, 8, 0);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(bar); i++) {
+        lv_obj_t *b = lv_obj_get_child(bar, (int32_t)i);
+        lv_obj_set_style_text_font(b, &ui_font_20, 0);
+        lv_obj_set_style_text_color(b, UI_COL_DIM, 0);
+        lv_obj_set_style_text_color(b, UI_COL_ACCENT, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(b, UI_COL_BTN, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_border_color(b, UI_COL_ACCENT, LV_STATE_CHECKED);
+        lv_obj_set_style_border_side(b, LV_BORDER_SIDE_LEFT, LV_STATE_CHECKED);
+        lv_obj_set_style_border_width(b, 4, LV_STATE_CHECKED);
+        lv_obj_set_style_pad_left(b, 16, 0);
+        lv_obj_set_style_text_align(b, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_height(b, 64);
+        lv_obj_set_flex_grow(b, 0);
+    }
+    /* LVGL 9.2 ne recalcule la taille du bouton actif qu'à un changement d'état */
+    lv_tabview_set_active(tabview, 1, LV_ANIM_OFF);
+    lv_tabview_set_active(tabview, 0, LV_ANIM_OFF);
+    return scr;
+}
+
+void scr_settings_tab(int tab)
+{
+    lv_tabview_set_active(tabview, (uint32_t)tab, LV_ANIM_OFF);
+}
+
+void scr_settings_enter(void)
+{
+    settings_t *s = settings_get();
+    if (s->auto_time)
+        lv_obj_add_state(sw_auto, LV_STATE_CHECKED);
+    else
+        lv_obj_remove_state(sw_auto, LV_STATE_CHECKED);
+    time_form_load();
+    lv_slider_set_value(sl_day, s->bright_day, LV_ANIM_OFF);
+    lv_slider_set_value(sl_night, s->bright_night, LV_ANIM_OFF);
+    display_values();
+    lv_slider_set_value(sl_vmax, s->volume_max, LV_ANIM_OFF);
+    lv_dropdown_set_selected(dd_ttone, s->timer_tone);
+    if (s->key_click_off)
+        lv_obj_remove_state(sw_click, LV_STATE_CHECKED);
+    else
+        lv_obj_add_state(sw_click, LV_STATE_CHECKED);
+    char buf[48];
+    snprintf(buf, sizeof(buf), "Volume maximal  %d", s->volume_max);
+    lv_label_set_text(lbl_vmax, buf);
+
+    int ens = 0;
+    uint16_t seen[32];
+    for (int i = 0; i < stations_count(); i++) {
+        uint16_t eid = stations_get(i)->eid;
+        bool known = false;
+        for (int k = 0; k < ens && !known; k++)
+            known = seen[k] == eid;
+        if (!known && ens < 32)
+            seen[ens++] = eid;
+    }
+    snprintf(buf, sizeof(buf), "%d stations sur %d multiplex", stations_count(), ens);
+    lv_label_set_text(lbl_count, buf);
+}
+
+void scr_settings_refresh(void)
+{
+    char buf[64];
+    int64_t last = clock_last_dab_sync();
+    if (last) {
+        struct tm t;
+        clock_local(last, &t);
+        snprintf(buf, sizeof(buf), "Dernière mise à l'heure par le DAB : %d %s à %02d:%02d",
+                 t.tm_mday, ui_month_short[t.tm_mon], t.tm_hour, t.tm_min);
+    } else {
+        snprintf(buf, sizeof(buf), "Pas encore reçue du DAB (allumez la radio).");
+    }
+    ui_set_text(lbl_sync, buf);
+    if (lv_tabview_get_tab_active(tabview) == 4)
+        refresh_info();
+}

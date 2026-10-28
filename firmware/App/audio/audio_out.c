@@ -1,0 +1,331 @@
+#include "audio_out.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "i2c_bus.h"
+#include "log.h"
+#include "stm32h747i_discovery_audio.h"
+#include "task.h"
+
+#define DMA_FRAMES 480                       /* 10 ms par moitié à 48 kHz */
+#define RING_FRAMES (48000 * 2)              /* 2 s */
+
+/* PLL2 : 25 MHz / 25 = 1 MHz × (344 + 524/8192) = 344,064 MHz ; P = 7 → 49,152 MHz = 1024 × 48 kHz */
+#define PLL2_N 344
+#define PLL2_FRACN_NOMINAL 524
+#define FRACN_PER_PPM (344.064 * 8192.0 / 1e6 / 1.0)  /* unités FRACN pour 1 ppm ≈ 2,82 */
+#define MAX_PPM 150
+
+static int16_t dma_buf[2][DMA_FRAMES * 2] __attribute__((section(".dma_buffers"), aligned(32)));
+static int16_t ring[RING_FRAMES * 2] __attribute__((section(".sdram"), aligned(32)));
+static volatile uint32_t ring_rd, ring_wr;   /* en trames, modulo 2^32 */
+
+static volatile int32_t gain_target = 0, gain_cur = 0;   /* Q15 */
+
+#define OV_FRAMES 9600   /* 200 ms */
+static int16_t ov_ring[OV_FRAMES * 2] __attribute__((section(".sdram"), aligned(32)));
+static volatile uint32_t ov_rd, ov_wr;
+static volatile int32_t ov_gain;      /* Q15 */
+static volatile uint32_t underruns;
+static bool had_data;
+static uint32_t rate = 48000;
+static int32_t ppm_now;
+static float integ;
+static bool running;
+
+/* Son de touche : « tic » de 12 ms à 2 kHz amorti, mixé par-dessus la sortie, à niveau fixe */
+#define CLICK_FRAMES 576
+static int16_t click_wave[CLICK_FRAMES];
+static volatile uint32_t click_pos = CLICK_FRAMES;
+
+HAL_StatusTypeDef MX_SAI1_ClockConfig(SAI_HandleTypeDef *hsai, uint32_t SampleRate)
+{
+    (void)hsai;
+    (void)SampleRate;
+    RCC_PeriphCLKInitTypeDef clk = {0};
+    clk.PeriphClockSelection = RCC_PERIPHCLK_SAI1;
+    clk.Sai1ClockSelection = RCC_SAI1CLKSOURCE_PLL2;
+    clk.PLL2.PLL2M = 25;
+    clk.PLL2.PLL2N = PLL2_N;
+    clk.PLL2.PLL2FRACN = PLL2_FRACN_NOMINAL;
+    clk.PLL2.PLL2P = 7;
+    clk.PLL2.PLL2Q = 1;
+    clk.PLL2.PLL2R = 1;
+    clk.PLL2.PLL2RGE = RCC_PLL2VCIRANGE_0;
+    clk.PLL2.PLL2VCOSEL = RCC_PLL2VCOMEDIUM;
+    return HAL_RCCEx_PeriphCLKConfig(&clk);
+}
+
+static void set_ppm(int32_t ppm)
+{
+    if (ppm > MAX_PPM)
+        ppm = MAX_PPM;
+    if (ppm < -MAX_PPM)
+        ppm = -MAX_PPM;
+    if (ppm == ppm_now)
+        return;
+    ppm_now = ppm;
+    int32_t frac = PLL2_FRACN_NOMINAL + (int32_t)lroundf((float)ppm * (float)FRACN_PER_PPM);
+    /* Mise à jour « à la volée » du fractionnaire (RM0399 §8.5.5) */
+    __HAL_RCC_PLL2FRACN_DISABLE();
+    __HAL_RCC_PLL2FRACN_CONFIG((uint32_t)frac);
+    __HAL_RCC_PLL2FRACN_ENABLE();
+}
+
+/* Remplit une moitié du tampon DMA depuis l'anneau, avec le gain */
+static void fill(int16_t *dst)
+{
+    uint32_t avail = ring_wr - ring_rd;
+    uint32_t n = avail < DMA_FRAMES ? avail : DMA_FRAMES;
+    uint32_t ov_n = ov_wr - ov_rd;
+    if (ov_n > DMA_FRAMES)
+        ov_n = DMA_FRAMES;
+    int32_t g = gain_cur, gt = gain_target;
+    if (ov_n)
+        gt >>= 2;   /* la radio s'efface (-12 dB) sous le son superposé */
+    /* rampe de gain sur la moitié de tampon (pas de clic) */
+    int32_t step = (gt - g) / DMA_FRAMES;
+    uint32_t rd = ring_rd;
+    for (uint32_t i = 0; i < n; i++) {
+        const int16_t *s = &ring[(rd % RING_FRAMES) * 2];
+        dst[2 * i] = (int16_t)((s[0] * g) >> 15);
+        dst[2 * i + 1] = (int16_t)((s[1] * g) >> 15);
+        rd++;
+        g += step;
+    }
+    ring_rd = rd;
+    gain_cur = gt;
+    /* mixage du son de touche (après le volume : audible même radio au minimum) */
+    uint32_t cp = click_pos;
+    for (uint32_t i = 0; i < n && cp < CLICK_FRAMES; i++, cp++) {
+        int32_t l = dst[2 * i] + click_wave[cp], r = dst[2 * i + 1] + click_wave[cp];
+        dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+        dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+    }
+    if (n < DMA_FRAMES) {
+        memset(&dst[2 * n], 0, (DMA_FRAMES - n) * 4);
+        if (had_data)
+            underruns++;   /* le flux s'est tari : coupure audible */
+        for (uint32_t i = n; i < DMA_FRAMES && cp < CLICK_FRAMES; i++, cp++)
+            dst[2 * i] = dst[2 * i + 1] = click_wave[cp];
+    }
+    click_pos = cp;
+    had_data = n == DMA_FRAMES;
+
+    /* voie superposée */
+    uint32_t orr = ov_rd;
+    int32_t og = ov_gain;
+    for (uint32_t i = 0; i < ov_n; i++, orr++) {
+        const int16_t *o = &ov_ring[(orr % OV_FRAMES) * 2];
+        int32_t l = dst[2 * i] + ((o[0] * og) >> 15), r = dst[2 * i + 1] + ((o[1] * og) >> 15);
+        dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+        dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+    }
+    ov_rd = orr;
+}
+
+void BSP_AUDIO_OUT_HalfTransfer_CallBack(uint32_t Instance)
+{
+    (void)Instance;
+    fill(dma_buf[0]);
+}
+
+void BSP_AUDIO_OUT_TransferComplete_CallBack(uint32_t Instance)
+{
+    (void)Instance;
+    fill(dma_buf[1]);
+}
+
+void BSP_AUDIO_OUT_Error_CallBack(uint32_t Instance)
+{
+    (void)Instance;
+}
+
+void DMA2_Stream1_IRQHandler(void)
+{
+    BSP_AUDIO_OUT_IRQHandler(0);
+}
+
+static bool start(void)
+{
+    BSP_AUDIO_Init_t init = {0};
+    init.Device = AUDIO_OUT_DEVICE_HEADPHONE;
+    init.SampleRate = rate;
+    init.BitsPerSample = AUDIO_RESOLUTION_16B;
+    init.ChannelsNbr = 2;
+    init.Volume = 80;
+    if (BSP_AUDIO_OUT_Init(0, &init) != BSP_ERROR_NONE)
+        return false;
+    memset(dma_buf, 0, sizeof dma_buf);
+    if (BSP_AUDIO_OUT_Play(0, (uint8_t *)dma_buf, sizeof dma_buf) != BSP_ERROR_NONE)
+        return false;
+    running = true;
+    return true;
+}
+
+uint32_t audio_out_overlay_write(const int16_t *frames, uint32_t n)
+{
+    uint32_t space = OV_FRAMES - (ov_wr - ov_rd);
+    if (n > space)
+        n = space;
+    uint32_t wr = ov_wr;
+    for (uint32_t i = 0; i < n; i++, wr++) {
+        int16_t *d = &ov_ring[(wr % OV_FRAMES) * 2];
+        d[0] = frames[2 * i];
+        d[1] = frames[2 * i + 1];
+    }
+    __DMB();
+    ov_wr = wr;
+    return n;
+}
+
+uint32_t audio_out_overlay_level(void)
+{
+    return ov_wr - ov_rd;
+}
+
+void audio_out_overlay_flush(void)
+{
+    taskENTER_CRITICAL();
+    ov_rd = ov_wr;
+    taskEXIT_CRITICAL();
+}
+
+static int32_t volume_gain(uint8_t volume)
+{
+    if (volume > 100)
+        volume = 100;
+    /* 0 → muet, 1..100 → -50 dB .. 0 dB */
+    return volume ? (int32_t)(32767.0f * powf(10.0f, (float)(volume - 100) * 0.5f / 20.0f)) : 0;
+}
+
+void audio_out_overlay_volume(uint8_t volume)
+{
+    ov_gain = volume_gain(volume);
+}
+
+void audio_out_click(void)
+{
+    click_pos = 0;
+}
+
+bool audio_out_init(void)
+{
+    for (int i = 0; i < CLICK_FRAMES; i++) {
+        float t = (float)i / 48000.0f;
+        click_wave[i] = (int16_t)(3500.0f * expf(-t * 400.0f) * sinf(2.0f * 3.14159265f * 2000.0f * t));
+    }
+    ring_rd = ring_wr = 0;
+    i2c_bus_lock();
+    bool ok = start();
+    i2c_bus_unlock();
+    LOG("audio", "WM8994 %s, %lu Hz", ok ? "ok" : "ERREUR", (unsigned long)rate);
+    return ok;
+}
+
+void audio_out_set_rate(uint32_t r)
+{
+    if (r == rate)
+        return;
+    rate = r;
+    i2c_bus_lock();
+    running = false;
+    BSP_AUDIO_OUT_Stop(0);
+    BSP_AUDIO_OUT_DeInit(0);
+    audio_out_flush();
+    start();
+    i2c_bus_unlock();
+    LOG("audio", "fréquence %lu Hz", (unsigned long)rate);
+}
+
+uint32_t audio_out_rate(void)
+{
+    return rate;
+}
+
+uint32_t audio_out_level(void)
+{
+    return ring_wr - ring_rd;
+}
+
+uint32_t audio_out_free(void)
+{
+    return RING_FRAMES - (ring_wr - ring_rd);
+}
+
+uint32_t audio_out_write(const int16_t *frames, uint32_t n)
+{
+    uint32_t space = audio_out_free();
+    if (n > space)
+        n = space;
+    uint32_t wr = ring_wr;
+    for (uint32_t i = 0; i < n; i++) {
+        int16_t *d = &ring[(wr % RING_FRAMES) * 2];
+        d[0] = frames[2 * i];
+        d[1] = frames[2 * i + 1];
+        wr++;
+    }
+    __DMB();
+    ring_wr = wr;
+    return n;
+}
+
+void audio_out_flush(void)
+{
+    taskENTER_CRITICAL();
+    ring_rd = ring_wr;
+    had_data = false;
+    taskEXIT_CRITICAL();
+    integ = 0;
+}
+
+void audio_out_volume(uint8_t volume)
+{
+    gain_target = volume_gain(volume);
+}
+
+/* Régulateur PI sur le retard total, filtré (il varie d'une superframe, 120 ms, à chaque
+ * arrivée de données) : quelques ppm suffisent à compenser l'écart d'horloge. */
+static float level_avg;
+void audio_out_regulate(uint32_t level, uint32_t target)
+{
+    if (!target) {
+        set_ppm(0);
+        integ = 0;
+        level_avg = 0;
+        return;
+    }
+    if (level_avg == 0)
+        level_avg = (float)level;
+    level_avg += ((float)level - level_avg) * 0.02f;
+    float err = (level_avg - (float)target) / (float)rate;   /* secondes d'avance */
+    integ += err * 0.1f;
+    if (integ > 2.0f)
+        integ = 2.0f;
+    if (integ < -2.0f)
+        integ = -2.0f;
+    /* Retard trop grand → on accélère la sortie (ppm > 0) */
+    set_ppm((int32_t)lroundf(err * 200.0f + integ * 20.0f));
+}
+
+void audio_out_power(bool on)
+{
+    i2c_bus_lock();
+    if (on && !running) {
+        start();
+    } else if (!on && running) {
+        running = false;
+        BSP_AUDIO_OUT_Stop(0);
+        BSP_AUDIO_OUT_DeInit(0);
+        audio_out_flush();
+    }
+    i2c_bus_unlock();
+}
+
+void audio_out_stats(audio_out_stats_t *st)
+{
+    st->underruns = underruns;
+    st->ppm = ppm_now;
+}

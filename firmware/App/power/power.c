@@ -1,0 +1,356 @@
+#include "power.h"
+
+#include "FreeRTOS.h"
+#include "app.h"
+#include "audio_out.h"
+#include "clock.h"
+#include "display.h"
+#include "i2c_bus.h"
+#include "log.h"
+#include "main.h"
+#include "radio.h"
+#include "stm32h747i_discovery_sdram.h"
+#include "task.h"
+#include "input.h"
+#include "lvgl.h"
+
+/* Laisser le débogueur connecté en Stop/Standby (consomme davantage : à 0 pour mesurer) */
+#ifndef POWER_DEBUG
+#define POWER_DEBUG 1
+#endif
+
+#define WAKE_PERIOD_S 15
+
+enum { WAKE_RTC = 1, WAKE_ALARM = 2, WAKE_USER = 4, WAKE_BUTTON = 8 };
+
+extern RTC_HandleTypeDef hrtc;
+static IWDG_HandleTypeDef hiwdg;
+static volatile uint32_t wake_reason;
+static volatile uint8_t request;     /* 0 = rien, 1 = veille, 2 = arrêt profond */
+static bool enabled = true;
+static bool standby_boot;
+static uint32_t awake_since;
+static uint32_t stop_once(bool button_only);
+
+/* Broches de réveil : joystick PK2..PK6 (actifs bas), tactile PK7 (INT actif bas), Wakeup PC13 */
+#define JOY_PINS (GPIO_PIN_2 | GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6)
+#define TS_PIN GPIO_PIN_7
+static const IRQn_Type wake_irqs[] = {EXTI2_IRQn, EXTI3_IRQn, EXTI4_IRQn, EXTI9_5_IRQn, EXTI15_10_IRQn};
+
+void power_init(void)
+{
+    uint32_t cpucr = PWR->CPUCR;
+    standby_boot = (cpucr & (PWR_CPUCR_SBF | PWR_CPUCR_SBF_D1)) != 0;
+    PWR->CPUCR |= PWR_CPUCR_CSSF;   /* efface les drapeaux Stop/Standby */
+    /* La broche de réveil reste signalée tant que son drapeau n'est pas effacé */
+    HAL_PWREx_DisableWakeUpPin(PWR_WAKEUP_PIN4);
+    __HAL_PWR_CLEAR_WAKEUPFLAG(PWR_WAKEUP_FLAG_ALL);
+    EXTI_D1->IMR2 &= ~(PWR_WAKEUP_PIN4 << EXTI_IMR2_IM55_Pos);
+    if (standby_boot)
+        LOG("power", "réveil après un arrêt profond (%s)", cpucr & PWR_CPUCR_SBF ? "système" : "domaine D1");
+
+#if POWER_DEBUG
+    HAL_DBGMCU_EnableDBGStopMode();
+    HAL_DBGMCU_EnableDBGStandbyMode();
+    DBGMCU->CR |= DBGMCU_CR_DBG_CKD1EN | DBGMCU_CR_DBG_CKD3EN;
+#endif
+
+    /* Cause du dernier redémarrage */
+    uint32_t rsr = RCC->RSR;
+    LOG("power", "reset :%s%s%s%s%s%s", rsr & RCC_RSR_IWDG1RSTF ? " chien-de-garde" : "",
+        rsr & RCC_RSR_SFT1RSTF ? " logiciel" : "", rsr & RCC_RSR_PORRSTF ? " mise-sous-tension" : "",
+        rsr & RCC_RSR_PINRSTF ? " broche" : "", rsr & RCC_RSR_BORRSTF ? " BOR" : "",
+        rsr & RCC_RSR_LPWR1RSTF ? " basse-conso" : "");
+    RCC->RSR |= RCC_RSR_RMVF;
+
+    /* Chien de garde : 32 s (LSI 32 kHz / 256 × 4096). Il est gelé en Standby (option
+     * FZ_IWDG_SDBY = 0) et tourne en Stop : le réveil RTC toutes les 15 s le recharge. */
+    hiwdg.Instance = IWDG1;
+    hiwdg.Init.Prescaler = IWDG_PRESCALER_256;
+    hiwdg.Init.Reload = 4095;
+    hiwdg.Init.Window = IWDG_WINDOW_DISABLE;
+    HAL_IWDG_Init(&hiwdg);
+
+    /* Broches de réveil en interruption ; les IRQ ne sont autorisées que pendant le sommeil */
+    GPIO_InitTypeDef g = {0};
+    __HAL_RCC_GPIOK_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    g.Pin = JOY_PINS | TS_PIN;
+    g.Mode = GPIO_MODE_IT_FALLING;
+    g.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOK, &g);
+    g.Pin = GPIO_PIN_13;
+    g.Mode = GPIO_MODE_IT_RISING;
+    g.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(GPIOC, &g);
+    for (unsigned i = 0; i < sizeof wake_irqs / sizeof wake_irqs[0]; i++)
+        HAL_NVIC_SetPriority(wake_irqs[i], 6, 0);
+
+    HAL_NVIC_SetPriority(RTC_WKUP_IRQn, 6, 0);
+    HAL_NVIC_EnableIRQ(RTC_WKUP_IRQn);
+    HAL_NVIC_SetPriority(RTC_Alarm_IRQn, 6, 0);
+    HAL_NVIC_EnableIRQ(RTC_Alarm_IRQn);
+}
+
+bool power_woke_from_standby(void)
+{
+    return standby_boot;
+}
+
+void power_kick(void)
+{
+    HAL_IWDG_Refresh(&hiwdg);
+}
+
+void power_request(bool deep)
+{
+    if (enabled)
+        request = deep ? 2 : 1;
+}
+
+void power_enable(bool on)
+{
+    enabled = on;
+    if (!on)
+        request = 0;
+}
+
+/* Temporisateur de réveil RTC. Le drapeau WUTF doit être effacé avant : la ligne EXTI réagit
+ * sur front montant, un drapeau resté levé (reset pendant un sommeil) bloquerait tout réveil. */
+static HAL_StatusTypeDef start_wut(uint32_t seconds)
+{
+    HAL_RTCEx_DeactivateWakeUpTimer(&hrtc);
+    __HAL_RTC_WAKEUPTIMER_CLEAR_FLAG(&hrtc, RTC_FLAG_WUTF);
+    __HAL_RTC_WAKEUPTIMER_EXTI_CLEAR_FLAG();
+    NVIC_ClearPendingIRQ(RTC_WKUP_IRQn);
+    return HAL_RTCEx_SetWakeUpTimer_IT(&hrtc, seconds - 1, RTC_WAKEUPCLOCK_CK_SPRE_16BITS);
+}
+
+/* Essai du temporisateur de réveil RTC sans dormir : 3 s, retourne la cause observée */
+uint32_t power_test_wut(void)
+{
+    wake_reason = 0;
+    HAL_StatusTypeDef st = start_wut(3);
+    LOG("power", "WUT : %d, ISR=%08lx CR=%08lx", st, (unsigned long)RTC->ISR, (unsigned long)RTC->CR);
+    vTaskDelay(pdMS_TO_TICKS(3500));
+    LOG("power", "après 3,5 s : cause %lu, ISR=%08lx, EXTI IMR1=%08lx PR1=%08lx", (unsigned long)wake_reason,
+        (unsigned long)RTC->ISR, (unsigned long)EXTI_D1->IMR1, (unsigned long)EXTI_D1->PR1);
+    HAL_RTCEx_DeactivateWakeUpTimer(&hrtc);
+    return wake_reason;
+}
+
+uint32_t power_sleep_once(void)
+{
+    uint32_t why = stop_once(false);
+    awake_since = xTaskGetTickCount();
+    return why;
+}
+
+/* Alarme A : réveil matériel (préchauffage du réveil, 90 s avant l'heure) */
+void power_set_alarm(int64_t utc)
+{
+    HAL_RTC_DeactivateAlarm(&hrtc, RTC_ALARM_A);
+    if (utc <= 0)
+        return;
+    /* Le RTC compte en UTC ; l'alarme porte sur le jour de la semaine (réveil < 7 jours) */
+    int64_t days = utc / 86400, sec = utc % 86400;
+    RTC_AlarmTypeDef a = {0};
+    a.AlarmTime.Hours = (uint8_t)(sec / 3600);
+    a.AlarmTime.Minutes = (uint8_t)(sec / 60 % 60);
+    a.AlarmTime.Seconds = (uint8_t)(sec % 60);
+    a.AlarmMask = RTC_ALARMMASK_NONE;
+    a.AlarmSubSecondMask = RTC_ALARMSUBSECONDMASK_ALL;
+    a.AlarmDateWeekDaySel = RTC_ALARMDATEWEEKDAYSEL_WEEKDAY;
+    a.AlarmDateWeekDay = (uint8_t)((days + 3) % 7 + 1);   /* 1 = lundi, comme clock_set_utc */
+    a.Alarm = RTC_ALARM_A;
+    HAL_RTC_SetAlarm_IT(&hrtc, &a, RTC_FORMAT_BIN);
+}
+
+void HAL_RTC_AlarmAEventCallback(RTC_HandleTypeDef *h)
+{
+    (void)h;
+    wake_reason |= WAKE_ALARM;
+}
+
+void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *h)
+{
+    (void)h;
+    wake_reason |= WAKE_RTC;
+}
+
+void RTC_WKUP_IRQHandler(void)
+{
+    HAL_RTCEx_WakeUpTimerIRQHandler(&hrtc);
+}
+
+void RTC_Alarm_IRQHandler(void)
+{
+    HAL_RTC_AlarmIRQHandler(&hrtc);
+}
+
+static void exti_irq(uint32_t pins)
+{
+    uint32_t pending = __HAL_GPIO_EXTI_GET_IT(pins);
+    if (pending) {
+        __HAL_GPIO_EXTI_CLEAR_IT(pending);
+        wake_reason |= WAKE_USER | (pending & GPIO_PIN_13 ? WAKE_BUTTON : 0);
+    }
+}
+
+void EXTI2_IRQHandler(void) { exti_irq(GPIO_PIN_2); }
+void EXTI3_IRQHandler(void) { exti_irq(GPIO_PIN_3); }
+void EXTI4_IRQHandler(void) { exti_irq(GPIO_PIN_4); }
+void EXTI9_5_IRQHandler(void) { exti_irq(GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7); }
+void EXTI15_10_IRQHandler(void) { exti_irq(GPIO_PIN_13); }
+
+static void sdram_command(uint32_t mode)
+{
+    FMC_SDRAM_CommandTypeDef c = {0};
+    c.CommandMode = mode;
+    c.CommandTarget = FMC_SDRAM_CMD_TARGET_BANK2;
+    c.AutoRefreshNumber = 1;
+    HAL_SDRAM_SendCommand(&hsdram[0], &c, 0xFFFF);
+}
+
+/* Un cycle de sommeil en Stop ; retourne la cause du réveil */
+/* button_only : seul le bouton Wakeup (et le RTC) réveille la carte, pas le tactile ni le
+ * joystick (arrêt complet) */
+static uint32_t stop_once(bool button_only)
+{
+    wake_reason = 0;
+    start_wut(WAKE_PERIOD_S);
+    display_suspend();   /* lien DSI en ULPM (utilise HAL_Delay : avant de couper le tick) */
+
+    vTaskSuspendAll();
+    __disable_irq();
+    __HAL_GPIO_EXTI_CLEAR_IT(JOY_PINS | TS_PIN | GPIO_PIN_13);
+    for (unsigned i = 0; i < sizeof wake_irqs / sizeof wake_irqs[0]; i++) {
+        NVIC_ClearPendingIRQ(wake_irqs[i]);
+        if (!button_only || wake_irqs[i] == EXTI15_10_IRQn)
+            HAL_NVIC_EnableIRQ(wake_irqs[i]);
+    }
+    SysTick->CTRL &= ~SysTick_CTRL_ENABLE_Msk;
+    HAL_SuspendTick();
+    sdram_command(FMC_SDRAM_CMD_SELFREFRESH_MODE);
+
+    HAL_PWREx_EnterSTOPMode(PWR_LOWPOWERREGULATOR_ON, PWR_STOPENTRY_WFI, PWR_D1_DOMAIN);
+
+    /* Au réveil : horloges sur HSI → on relance HSE et les PLL */
+    system_clock_restore();
+    sdram_command(FMC_SDRAM_CMD_NORMAL_MODE);
+    HAL_ResumeTick();
+    SysTick->CTRL |= SysTick_CTRL_ENABLE_Msk;
+    __enable_irq();   /* les interruptions de réveil en attente s'exécutent ici */
+    display_resume();
+    for (unsigned i = 0; i < sizeof wake_irqs / sizeof wake_irqs[0]; i++)
+        HAL_NVIC_DisableIRQ(wake_irqs[i]);
+    xTaskResumeAll();
+    i2c_bus_check();
+
+    HAL_RTCEx_DeactivateWakeUpTimer(&hrtc);
+    power_kick();
+    return wake_reason;
+}
+
+static bool button_pressed(void)
+{
+    return HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) == GPIO_PIN_SET;
+}
+
+/* Bouton enfoncé pendant au moins `ms` (la sortie de Stop prend ~2 ms, l'appui est en cours) */
+static bool button_held(uint32_t ms)
+{
+    for (uint32_t i = 0; i < ms; i++) {
+        if (!button_pressed())
+            return false;
+        HAL_Delay(1);
+    }
+    return true;
+}
+
+/* Arrêt complet : écran éteint (dalle en sommeil), radio, dongle et codec coupés, processeur
+ * en Stop. Seuls le bouton Wakeup et l'alarme RTC d'un réveil le relancent ; le RTC réveille
+ * aussi la carte toutes les 15 s, un instant, pour recharger le chien de garde.
+ * (Le Standby n'est pas utilisé : le M4 étant arrêté, seul le domaine D1 peut y entrer, et sa
+ * sortie par la broche de réveil s'est montrée peu fiable. En Stop, la mémoire est conservée
+ * et le retour est immédiat.) */
+static void deep_off(void)
+{
+    LOG("power", "arrêt complet");
+    for (int i = 0; i < 40; i++) {
+        radio_status_t rs;
+        radio_get_status(&rs);
+        if (rs.state == RADIO_OFF || rs.state == RADIO_ERROR)
+            break;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    audio_out_power(false);
+    display_off();
+    /* Bouton relâché et stable depuis 300 ms : sinon les rebonds du relâchement (fronts
+     * montants) réveilleraient aussitôt la carte */
+    for (int calm = 0, i = 0; calm < 30 && i < 1000; i++) {
+        calm = button_pressed() ? 0 : calm + 1;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    uint32_t why;
+    for (;;) {
+        why = stop_once(true);
+        if (why & WAKE_ALARM)
+            break;
+        /* un vrai appui dure : le bouton doit être encore enfoncé au réveil */
+        if ((why & WAKE_BUTTON) && button_held(30))
+            break;
+    }
+
+    display_on();
+    lv_obj_invalidate(lv_screen_active());   /* redessine tout l'écran */
+    audio_out_power(true);
+    awake_since = xTaskGetTickCount();
+    if (why & WAKE_BUTTON) {
+        input_ignore_press();   /* l'appui qui a réveillé ne doit pas allumer la radio */
+        app_user_activity();
+    }
+    LOG("power", "sortie de l'arrêt complet (%s)", why & WAKE_BUTTON ? "bouton" : "alarme");
+}
+
+void power_poll(void)
+{
+    if (!request)
+        return;
+    if (request == 2) {
+        request = 0;
+        deep_off();
+        return;
+    }
+    /* La veille n'a de sens qu'en mode veille de l'application ; si la radio travaille
+     * (pré-démarrage d'un réveil, remise à l'heure), on attend qu'elle ait fini. */
+    if (app_mode() != APP_STANDBY) {
+        request = 0;
+        return;
+    }
+    radio_status_t rs;
+    radio_get_status(&rs);
+    if (rs.state != RADIO_OFF && rs.state != RADIO_ERROR)
+        return;
+    /* Laisser l'interface finir de dessiner après un réveil (changement de minute) */
+    if (xTaskGetTickCount() - awake_since < pdMS_TO_TICKS(120))
+        return;
+
+    static bool announced;
+    if (!announced) {
+        announced = true;
+        LOG("power", "veille basse consommation (Stop)");
+    }
+    audio_out_power(false);
+    uint32_t why = stop_once(false);
+    awake_since = xTaskGetTickCount();
+    if (why & (WAKE_USER | WAKE_ALARM)) {
+        request = 0;
+        announced = false;
+        audio_out_power(true);
+        if (why & WAKE_USER)
+            app_user_activity();
+        LOG("power", "réveil (%s)", why & WAKE_USER ? "utilisateur" : "alarme");
+    }
+}

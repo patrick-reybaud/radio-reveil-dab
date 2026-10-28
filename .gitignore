@@ -1,0 +1,7 @@
+build/
+firmware/build/
+.venv/
+__pycache__/
+*.FCBak
+*.step
+.DS_Store
