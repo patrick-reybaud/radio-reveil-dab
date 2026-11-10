@@ -17,29 +17,35 @@ Construction :
     (C8 au dos -> porte-fusible -> IRM-30), le convertisseur 5 V et, sur l'étagère haute, l'ESP32 dont
     l'antenne regarde le côté en bois.
 
-Les fonctions communes (esquisses contraintes, HP, IRM-30, ampli, ESP32, convertisseur, contrôles,
-DXF) viennent de radio_reveil_hybride.py, chargé sans être exécuté (il doit rester à côté).
+Les fonctions communes (esquisses contraintes, HP, IRM-30, ampli, ESP32, convertisseur, DXF) sont
+dans radio_lib.py, à côté de cette macro.
 
 Repère : X = largeur (0 = face extérieure du côté gauche), Y = profondeur (0 = chant avant du bois),
-Z = hauteur (0 = dessous du bois). Lancement : comme radio_reveil_hybride.py.
+Z = hauteur (0 = dessous du bois).
+
+Lancement :
+  - dans FreeCAD : Macro > Macros… > Exécuter (construit le document, sans les exports) ;
+  - en ligne de commande, depuis ce dossier :
+      freecadcmd -c "exec(open('radio_reveil_tuner.py').read())"
+    écrit radio_reveil_tuner.FCStd, .step, dibond_tuner.dxf et rallonge_bouton.stl.
 """
+import importlib
 import math
 import os
+import sys
 
 import FreeCAD as App
 import Part
 from FreeCAD import Vector as V
 
 HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
-_HYB = os.path.join(HERE, "radio_reveil_hybride.py")
-_src = open(_HYB, encoding="utf-8").read()
-_src = _src[:_src.index("\ndoc, p, bodies, comps, report = build()")]
-_ns = {"__name__": "radio_reveil_hybride", "__file__": _HYB}
-exec(_src, _ns)
-for _k in ("Sk", "origin", "plane", "pad", "pocket", "polar", "eval_expr", "prim", "at", "container", "box_at", "feat",
-           "rounded_box", "terminal_block", "build_speaker", "build_irm30", "build_dcdc", "build_ampli", "build_esp32",
-           "build_disco_simple", "global_solids", "face_outline", "write_dxf", "out_dir", "DISCO_STEP"):
-    globals()[_k] = _ns[_k]
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import radio_lib  # noqa: E402  (fonctions communes, à côté de cette macro)
+importlib.reload(radio_lib)   # FreeCAD garde les modules en mémoire d'une exécution à l'autre
+from radio_lib import (Sk, origin, plane, pad, pocket, polar, eval_expr, prim, at, container, box_at, feat,  # noqa: E402
+                       rounded_box, terminal_block, build_speaker, build_irm30, build_dcdc, build_ampli, build_esp32,
+                       build_disco_simple, face_outline, write_dxf, out_dir, DISCO_STEP)
 
 DOC_NAME = "RadioReveilTuner"
 
