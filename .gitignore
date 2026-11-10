@@ -1,0 +1,10 @@
+# Builds et environnements
+build/
+.venv/
+__pycache__/
+*.pyc
+tests/tones/render
+
+# Sauvegardes FreeCAD, fichiers système
+*.FCBak
+.DS_Store

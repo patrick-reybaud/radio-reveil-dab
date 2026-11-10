@@ -1,0 +1,136 @@
+# Firmware du radio-réveil DAB+ (STM32H747I-DISCO)
+
+Firmware du Cortex-M7 : réception DAB+ par le dongle C100 sur l'USB OTG HS, décodage
+HE-AAC v2 (FAAD2) vers le WM8994, interface LVGL sur l'écran DSI tactile, réveils, écoute
+différée et basse consommation. Le plan de conception est dans [`../docs/PLAN.md`](../docs/PLAN.md).
+
+## Compiler et flasher
+
+Outils (macOS) : Arm GNU Toolchain dans `/usr/local/arm-gnu-toolchain`, CMake, Ninja,
+OpenOCD (flash), STM32CubeIDE (pour `STM32_Programmer_CLI` : options de la puce, `fbdump.sh`).
+
+```sh
+cmake -B build -G Ninja && ninja -C build    # build/radio_reveil.elf (~950 Ko de flash)
+../scripts/flash/flash.sh                    # recompile, vérifie sonde + UID, programme le M7 et redémarre
+../scripts/flash/flash.sh --check            # vérifie seulement la sonde et l'UID (probes.tsv)
+../tools/console.py                          # traces série (115200 bauds), Ctrl-C pour quitter
+../tools/cmd.sh status                       # envoie une commande de la console et affiche la réponse
+../tools/fbdump.sh ecran.png                 # copie d'écran : lit le framebuffer par SWD
+```
+
+**Options de la puce**, réglées une fois avec `STM32_Programmer_CLI -c port=SWD -ob ...` :
+
+| Option | Valeur | Pourquoi |
+|---|---|---|
+| `BCM4` | 0 | Le M4 ne démarre pas : le M7 dispose de 1,75 Mo de flash d'un seul tenant, et le domaine D2 peut dormir. Le M4 pourra être relancé par logiciel (Bluetooth, phase 10). |
+| `FZ_IWDG_SDBY` | 0 | Le chien de garde est gelé en Standby (arrêt profond), sinon il réveillerait la carte toutes les 32 s. |
+
+L'interface se met au point sur Mac avec le simulateur [`../sim`](../sim/README.md), qui compile
+les mêmes sources `App/ui`, `App/app`, `App/clock` et `App/storage`.
+
+## Console série
+
+Les commandes passent par le port série du ST-LINK (`../tools/cmd.sh "<commande>"`) ;
+`help` les liste.
+
+| Commande | Effet |
+|---|---|
+| `status` | heure, mode, état radio, compteurs (AU, Reed-Solomon, sous-débits, dérive en ppm), DLS, différé |
+| `list`, `play <n\|SId>`, `stop` | stations, lecture (comme un appui à l'écran), veille |
+| `scan [reset]`, `cancel` | scan de la bande III (fusion ou repartir de zéro) |
+| `vol <0-100>`, `pause`, `resume`, `live`, `seek <±s>` | son et écoute différée |
+| `key up\|down\|left\|right\|enter`, `wake [long]`, `screen <nom>` | joystick, bouton Wakeup, écran de l'interface |
+| `tone <n>`, `tone +<n>`, `tone off`, `ring <n>` | sonnerie n seule, sonnerie n superposée à la radio (8 s), arrêt ; déclencher le réveil n |
+| `settime AAAA-MM-JJ HH:MM`, `bright <0-100>`, `tasks` | réglage manuel de l'heure, éclairage, tâches FreeRTOS |
+| `lp on\|off`, `sleep`, `wut`, `ulpm on\|off`, `audio on\|off`, `deepoff <s>` | essais de la basse consommation (`deepoff` : arrêt complet avec réveil RTC après s secondes ; `rtc` : lecture du RTC) |
+| `perf` | réactivité de l'interface : tours de boucle, écart maximal, durée maximale du rendu LVGL |
+
+## Organisation
+
+```
+CM7/                 démarrage, main.c (tâche principale = interface), interruptions, script de lien
+App/drivers/         log (console), display (DSI mode commande + LVGL + tactile), input (joystick,
+                     Wakeup), shell (console de commandes)
+App/usb/             hôte USB (OTG HS + PHY ULPI) et classe « C100 » (bulk 0x02 / 0x82)
+App/radio/           c100.c (protocole du dongle, portage de dab_test/c100.py), radio.c (moteur :
+                     tâches radio et audio, API radio.h), slide.c (JPEG/PNG du diaporama)
+App/dab/             bibliothèque DAB portable : FIC, superframes, Reed-Solomon, PAD (DLS, DL+, MOT)
+App/audio/           audio_out.c (SAI1 → WM8994, volume numérique, dérive par PLL2), timeshift.c
+App/clock/           clock_rtc.c (RTC en UTC), tz_europe.c (heure de Paris)
+App/storage/         réglages et stations (blocs CRC), storage_flash.c (journal en flash)
+App/app/             logique applicative portable : modes, réveils, snooze, minuterie
+App/ui/              écrans LVGL et polices
+App/power/           veille Stop, arrêt profond Standby, chien de garde, services platform.h
+Middlewares/         FreeRTOS, ST USB Host, LVGL 9.2.2, FAAD2 2.11.2
+Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H7 1.13)
+```
+
+### Tâches (M7, FreeRTOS)
+
+| Tâche | Prio | Rôle |
+|---|---|---|
+| `audio` | 5 | tampon différé → FAAD2 → PCM ; PAD (DLS, DL+, diaporama) au moment de l'écoute ; sonnerie ; régulation de dérive. Pile de 96 Ko en DTCM : FAAD2 met ~60 Ko de tableaux sur la pile en SBR + PS. |
+| `radio` | 4 | USB et dongle, FIC (services, heure), MSC → superframes → AU → tampon différé, scan |
+| `main` | 3 | LVGL (seule tâche à l'utiliser), `app_tick`, `ui_tick`, entrées, console, veille |
+| `shell` | 2 | réception des lignes de commande |
+
+### Mémoire
+
+| Zone | Contenu |
+|---|---|
+| Flash (1,75 Mo, banque 1 + début de banque 2) | code et polices ; les deux derniers secteurs (0x081C0000, 256 Ko) gardent réglages et stations |
+| DTCM (128 Ko) | pile principale, pile de la tâche audio (96 Ko) |
+| AXI SRAM (512 Ko) | tas FreeRTOS 208 Ko (FAAD2 en prend ~125 Ko), tampons de rendu LVGL (2 × 38 Ko), données |
+| SRAM D2 (non cachable) | tampon DMA du SAI |
+| SDRAM (32 Mo) | framebuffer RGB565, tas LVGL (3 Mo), tampon différé (16 Mo ≈ 24 min), PCM (2 s), diaporama |
+
+### Décisions et écarts par rapport au plan
+
+- **400 MHz** et non 480 : la Discovery est alimentée en SMPS directe, qui interdit le mode VOS0.
+- **FAAD2 reçoit l'AudioSpecificConfig** (`dab_sf_asc`) et non de l'ADTS : seul l'ASC signale
+  les trames de 960 échantillons du DAB+.
+- **Volume numérique** dans l'interruption DMA : le codec reste à volume fixe, car son bus I2C4
+  est partagé avec le tactile (pas d'accès concurrent depuis deux tâches).
+- **ULPM désactivé** en veille : la sortie d'ULPM après un mode Stop échoue (rafraîchissement DSI
+  bloqué). Le lien reste dans l'état LP-11, le gain perdu est faible. À reprendre (`ulpm on`).
+- **Toucher** : le drapeau `PRESS_LOCK` de LVGL est retiré de tous les objets (sauf curseurs et
+  rouleaux) par un thème dérivé, pour qu'un doigt qui glisse hors d'un bouton annule le clic. Le
+  tactile est lu toutes les 10 ms, l'I2C4 tourne à 400 kHz, et la tâche radio attend l'USB sur
+  notification d'interruption au lieu de boucler. Un son de touche (désactivable dans Réglages ›
+  Son) est mixé dans la sortie audio dès l'appui, seulement sur les boutons, commandes et objets
+  marqués `UI_FLAG_CLICK_ZONE` (rangées, cartes) : pas sur le fond d'un écran ni d'une fenêtre.
+- **Notifications** (`ui_toast`) : chaque écran leur réserve une place (`ui_notif_slot`) où elles
+  remplacent l'heure (radio), le titre (menus) ou s'insèrent entre l'heure et la date (veille).
+- **Fin du minuteur** : réveil dessiné à la main (`LV_EVENT_DRAW_MAIN`, lignes et arcs) dont le
+  marteau frappe les cloches, cadre qui bat ; seules les bandes du cadre et le dessin sont
+  invalidés à chaque image. À l'arrêt, le marteau s'amortit (τ = 0,45 s) puis l'alerte s'efface.
+- **Sonneries** (`App/audio/tones.c`) : synthétisées en temps réel, sans fichier son ; réveil à
+  cloches (résonateurs modaux frappés par un marteau), réveil digital 80 (buzzer 3,15 kHz en
+  salves), synthé planant (nappe de dents de scie filtrée, arpège, écho ping-pong), carillon, bip.
+  `tests/tones/render` les enregistre en WAV et vérifie leurs niveaux. Le minuteur et le bouton
+  « Écouter » passent par une voie superposée, mixée dans l'interruption DMA, qui baisse la radio
+  de 12 dB pendant qu'elle sonne ; le réveil en sonnerie, lui, remplace la radio.
+- **Arrêt complet** (appui long sur Wakeup) : mode Stop, comme la veille, mais écran en sommeil
+  et seuls le bouton (EXTI13, avec anti-rebond : bouton relâché depuis 300 ms avant de dormir,
+  encore enfoncé au réveil) et l'alarme RTC d'un réveil le relancent. Le Standby n'est pas
+  utilisé : le M4 étant arrêté, seul le domaine D1 y entre, et la sortie par la broche WKUP4
+  n'était pas fiable. Le RTC est lu sans registres ombre (périmés après un Stop). Attention :
+  les horodatages de la console comptent les ticks FreeRTOS, figés pendant le Stop.
+- **Bus I2C4** (tactile + codec) : verrouillé autour de chaque usage (`App/drivers/i2c_bus.c`),
+  délai de transaction ramené de 1 s à 20 ms. Une panne vue une fois — horloges I2C4 et APB du
+  RTC coupées dans `RCC->APB4ENR` (0x00000002), cause inconnue — figeait la boucle principale
+  (1 s par lecture du tactile), qui ne voyait plus les appuis courts du bouton. Elle est
+  maintenant détectée (après chaque Stop et à chaque erreur du tactile), réparée et signalée
+  dans la console : « horloges APB4 coupées (APB4ENR=…) ».
+- **Dérive d'horloge** : régulateur PI sur le retard total (PCM + AU en attente), filtré, qui agit
+  sur le fractionnaire de la PLL2 (±150 ppm max, 0,35 ppm par pas).
+
+## État (27 octobre 2026)
+
+Vérifié sur la carte : énumération et protocole du dongle, scan (6 multiplex, 73 stations à
+Marseille en 50 s), lecture HE-AAC v2 sans erreur ni sous-débit, DLS, diaporama JPEG,
+heure réglée par le DAB, différé, stockage en flash, interface complète, veille Stop avec
+réveil RTC / tactile / bouton.
+
+Arrêt profond et réveil par alarme RTC vérifiés. À vérifier : réveil de l'arrêt profond par le
+bouton, consommation (cavalier IDD), DL Plus sur un flux réel (bit de liaison corrigé).

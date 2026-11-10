@@ -1,0 +1,4 @@
+# Carte          ST-Link serial            STM32 UID (3 mots de 32 bits, adresse 0x1FF1E800)
+# Sonde ST-LINK V3 intégrée à la STM32H747I-DISCO. La sonde 55FF68064967515341421587 (Zhonx3)
+# est souvent branchée en même temps : la sélection par numéro de série évite de la flasher.
+RadioReveil      0008002B3156501820323443  003C001A3539510E36363530

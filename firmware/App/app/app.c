@@ -1,0 +1,561 @@
+/* Logique applicative : modes, réveils, snooze, minuterie, présélections, éclairage.
+ *
+ * Réveil : la radio est démarrée en sourdine PREROLL_S avant l'heure (initialisation du
+ * dongle, accord, remplissage du tampon), puis le son monte progressivement à l'heure dite.
+ * Si rien n'est joué à temps, ou si la réception se perd, la sonnerie locale prend le relais :
+ * un réveil ne reste jamais muet.
+ */
+#include "app.h"
+
+#include <string.h>
+
+#include "clock.h"
+#include "platform.h"
+#include "radio.h"
+#include "settings.h"
+#include "stations.h"
+
+#define PREROLL_S 90
+#define RING_MAX_MS (60u * 60 * 1000)       /* la sonnerie s'arrête seule au bout d'une heure */
+#define GRACE_COLD_MS 60000                 /* déclenché sans pré-démarrage */
+#define GRACE_WARM_MS 20000                 /* pré-démarré, ou réception perdue en cours */
+#define MISSED_MAX_S 1800                   /* au-delà, un réveil manqué n'est plus joué */
+#define IDLE_LOW_POWER_MS 20000             /* inactivité en veille avant basse consommation */
+#define ACTIVITY_BOOST_MS 20000             /* éclairage relevé après un toucher en veille */
+#define TIMER_RING_MAX_MS (5u * 60 * 1000)   /* le minuteur sonne au plus 5 min */
+
+static struct {
+    app_mode_t mode;
+    int ring_idx;
+    uint32_t ring_start_ms;
+    bool ring_tone;
+    uint32_t silent_since;      /* 0 = la radio joue */
+    uint32_t grace_ms;
+
+    int64_t armed_utc;          /* prochain déclenchement (réveil ou snooze), 0 = aucun */
+    int armed_idx;
+    bool armed_snooze;
+    int64_t last_fired;
+    int64_t snooze_utc;
+    int snooze_idx;
+    bool preroll_active;
+    int64_t preroll_utc;
+
+    uint32_t timer_end_ms;      /* minuteur de cuisine, 0 = arrêté */
+    uint32_t timer_ring_ms;     /* début de la sonnerie du minuteur, 0 = ne sonne pas */
+    uint32_t activity_ms;
+    bool lp_requested;
+    bool deep_off;
+    int backlight;
+    int64_t wakeup_set;
+    int sync_yday;              /* jour de la dernière remise à l'heure nocturne */
+} st;
+
+static int64_t max64(int64_t a, int64_t b)
+{
+    return a > b ? a : b;
+}
+
+int64_t app_alarm_next_utc(const alarm_t *a, int64_t after)
+{
+    if (!a->on)
+        return 0;
+    struct tm l;
+    clock_local(after, &l);
+    for (int d = 0; d <= 8; d++) {
+        struct tm c = l;
+        c.tm_mday += d;
+        c.tm_hour = a->hh;
+        c.tm_min = a->mm;
+        c.tm_sec = 0;
+        int64_t utc = tz_paris_to_utc(&c);
+        if (utc <= after)
+            continue;
+        struct tm check;
+        clock_local(utc, &check);
+        if (a->days == 0 || (a->days >> ((check.tm_wday + 6) % 7) & 1))
+            return utc;
+    }
+    return 0;
+}
+
+static uint16_t resolve_sid(uint16_t wanted)
+{
+    settings_t *s = settings_get();
+    if (wanted && stations_find(wanted))
+        return wanted;
+    if (s->last_sid && stations_find(s->last_sid))
+        return s->last_sid;
+    for (int i = 0; i < PRESETS_MAX; i++)
+        if (s->presets[i] && stations_find(s->presets[i]))
+            return s->presets[i];
+    const station_t *first = stations_get(0);
+    return first ? first->sid : 0;
+}
+
+static uint16_t alarm_sid(const alarm_t *a)
+{
+    return a->source == ALARM_SRC_STATION ? resolve_sid(a->sid) : 0;
+}
+
+static void start_tone(const alarm_t *a)
+{
+    radio_stop();
+    radio_mute(false);
+    radio_tone(true, a->tone);
+    radio_fade_in(a->volume, a->fade_s > 20 ? 20 : a->fade_s);
+    st.ring_tone = true;
+}
+
+static void stop_ringing(void)
+{
+    if (st.ring_tone)
+        radio_tone(false, 0);
+    st.ring_tone = false;
+    st.ring_idx = -1;
+}
+
+static void enter_standby(void)
+{
+    radio_stop();
+    radio_mute(false);
+    st.mode = APP_STANDBY;
+    st.preroll_active = false;
+    st.lp_requested = false;
+    st.activity_ms = platform_millis();
+}
+
+static void fire(int idx)
+{
+    settings_t *s = settings_get();
+    const alarm_t *a = &s->alarms[idx];
+    if (st.mode == APP_RINGING)
+        stop_ringing();
+    st.mode = APP_RINGING;
+    st.ring_idx = idx;
+    st.ring_start_ms = platform_millis();
+    st.silent_since = st.ring_start_ms;
+    st.grace_ms = st.preroll_active ? GRACE_WARM_MS : GRACE_COLD_MS;
+    st.preroll_active = false;
+    st.deep_off = false;
+    st.lp_requested = false;
+    st.activity_ms = st.ring_start_ms;
+
+    uint16_t sid = alarm_sid(a);
+    if (!sid) {
+        start_tone(a);
+        return;
+    }
+    st.ring_tone = false;
+    radio_play(sid);
+    radio_mute(false);
+    radio_fade_in(a->volume, a->fade_s);
+}
+
+void app_ring_now(int index)
+{
+    if (index >= 0 && index < ALARMS_MAX)
+        fire(index);
+}
+
+static void rearm(int64_t now)
+{
+    settings_t *s = settings_get();
+    int64_t after = max64(now - 1, st.last_fired);
+    st.armed_utc = 0;
+    st.armed_snooze = false;
+    if (!clock_is_set())
+        return;
+    for (int i = 0; i < ALARMS_MAX; i++) {
+        int64_t t = app_alarm_next_utc(&s->alarms[i], after);
+        if (t && (!st.armed_utc || t < st.armed_utc)) {
+            st.armed_utc = t;
+            st.armed_idx = i;
+        }
+    }
+    if (st.snooze_utc && (!st.armed_utc || st.snooze_utc <= st.armed_utc)) {
+        st.armed_utc = st.snooze_utc;
+        st.armed_idx = st.snooze_idx;
+        st.armed_snooze = true;
+    }
+}
+
+static void tick_alarms(int64_t now)
+{
+    settings_t *s = settings_get();
+    if (st.armed_utc && now >= st.armed_utc) {
+        if (now - st.armed_utc < MISSED_MAX_S)
+            fire(st.armed_idx);
+        st.last_fired = st.armed_utc;
+        if (st.armed_snooze) {
+            st.snooze_utc = 0;
+        } else if (s->alarms[st.armed_idx].days == 0) {
+            s->alarms[st.armed_idx].on = false;     /* réveil unique */
+            settings_save();
+        }
+    }
+    rearm(now);
+
+    /* Pré-démarrage en sourdine, seulement si la radio n'est pas déjà utilisée */
+    if (st.mode == APP_STANDBY && st.armed_utc && st.armed_utc - now <= PREROLL_S
+        && st.preroll_utc != st.armed_utc) {
+        st.preroll_utc = st.armed_utc;
+        uint16_t sid = alarm_sid(&s->alarms[st.armed_idx]);
+        if (sid) {
+            radio_mute(true);
+            radio_play(sid);
+            st.preroll_active = true;
+        }
+    }
+    /* Réveil modifié ou désactivé pendant le pré-démarrage */
+    if (st.preroll_active && st.mode == APP_STANDBY && st.preroll_utc != st.armed_utc) {
+        radio_stop();
+        radio_mute(false);
+        st.preroll_active = false;
+    }
+
+    int64_t wake = st.armed_utc ? st.armed_utc - PREROLL_S : 0;
+    if (wake != st.wakeup_set) {
+        st.wakeup_set = wake;
+        platform_set_wakeup(wake);
+    }
+}
+
+static void tick_ringing(uint32_t now_ms)
+{
+    if (st.mode != APP_RINGING)
+        return;
+    const alarm_t *a = &settings_get()->alarms[st.ring_idx];
+    if (!st.ring_tone) {
+        radio_status_t rs;
+        radio_get_status(&rs);
+        if (rs.state == RADIO_PLAYING) {
+            st.silent_since = 0;
+            st.grace_ms = GRACE_WARM_MS;
+        } else {
+            if (!st.silent_since)
+                st.silent_since = now_ms;
+            if (now_ms - st.silent_since > st.grace_ms)
+                start_tone(a);
+        }
+    }
+    if (now_ms - st.ring_start_ms > RING_MAX_MS)
+        app_alarm_stop();
+}
+
+/* Minuteur de cuisine : indépendant des modes ; il sonne (sonnerie locale) par-dessus la
+ * radio, qui reprend quand on l'arrête. */
+static void tick_kitchen_timer(uint32_t now_ms)
+{
+    if (st.timer_end_ms && (int32_t)(now_ms - st.timer_end_ms) >= 0) {
+        st.timer_end_ms = 0;
+        st.timer_ring_ms = now_ms ? now_ms : 1;
+        st.activity_ms = now_ms;
+        st.lp_requested = false;
+        /* par-dessus la radio (baissée pendant ce temps), au moins à mi-volume */
+        const settings_t *s = settings_get();
+        uint8_t vol = s->volume < 50 ? 50 : s->volume;
+        radio_overlay(s->timer_tone, RADIO_OVERLAY_FOREVER, vol > s->volume_max ? s->volume_max : vol);
+    }
+    if (st.timer_ring_ms && now_ms - st.timer_ring_ms > TIMER_RING_MAX_MS)
+        app_timer_dismiss();
+}
+
+static bool is_night(int hour)
+{
+    settings_t *s = settings_get();
+    if (s->night_from == s->night_to)
+        return false;
+    if (s->night_from > s->night_to)
+        return hour >= s->night_from || hour < s->night_to;
+    return hour >= s->night_from && hour < s->night_to;
+}
+
+/* Éclairage : en veille, le réglage jour ou nuit ; radio allumée, sonnerie ou toucher
+ * récent : plein éclairage le jour, au moins 40 % la nuit. */
+static void tick_backlight(uint32_t now_ms)
+{
+    settings_t *s = settings_get();
+    struct tm l;
+    clock_now(&l);
+    bool night = is_night(l.tm_hour);
+    int idle = night ? s->bright_night : s->bright_day;
+    int active = night ? (s->bright_night > 40 ? s->bright_night : 40) : 100;
+    int level;
+    if (st.deep_off)
+        level = 0;
+    else if (st.mode != APP_STANDBY || now_ms - st.activity_ms < ACTIVITY_BOOST_MS)
+        level = active > idle ? active : idle;
+    else
+        level = idle;
+    if (level != st.backlight) {
+        st.backlight = level;
+        platform_backlight((uint8_t)level);
+    }
+}
+
+/* Remise à l'heure par le DAB chaque nuit à 03:30 si la radio reste éteinte (le RTC dérive de
+ * quelques secondes par jour). */
+static void tick_time_sync(void)
+{
+    if (st.mode != APP_STANDBY || st.preroll_active || !settings_get()->auto_time)
+        return;
+    struct tm l;
+    clock_now(&l);
+    if (l.tm_hour == 3 && l.tm_min == 30 && st.sync_yday != l.tm_yday) {
+        st.sync_yday = l.tm_yday;
+        radio_sync_time();
+    }
+}
+
+static void tick_low_power(uint32_t now_ms, int64_t now)
+{
+    if (st.mode != APP_STANDBY || st.lp_requested || st.preroll_active || st.timer_end_ms || st.timer_ring_ms)
+        return;
+    if (now_ms - st.activity_ms < IDLE_LOW_POWER_MS)
+        return;
+    if (st.armed_utc && st.armed_utc - now <= PREROLL_S + 30)
+        return;     /* le pré-démarrage est imminent */
+    st.lp_requested = true;
+    platform_low_power(settings_get()->standby_mode == STANDBY_DEEP);
+}
+
+void app_init(void)
+{
+    settings_init();
+    stations_init();
+    memset(&st, 0, sizeof(st));
+    st.mode = APP_STANDBY;
+    st.ring_idx = -1;
+    st.backlight = -1;
+    st.wakeup_set = -1;
+    st.sync_yday = -1;
+    st.activity_ms = platform_millis();
+    rearm(clock_utc());
+}
+
+void app_tick(void)
+{
+    uint32_t now_ms = platform_millis();
+    int64_t now = clock_utc();
+    settings_poll();
+    tick_alarms(now);
+    tick_ringing(now_ms);
+    tick_kitchen_timer(now_ms);
+    tick_backlight(now_ms);
+    tick_time_sync();
+    tick_low_power(now_ms, now);
+}
+
+app_mode_t app_mode(void)
+{
+    return st.mode;
+}
+
+void app_radio_on(void)
+{
+    settings_t *s = settings_get();
+    if (st.mode == APP_RINGING)
+        stop_ringing();
+    st.mode = APP_RADIO;
+    st.preroll_active = false;
+    st.deep_off = false;
+    st.activity_ms = platform_millis();
+    radio_mute(false);
+    radio_set_volume(s->volume);
+    uint16_t sid = resolve_sid(0);
+    if (sid)
+        radio_play(sid);
+}
+
+void app_standby(void)
+{
+    if (st.mode == APP_RINGING)
+        stop_ringing();
+    enter_standby();
+}
+
+void app_toggle(void)
+{
+    if (st.timer_ring_ms) {
+        app_timer_dismiss();
+        return;
+    }
+    if (st.mode == APP_RINGING)
+        app_alarm_stop();
+    else if (st.mode == APP_RADIO)
+        app_standby();
+    else
+        app_radio_on();
+}
+
+void app_deep_off(void)
+{
+    app_standby();
+    st.snooze_utc = 0;
+    st.deep_off = true;
+    st.lp_requested = true;
+    st.backlight = 0;
+    platform_backlight(0);
+    platform_low_power(true);
+}
+
+void app_snooze(void)
+{
+    if (st.mode != APP_RINGING)
+        return;
+    const alarm_t *a = &settings_get()->alarms[st.ring_idx];
+    st.snooze_utc = clock_utc() + a->snooze_min * 60;
+    st.snooze_idx = st.ring_idx;
+    stop_ringing();
+    enter_standby();
+    rearm(clock_utc());
+}
+
+void app_alarm_stop(void)
+{
+    stop_ringing();
+    st.snooze_utc = 0;
+    enter_standby();
+    rearm(clock_utc());
+}
+
+int app_ringing_alarm(void)
+{
+    return st.mode == APP_RINGING ? st.ring_idx : -1;
+}
+
+void app_timer_start(uint32_t seconds)
+{
+    if (st.timer_ring_ms)
+        app_timer_dismiss();
+    if (!seconds) {
+        st.timer_end_ms = 0;
+        return;
+    }
+    uint32_t end = platform_millis() + seconds * 1000u;
+    st.timer_end_ms = end ? end : 1;
+    settings_t *s = settings_get();
+    if (seconds / 60 && seconds / 60 <= 255 && s->timer_min != seconds / 60) {
+        s->timer_min = (uint8_t)(seconds / 60);
+        settings_save();
+    }
+}
+
+void app_timer_add(int32_t seconds)
+{
+    uint32_t left = app_timer_remaining_s();
+    int32_t n = (int32_t)left + seconds;
+    app_timer_start(n > 0 ? (uint32_t)n : 0);
+}
+
+uint32_t app_timer_remaining_s(void)
+{
+    if (!st.timer_end_ms)
+        return 0;
+    int32_t left = (int32_t)(st.timer_end_ms - platform_millis());
+    return left > 0 ? (uint32_t)(left + 999) / 1000 : 0;
+}
+
+bool app_timer_ringing(void)
+{
+    return st.timer_ring_ms != 0;
+}
+
+void app_timer_dismiss(void)
+{
+    if (!st.timer_ring_ms)
+        return;
+    st.timer_ring_ms = 0;
+    radio_overlay(0, 0, 0);
+    /* Compte comme une activité : sinon, en veille, la basse consommation pouvait démarrer au
+     * tick suivant, avant que l'écran ne retire l'alerte (il fallait toucher une seconde fois) */
+    st.activity_ms = platform_millis();
+    st.lp_requested = false;
+}
+
+bool app_next_alarm(int64_t *utc, int *index)
+{
+    if (!st.armed_utc)
+        return false;
+    if (utc)
+        *utc = st.armed_utc;
+    if (index)
+        *index = st.armed_idx;
+    return true;
+}
+
+void app_play_station(uint16_t sid)
+{
+    settings_t *s = settings_get();
+    if (!sid)
+        return;
+    if (st.mode == APP_RINGING)
+        stop_ringing();
+    if (st.mode != APP_RADIO) {
+        st.mode = APP_RADIO;
+        st.preroll_active = false;
+        st.deep_off = false;
+        radio_mute(false);
+        radio_set_volume(s->volume);
+    }
+    st.activity_ms = platform_millis();
+    radio_play(sid);
+    if (s->last_sid != sid) {
+        s->last_sid = sid;
+        settings_save();
+    }
+}
+
+void app_play_preset(int n)
+{
+    if (n >= 0 && n < PRESETS_MAX && settings_get()->presets[n])
+        app_play_station(settings_get()->presets[n]);
+}
+
+void app_preset_step(int dir)
+{
+    settings_t *s = settings_get();
+    radio_status_t rs;
+    radio_get_status(&rs);
+    uint16_t cur = rs.sid ? rs.sid : s->last_sid;
+    int pos = -1;
+    for (int i = 0; i < PRESETS_MAX; i++)
+        if (s->presets[i] && s->presets[i] == cur)
+            pos = i;
+    for (int k = 1; k <= PRESETS_MAX; k++) {
+        int i;
+        if (pos < 0)
+            i = dir > 0 ? k - 1 : PRESETS_MAX - k;
+        else
+            i = ((pos + (dir > 0 ? k : -k)) % PRESETS_MAX + PRESETS_MAX) % PRESETS_MAX;
+        if (s->presets[i]) {
+            app_play_station(s->presets[i]);
+            return;
+        }
+    }
+}
+
+void app_set_volume(uint8_t volume)
+{
+    settings_t *s = settings_get();
+    if (volume > s->volume_max)
+        volume = s->volume_max;
+    s->volume = volume;
+    settings_save();
+    if (st.mode != APP_STANDBY)
+        radio_set_volume(volume);
+}
+
+void app_volume_step(int delta)
+{
+    int v = settings_get()->volume + delta;
+    app_set_volume((uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v));
+}
+
+void app_user_activity(void)
+{
+    st.activity_ms = platform_millis();
+    st.lp_requested = false;
+    st.deep_off = false;
+}

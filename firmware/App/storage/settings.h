@@ -1,0 +1,55 @@
+/* Réglages persistants. Partagés carte / simulateur. */
+#ifndef SETTINGS_H
+#define SETTINGS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define PRESETS_MAX 8
+#define ALARMS_MAX 4
+#define SETTINGS_BRIGHT_MIN 5     /* rétroéclairage minimal (%), comme DISPLAY_BRIGHTNESS_MIN */
+
+typedef enum { ALARM_SRC_STATION = 0, ALARM_SRC_TONE = 1 } alarm_source_t;
+typedef enum { STANDBY_CLOCK = 0, STANDBY_DEEP = 1 } standby_mode_t;
+
+typedef struct {
+    bool on;
+    uint8_t hh, mm;
+    uint8_t days;           /* bit 0 = lundi ... bit 6 = dimanche ; 0 = une seule fois */
+    uint8_t source;         /* alarm_source_t */
+    uint16_t sid;           /* station si source = STATION */
+    uint8_t volume;         /* 0..100 */
+    uint8_t fade_s;         /* montée progressive 0..120 s */
+    uint8_t snooze_min;     /* 1..30 */
+    uint8_t tone;           /* sonnerie (tones.h) : source SONNERIE, et secours si la radio se tait */
+} alarm_t;
+
+typedef struct {
+    uint16_t presets[PRESETS_MAX];  /* SId, 0 = vide */
+    alarm_t alarms[ALARMS_MAX];
+    uint8_t volume;                 /* volume courant 0..100 */
+    uint8_t volume_max;
+    uint8_t bright_day, bright_night;   /* SETTINGS_BRIGHT_MIN..100 */
+    uint8_t night_from, night_to;       /* heures locales */
+    uint8_t standby_mode;               /* standby_mode_t */
+    bool auto_time;                     /* heure du DAB */
+    uint16_t last_sid;
+    uint8_t timer_min;                  /* dernière durée du minuteur de cuisine */
+    uint8_t key_click_off;              /* 1 = pas de son au toucher (0 par défaut : son actif) */
+    /* --- ajouts de la version 2 (les réglages v1 sont repris tels quels) --- */
+    uint8_t timer_tone;                 /* sonnerie du minuteur de cuisine */
+    uint8_t reserved[15];               /* futurs réglages sans nouvelle migration */
+} settings_t;
+
+/* Taille de la version 1 du bloc : les champs v1 ne doivent jamais bouger */
+#define SETTINGS_V1_SIZE 76
+_Static_assert(sizeof(alarm_t) == 12, "alarm_t : taille modifiée");
+_Static_assert(__builtin_offsetof(settings_t, timer_tone) == SETTINGS_V1_SIZE, "settings_t : champs v1 déplacés");
+
+void settings_init(void);           /* charge, ou valeurs par défaut */
+settings_t *settings_get(void);     /* modifiable en place, puis settings_save() */
+void settings_save(void);           /* écriture différée (regroupe les modifications) */
+void settings_poll(void);           /* à appeler régulièrement : écrit si modifié depuis 2 s */
+void settings_defaults(settings_t *s);
+
+#endif

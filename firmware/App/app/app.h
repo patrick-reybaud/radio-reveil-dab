@@ -1,0 +1,62 @@
+/* Logique applicative : modes (radio, veille, sonnerie), réveils, snooze, minuterie.
+ * Portable : appelée périodiquement par la tâche UI (carte) ou la boucle du simulateur.
+ */
+#ifndef APP_H
+#define APP_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "settings.h"
+
+typedef enum {
+    APP_RADIO,      /* radio allumée */
+    APP_STANDBY,    /* veille : heure affichée, radio coupée */
+    APP_RINGING,    /* réveil en cours */
+} app_mode_t;
+
+void app_init(void);
+/* À appeler au moins toutes les 200 ms. */
+void app_tick(void);
+
+app_mode_t app_mode(void);
+void app_radio_on(void);            /* allume et joue la dernière station */
+void app_standby(void);
+void app_toggle(void);              /* bouton Wakeup appui court */
+void app_deep_off(void);            /* bouton Wakeup appui long */
+
+void app_snooze(void);
+void app_alarm_stop(void);
+int app_ringing_alarm(void);        /* index du réveil qui sonne, -1 sinon */
+
+/* Minuteur de cuisine : compte à rebours qui sonne à la fin, radio allumée ou non.
+ * app_timer_start(0) l'arrête ; app_timer_add ajoute ou retire du temps. */
+void app_timer_start(uint32_t seconds);
+void app_timer_add(int32_t seconds);
+uint32_t app_timer_remaining_s(void);     /* 0 = arrêté */
+bool app_timer_ringing(void);
+void app_timer_dismiss(void);
+
+/* Prochain réveil : retourne false si aucun, sinon l'instant UTC et l'index. */
+bool app_next_alarm(int64_t *utc, int *index);
+
+/* Présélections et stations */
+void app_play_preset(int n);
+void app_preset_step(int dir);      /* joystick gauche/droite */
+void app_play_station(uint16_t sid);    /* allume la radio si besoin et mémorise last_sid */
+
+/* Volume d'écoute (borné par volume_max, mémorisé). */
+void app_set_volume(uint8_t volume);
+void app_volume_step(int delta);    /* joystick haut/bas */
+
+/* Déclenche immédiatement le réveil index (essais, simulateur). */
+void app_ring_now(int index);
+
+/* Prochain déclenchement d'un réveil strictement après l'instant UTC after, 0 si aucun
+ * (réveil désactivé). Fonction pure, sans état. */
+int64_t app_alarm_next_utc(const alarm_t *alarm, int64_t after);
+
+/* Activité utilisateur (toucher, joystick) : réveille l'éclairage en veille. */
+void app_user_activity(void);
+
+#endif
