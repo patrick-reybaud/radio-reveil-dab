@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-06",
+  "modele": "tools/acoustics.py : bass-reflex idéal, sans pertes ; à confirmer par la mesure",
+  "variante_basse": {
+    "volume_net_l": 2.21,
+    "longueur_tube_mm": 80.0,
+    "diametre_interieur_mm": 30.0,
+    "accord_hz": 96.7,
+    "pic_db": 6.89,
+    "pic_hz": 149,
+    "gain_60_hz_db": -12.9,
+    "gain_80_hz_db": 2.5,
+    "gain_100_hz_db": 4.2,
+    "coupure_basse_a_moins_3_db_hz": 71.2
+  },
+  "base": {
+    "volume_net_l": 2.963,
+    "longueur_tube_mm": 80.0,
+    "diametre_interieur_mm": 30.0,
+    "accord_hz": 83.5,
+    "pic_db": 5.49,
+    "pic_hz": 145,
+    "gain_60_hz_db": -7.6,
+    "gain_80_hz_db": 4.7,
+    "gain_100_hz_db": 3.5,
+    "coupure_basse_a_moins_3_db_hz": 64.2
+  }
+}

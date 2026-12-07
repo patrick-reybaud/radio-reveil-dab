@@ -1,0 +1,225 @@
+{
+  "date": "2026-12-06",
+  "impedance_confirmee_ohm": 8,
+  "source_impedance": "Utilisateur, 13 novembre 2026",
+  "parametres_fabricant": {
+    "FRS 8 – 8 ohms": {
+      "fs_hz": 120,
+      "qts": 1.04,
+      "vas_l": 0.9,
+      "source": "https://www.visaton.de/en/products/drivers/fullrange-systems/frs-8-8-ohm"
+    }
+  },
+  "hypotheses": [
+    "Volumes nets hypothétiques, distincts du volume intérieur brut de la CAO.",
+    "Modèle linéaire idéal ; pertes, fuites, diffraction et pièce ignorées.",
+    "Évent : c=343 m/s, correction totale de longueur 0,73 D, à ajuster par mesure.",
+    "Depuis le 6 décembre 2026 le coffret entier est la charge : ouïes supprimées, évent sur le dos. L’accord suppose des panneaux et des traversées étanches.",
+    "Bruit d’air, puissance, excursion sous l’accord et filtre passe-haut non couverts par ce modèle idéal."
+  ],
+  "sources_methode": [
+    "https://phys.unsw.edu.au/jw/Helmholtz.html",
+    "https://euphonics.org/4-2-1-the-helmholtz-resonator/"
+  ],
+  "comparaison": [
+    {
+      "hp": "FRS 8 – 8 ohms",
+      "charge": "clos",
+      "volume_net_l": 0.8,
+      "accord_hz": null,
+      "pic_db": 4.11,
+      "pic_hz": 197.6,
+      "gain_100_hz_db": -7.46,
+      "fc_hz": 174.9,
+      "qtc": 1.516,
+      "f3_hz": 122.1
+    },
+    {
+      "hp": "FRS 8 – 8 ohms",
+      "charge": "bass-reflex idéal",
+      "volume_net_l": 0.8,
+      "accord_hz": 90,
+      "pic_db": 6.56,
+      "pic_hz": 194.5,
+      "gain_100_hz_db": -4.7
+    },
+    {
+      "hp": "FRS 8 – 8 ohms",
+      "charge": "bass-reflex idéal",
+      "volume_net_l": 0.8,
+      "accord_hz": 110,
+      "pic_db": 7.89,
+      "pic_hz": 196.1,
+      "gain_100_hz_db": -3.79
+    },
+    {
+      "hp": "FRS 8 – 8 ohms",
+      "charge": "clos",
+      "volume_net_l": 1,
+      "accord_hz": null,
+      "pic_db": 3.69,
+      "pic_hz": 190.0,
+      "gain_100_hz_db": -6.38,
+      "fc_hz": 165.4,
+      "qtc": 1.434,
+      "f3_hz": 116.6
+    },
+    {
+      "hp": "FRS 8 – 8 ohms",
+      "charge": "bass-reflex idéal",
+      "volume_net_l": 1,
+      "accord_hz": 90,
+      "pic_db": 6.37,
+      "pic_hz": 183.4,
+      "gain_100_hz_db": -2.9
+    },
+    {
+      "hp": "FRS 8 – 8 ohms",
+      "charge": "bass-reflex idéal",
+      "volume_net_l": 1,
+      "accord_hz": 110,
+      "pic_db": 7.89,
+      "pic_hz": 184.5,
+      "gain_100_hz_db": -1.78
+    },
+    {
+      "hp": "FRS 8 – 8 ohms",
+      "charge": "clos",
+      "volume_net_l": 2.5,
+      "accord_hz": null,
+      "pic_db": 2.49,
+      "pic_hz": 172.3,
+      "gain_100_hz_db": -3.52,
+      "fc_hz": 139.9,
+      "qtc": 1.213,
+      "f3_hz": 102.7
+    },
+    {
+      "hp": "FRS 8 – 8 ohms",
+      "charge": "bass-reflex idéal",
+      "volume_net_l": 2.5,
+      "accord_hz": 90,
+      "pic_db": 6.17,
+      "pic_hz": 147.1,
+      "gain_100_hz_db": 3.87
+    },
+    {
+      "hp": "FRS 8 – 8 ohms",
+      "charge": "bass-reflex idéal",
+      "volume_net_l": 2.5,
+      "accord_hz": 110,
+      "pic_db": 9.0,
+      "pic_hz": 141.1,
+      "gain_100_hz_db": 6.19
+    }
+  ],
+  "exemples_events": [
+    {
+      "volume_net_l": 0.8,
+      "accord_hz": 90,
+      "diametre_interieur_mm": 20,
+      "longueur_physique_mm": 129.9
+    },
+    {
+      "volume_net_l": 0.8,
+      "accord_hz": 90,
+      "diametre_interieur_mm": 25,
+      "longueur_physique_mm": 207.5
+    },
+    {
+      "volume_net_l": 0.8,
+      "accord_hz": 100,
+      "diametre_interieur_mm": 20,
+      "longueur_physique_mm": 102.4
+    },
+    {
+      "volume_net_l": 0.8,
+      "accord_hz": 100,
+      "diametre_interieur_mm": 25,
+      "longueur_physique_mm": 164.6
+    },
+    {
+      "volume_net_l": 0.8,
+      "accord_hz": 110,
+      "diametre_interieur_mm": 20,
+      "longueur_physique_mm": 82.1
+    },
+    {
+      "volume_net_l": 0.8,
+      "accord_hz": 110,
+      "diametre_interieur_mm": 25,
+      "longueur_physique_mm": 132.9
+    },
+    {
+      "volume_net_l": 1,
+      "accord_hz": 90,
+      "diametre_interieur_mm": 20,
+      "longueur_physique_mm": 101.0
+    },
+    {
+      "volume_net_l": 1,
+      "accord_hz": 90,
+      "diametre_interieur_mm": 25,
+      "longueur_physique_mm": 162.3
+    },
+    {
+      "volume_net_l": 1,
+      "accord_hz": 100,
+      "diametre_interieur_mm": 20,
+      "longueur_physique_mm": 79.0
+    },
+    {
+      "volume_net_l": 1,
+      "accord_hz": 100,
+      "diametre_interieur_mm": 25,
+      "longueur_physique_mm": 128.0
+    },
+    {
+      "volume_net_l": 1,
+      "accord_hz": 110,
+      "diametre_interieur_mm": 20,
+      "longueur_physique_mm": 62.8
+    },
+    {
+      "volume_net_l": 1,
+      "accord_hz": 110,
+      "diametre_interieur_mm": 25,
+      "longueur_physique_mm": 102.6
+    }
+  ],
+  "event_modelise": {
+    "reference": "Xuniu « 3-5 pouces » 35 x 80 mm, Amazon B07NY1P2GY, lot de 2",
+    "volume_net_l": 2.983,
+    "source_volume": "validation.json, mesures.event : volume intérieur moins les solides de la CAO et l’air du tube",
+    "longueur_mm": 80.0,
+    "diametre_interieur_mm": 30.0,
+    "statut_diametre": "estimé, absent de l’annonce",
+    "accord_hz": 83.2,
+    "accord_selon_diametre_hz": {
+      "27": 75.7,
+      "28": 78.3,
+      "29": 80.8,
+      "30": 83.2,
+      "31": 85.7
+    },
+    "accord_selon_longueur_hz": {
+      "70": 87.7,
+      "75": 85.4,
+      "80": 83.2,
+      "85": 81.3,
+      "90": 79.4
+    },
+    "bass_reflex_ideal": {
+      "pic_db": 5.46,
+      "pic_hz": 144.8,
+      "gain_100_hz_db": 3.47,
+      "gain_80_hz_db": 4.62
+    },
+    "clos_meme_volume": {
+      "pic_db": 2.33,
+      "pic_hz": 170.6,
+      "gain_100_hz_db": -3.21,
+      "gain_80_hz_db": -7.63
+    }
+  }
+}
