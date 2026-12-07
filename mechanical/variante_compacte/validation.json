@@ -1,0 +1,450 @@
+{
+  "checks_passed": 142,
+  "checks": [
+    "Dessus : solide valide et unique",
+    "Dessous : solide valide et unique",
+    "Cote_G : solide valide et unique",
+    "Cote_D : solide valide et unique",
+    "Facade : solide valide et unique",
+    "Dos : solide valide et unique",
+    "Recalcul sans erreur",
+    "Discovery : empreinte du STEP source conservée",
+    "Discovery : aucun modèle de secours",
+    "Discovery : deux cartes importées",
+    "LCD : verre affleurant à la façade",
+    "MB1166 : dimensions source 127 x 59,74",
+    "MB1248 : hauteur source 88 mm",
+    "Panneaux : circuits imprimés de 1,6 mm à l’avant et à l’arrière",
+    "Panneaux : contours extérieurs et épaisseurs identiques",
+    "Panneaux : retrait réduit à 2 mm aux deux extrémités",
+    "Bois : profondeur des deux feuillures de 3,6 mm, retrait de 2 mm plus panneau de 1,6 mm",
+    "Écran : quatre coins circulaires au rayon du verre plus le jeu",
+    "Écran : aucune interférence entre le verre source et la découpe arrondie",
+    "Visserie d’assemblage : toutes les têtes sont cylindriques à six pans creux",
+    "Visserie d’assemblage : vis, écrous et rondelles noirs",
+    "Visserie d’assemblage : un seul diamètre, M3 ou Ø3, sauf les deux vis M2,5 imposées par la bride de la C8",
+    "Entretoises de l’ampli et de l’ESP32 : les deux vis opposées ne se rencontrent pas dans l’entretoise",
+    "Façade : les huit perçages des vis d’écran et du haut-parleur sont des passages M3 de Ø3,4, comme les autres",
+    "Écran : verre de 106,9 x 59,7 mm (relevé), fenêtre plus grande de 0,3 mm au moins de chaque côté",
+    "Écran : quatre vis aux entraxes 116,5 x 37,5 mm, vis du bas à 5 mm au-dessus du bas de l’écran, écran centré sur les perçages (relevé)",
+    "Haut-parleur : quatre vis M3 x 16, rondelle et écrou derrière le cadre, vis plus longue que l’empilement",
+    "Haut-parleur : fraisages supprimés",
+    "Bois : coupes droites, dessus sur toute la largeur, posé sur les côtés (joints horizontaux en Z 111)",
+    "Bois : côtés rectangulaires, sans onglet ni arrondi (les arrondis sont dans le dessus)",
+    "Panneaux : six vis chacun, quatre aux coins et une au milieu de chaque grand côté",
+    "Facade : trou de vis traversant 14.5/4.0",
+    "Dos : trou de vis traversant 14.5/4.0",
+    "Facade : trou de vis traversant 14.5/114.5",
+    "Dos : trou de vis traversant 14.5/114.5",
+    "Facade : trou de vis traversant 246.0/4.0",
+    "Dos : trou de vis traversant 246.0/4.0",
+    "Facade : trou de vis traversant 246.0/114.5",
+    "Dos : trou de vis traversant 246.0/114.5",
+    "Facade : trou de vis traversant 130.2/4.0",
+    "Dos : trou de vis traversant 130.2/4.0",
+    "Facade : trou de vis traversant 130.2/114.5",
+    "Dos : trou de vis traversant 130.2/114.5",
+    "Panneaux : chacune des douze vis est entièrement dans une seule planche, aucune dans un joint",
+    "Panneaux : vis du haut dans le dessus, vis de coin du bas dans les côtés, vis du milieu du bas dans le chant de la planche du bas",
+    "Panneaux : vis de 12 mm, prise de 10.4 mm dans le chêne (2 à 3,5 diamètres), pour les douze vis",
+    "Panneaux : au moins 1,5 mm de bois entre le fût Ø3 d’une vis et le joint le plus proche",
+    "Pieds : quatre pieds Ø15 x 8 mm, appuyés sous le bois",
+    "Pieds : entièrement sous la planche du bas",
+    "Pieds : aucune interférence du caoutchouc avec le boîtier",
+    "Bouton : perçage de la façade traversant, au Ø de Params, sur l’axe de Params",
+    "Bouton : perçage coté par des expressions de Params (centre et Ø)",
+    "Bouton : rallonge imprimée et son perçage supprimés",
+    "Pieds : vis en retrait du sol, au moins 3 mm dans la planche du bas et 2 mm de bois au-dessus de la pointe",
+    "Pieds : vis à plus de 5 mm des vis des panneaux",
+    "Secteur : ni capot, ni doublure, ni cales sous l’alimentation",
+    "Alimentation : semelle de l’IRM et pattes du convertisseur directement contre le dos",
+    "C8 : arrivée secteur dans la moitié basse",
+    "DAB / ampli classe D : au moins 35 mm verticalement (cible d’implantation)",
+    "Convertisseur / antenne Wi-Fi : plus de 40 mm en distance 3D",
+    "DAB nu : PCB de 50,5 x 17 mm hors connectique",
+    "DAB : quatre encoches aux entraxes 45,2 x 16 mm",
+    "DAB : largeur des encoches confirmée à 2 mm",
+    "DAB : boîtier plastique et anciens perçages de colliers supprimés",
+    "DAB : aucune fixation modélisée (ni adhésif, ni visserie, ni entretoise)",
+    "DAB : dos plein, sans perçage, sous tout le PCB",
+    "DAB : dos non percé sous l’encoche 0",
+    "DAB : encoche ouverte vers le bord du PCB, position 0",
+    "DAB : dos non percé sous l’encoche 1",
+    "DAB : encoche ouverte vers le bord du PCB, position 1",
+    "DAB : dos non percé sous l’encoche 2",
+    "DAB : encoche ouverte vers le bord du PCB, position 2",
+    "DAB : dos non percé sous l’encoche 3",
+    "DAB : encoche ouverte vers le bord du PCB, position 3",
+    "ESP32 : PCB de 82 x 68 x 1,6 mm (relevé MAPA)",
+    "ESP32 : PCB à la position de Params, sur ses entretoises",
+    "ESP32 : quatre perçages aux entraxes 75 x 61 mm",
+    "ESP32 : perçages à 3,5 mm des quatre bords du PCB",
+    "ESP32 : perçage du dos et trou du PCB traversants et alignés, position 0",
+    "ESP32 : entretoise sur l’axe du perçage, du dos au PCB, position 0",
+    "ESP32 : perçage du dos et trou du PCB traversants et alignés, position 1",
+    "ESP32 : entretoise sur l’axe du perçage, du dos au PCB, position 1",
+    "ESP32 : perçage du dos et trou du PCB traversants et alignés, position 2",
+    "ESP32 : entretoise sur l’axe du perçage, du dos au PCB, position 2",
+    "ESP32 : perçage du dos et trou du PCB traversants et alignés, position 3",
+    "ESP32 : entretoise sur l’axe du perçage, du dos au PCB, position 3",
+    "ESP32 : les quatre perçages sont cotés par des expressions de Params",
+    "ESP32 : entretoises dans les pastilles d’appui, soudures dégagées sous le PCB",
+    "ESP32 : antenne du module en haut, 6 mm au-delà du PCB",
+    "ESP32 : composants vers la façade, micro-USB à gauche, jacks à droite, boutons en bas",
+    "IRM-30 : quatre trous Ø3,5 aux entraxes 80 x 23 mm (plan fabricant confirmé par le relevé)",
+    "IRM-30 : perçages du dos et trous de la semelle alignés, passage M3",
+    "Ampli : quatre trous Ø3,1 aux entraxes 29 x 40 mm (relevé)",
+    "Ampli : perçages du dos et trous du PCB alignés, passage M3 sans jeu dans le PCB",
+    "Ampli : entretoises sur les axes des perçages",
+    "Ampli : les quatre trous tiennent dans le contour provisoire du PCB",
+    "C8 : deux trous de bride Ø2,5 à l’entraxe 28 mm (relevé)",
+    "C8 : perçages du dos et trous de la bride alignés, passage M2,5 ; une M3 ne passe pas dans la bride",
+    "C8 : vis M2,5 sans interférence avec la bride ni le dos",
+    "Convertisseur : encoches de 4 mm, entraxe utilisable de 52,5 à 59 mm (relevé)",
+    "Convertisseur : perçages du dos au droit des encoches, passage M3",
+    "Porte-fusible : canon Ø12,7 à deux plats distants de 11 mm (relevé)",
+    "Porte-fusible : découpe du dos ouverte sur Ø12.9 entre les plats",
+    "Porte-fusible : deux plats anti-rotation conservés dans le dos, distants de 11.2 mm",
+    "Porte-fusible : canon à deux plats sans interférence avec la découpe",
+    "Porte-fusible : découpe cotée par des expressions de Params (centre, Ø, plats)",
+    "Fixations IRM, convertisseur et ampli : perçages cotés par des expressions de Params",
+    "Grille : rebord métallique derrière la face intérieure de la façade",
+    "Grille : ouverture de 71 mm confirmée par l’utilisateur",
+    "Grille : découpe Ø71 traversante dans la façade sauvegardée",
+    "Grille : aucune collerette devant la façade, bombé de la maille affleurant (1 mm de dépassement au plus)",
+    "Grille : enveloppe contenue dans le contour de la façade",
+    "Évent : perçage Ø35, longueur 80, collerette Ø44 et queue Ø33 de l’annonce Xuniu « 3-5 pouces »",
+    "Évent : perçage du dos traversant, au Ø de Params, sur l’axe de Params",
+    "Évent : perçage coté par des expressions de Params (centre et Ø)",
+    "Dos : ouïes supprimées, l’évent est la seule ouverture acoustique voulue",
+    "Évent : collerette contre la face extérieure du dos, tube sur l’axe du perçage",
+    "Évent : la collerette recouvre le perçage, la queue y passe sans interférence avec le dos",
+    "Évent : au moins un diamètre intérieur entre le bout du tube et la façade",
+    "Évent : le tube passe à côté de l’aimant du HP (1 mm mini) et au-dessus de la planche du bas (2 mm mini)",
+    "Évent : 5 mm mini avec l’ampli et l’alimentation",
+    "Évent : les deux embouchures sont dégagées sur un diamètre (moins de 5 % du volume occupé)",
+    "Évent : volume de charge net estimé entre 2 L et le volume brut",
+    "Bouton : ouverture Ø11,5 de la façade sur l’axe du bouton B1 de la carte",
+    "Bouton : bouton de panneau supprimé",
+    "Bouton : bouton B1 de la carte (Ø10.06) au droit de l’ouverture, 0,5 mm au moins autour de lui",
+    "Bouton : capuchon posé sur B1, dans l’ouverture sans toucher la façade (0,2 mm de jeu radial au moins)",
+    "Bouton : capuchon rouge, en saillie de 1.5 mm devant la façade",
+    "Bouton : ouverture à 10 mm au moins des vis de la façade, de la fenêtre de l’écran et du bas du panneau",
+    "Dos : seul l’ESP32 enjambe d’autres modules (IRM-30 et convertisseur) ; aucune autre emprise ne se recouvre",
+    "ESP32 : PCB à 6 mm au moins au-dessus de l’IRM-30 et du convertisseur (soudures de 4 mm dégagées)",
+    "ESP32 : entretoises à 1,5 mm au moins de l’IRM-30 et du convertisseur",
+    "IRM : grand axe horizontal, sous l’ESP32, entre ses deux rangées d’entretoises",
+    "IRM : bornier secteur à droite, non recouvert par l’ESP32 ; bornier 12 V à gauche",
+    "Secteur : bornier AC, porte-fusible et embase C8 à 8 mm au moins de l’ESP32 et de ses entretoises",
+    "Convertisseur 5 V : couché sous l’IRM-30, à 1,5 mm au moins, fils 12 V du côté du bornier 12 V",
+    "Convertisseur : entraxe des perçages du dos dans la plage des encoches, au moins 1 mm de rattrapage de chaque côté",
+    "Convertisseur : encoche ouverte au bout de la patte, côté gauche",
+    "Convertisseur : encoche ouverte au bout de la patte, côté droit",
+    "ESP32 : 40 mm libres à gauche des micro-USB et de la microSD, carte en place",
+    "ESP32 : 35 mm libres à droite des jacks, de quoi brancher une fiche droite",
+    "Dos, face extérieure : vis à 0,5 mm au moins de la collerette de l’évent, de la bride C8, du capuchon du fusible et de l’antenne"
+  ],
+  "errors": [],
+  "avertissements": [
+    "Capuchon rouge du bouton B1 : Ø 11 et saillie 1.5 mm supposés, pièce à définir. Avec 0.25 mm de jeu radial dans l’ouverture de Ø11.5, le centrage de la carte derrière la façade compte.",
+    "Ampli : avec l’entraxe relevé de 40 mm, il ne reste que 0.95 mm de PCB entre un trou et le bord du contour provisoire 35 x 45 mm. Le contour du PCB reste à mesurer ; les perçages du dos n’en dépendent que par le centrage du motif.",
+    "Grille : le bombé de la maille dépasse de 0.1 mm devant la façade de 1.6 mm. Sa flèche de 2.5 mm est une estimation, à mesurer sur la pièce.",
+    "Évent : le tube passe à 1.3 mm de l’aimant du HP sur ses 1.9 derniers mm. Si la queue dépasse Ø33 ou si le HP est décentré dans sa découpe, recouper le tube de 4 mm : il s’arrête alors derrière l’aimant.",
+    "Évent : Ø intérieur de 30 mm estimé, absent de l’annonce. Accord calculé 97 Hz pour 2.21 L nets ; il irait de 88 Hz (Ø27) à 100 Hz (Ø31). Mesurer la pièce avant de la recouper."
+  ],
+  "mesures": {
+    "largeur_mm": 260.5,
+    "profondeur_mm": 122.0,
+    "hauteur_mm": 129.0,
+    "volume_interieur_brut_l": 2.5514874,
+    "entretoises_ESP32_mm": 35.0,
+    "ecart_DAB_ampli_vertical_mm": 35.0,
+    "distance_DCDC_antenne_3D_mm": 64.11520880415189,
+    "profondeur_feuillure_mm": 3.6,
+    "rayon_decoupe_ecran_mm": 5.3,
+    "percages_ecran_facade_xz_mm": [
+      [
+        119.35,
+        83.77
+      ],
+      [
+        119.35,
+        46.27
+      ],
+      [
+        235.85,
+        83.77
+      ],
+      [
+        235.85,
+        46.27
+      ]
+    ],
+    "percages_ESP32_dos_xz_mm": [
+      [
+        114.5,
+        99.5
+      ],
+      [
+        189.5,
+        99.5
+      ],
+      [
+        114.5,
+        38.5
+      ],
+      [
+        189.5,
+        38.5
+      ]
+    ],
+    "percages_IRM_dos_xz_mm": [
+      [
+        121.5,
+        51.25
+      ],
+      [
+        121.5,
+        74.25
+      ],
+      [
+        201.5,
+        51.25
+      ],
+      [
+        201.5,
+        74.25
+      ]
+    ],
+    "percages_convertisseur_dos_xz_mm": [
+      [
+        123.625,
+        27.5
+      ],
+      [
+        179.375,
+        27.5
+      ]
+    ],
+    "percages_ampli_dos_xz_mm": [
+      [
+        28.0,
+        15.5
+      ],
+      [
+        28.0,
+        55.5
+      ],
+      [
+        57.0,
+        15.5
+      ],
+      [
+        57.0,
+        55.5
+      ]
+    ],
+    "percages_C8_dos_xz_mm": [
+      [
+        208.0,
+        24.0
+      ],
+      [
+        236.0,
+        24.0
+      ]
+    ],
+    "decoupe_porte_fusible_mm": {
+      "x": 222.0,
+      "z": 44.0,
+      "diametre": 12.899999999999999,
+      "entre_plats": 11.2
+    },
+    "marge_trou_ampli_bord_pcb_mm": 0.95,
+    "degagement_jacks_ESP32_joue_droite_mm": 47.0,
+    "vis_panneaux_xz_mm": [
+      [
+        14.5,
+        4.0
+      ],
+      [
+        14.5,
+        114.5
+      ],
+      [
+        246.0,
+        4.0
+      ],
+      [
+        246.0,
+        114.5
+      ],
+      [
+        130.25,
+        4.0
+      ],
+      [
+        130.25,
+        114.5
+      ]
+    ],
+    "vis_panneaux_planche": {
+      "Vis_coin00": "Cote_G",
+      "Vis_coin01": "Dessus",
+      "Vis_coin10": "Cote_D",
+      "Vis_coin11": "Dessus",
+      "Vis_coin_dos00": "Cote_G",
+      "Vis_coin_dos01": "Dessus",
+      "Vis_coin_dos10": "Cote_D",
+      "Vis_coin_dos11": "Dessus",
+      "Vis_long00": "Dessous",
+      "Vis_long01": "Dessus",
+      "Vis_long_dos00": "Dessous",
+      "Vis_long_dos01": "Dessus"
+    },
+    "vis_panneaux_longueur_mm": 12.0,
+    "vis_panneaux_prise_dans_le_bois_mm": 10.4,
+    "bois_entre_vis_de_panneau_et_joint_mm": 2.0,
+    "bouton_facade": {
+      "percage_mm": {
+        "x": 140.35,
+        "z": 19.77,
+        "diametre": 11.5
+      },
+      "capuchon_B1_au_dos_de_la_facade_mm": 1.51
+    },
+    "pieds_xy_mm": [
+      [
+        33.0,
+        18.6
+      ],
+      [
+        33.0,
+        103.4
+      ],
+      [
+        227.5,
+        18.6
+      ],
+      [
+        227.5,
+        103.4
+      ]
+    ],
+    "vis_pied_dans_le_bois_mm": 6.5,
+    "hauteur_avec_pieds_mm": 137.0,
+    "event": {
+      "percage_dos_mm": {
+        "x": 88.0,
+        "z": 31.0,
+        "diametre": 35.0
+      },
+      "longueur_tube_mm": 80.0,
+      "bout_interieur_y_mm": 42.5,
+      "longueur_dans_le_coffret_mm": 75.9,
+      "jeux_mm": {
+        "facade": 38.9,
+        "aimant_hp": 1.32,
+        "planche_bas": 2.5,
+        "ampli": 11.5,
+        "alimentation": 14.77
+      },
+      "occupation_devant_embouchures": {
+        "interieure": 0.0144,
+        "exterieure": 0.0
+      },
+      "volume_occupe_par_ensemble_cm3": {
+        "Ampli_TPA3118": 9.7,
+        "Bouton_facade": 0.1,
+        "Cable_SMB": 0.5,
+        "Cales_ecran": 0.5,
+        "DAB_PCB_nu": 1.4,
+        "DCDC_12_5V": 18.9,
+        "Disco": 50.4,
+        "ESP32_Audio_Kit": 18.5,
+        "Embase_C8": 4.0,
+        "Entretoises_ampli": 0.5,
+        "Event_bass_reflex": 11.3,
+        "Grille_HP": 1.3,
+        "HP": 82.0,
+        "IRM_30_12ST": 81.8,
+        "Porte_fusible": 3.8,
+        "SMA_antenne": 0.5,
+        "Visserie": 1.6,
+        "Visserie_facade": 0.9
+      },
+      "volume_net_estime_l": 2.21,
+      "diametre_interieur_suppose_mm": 30.0,
+      "accord_helmholtz_hz": 96.7
+    },
+    "variante": {
+      "bouton": {
+        "ouverture_mm": {
+          "x": 140.35,
+          "z": 19.77,
+          "diametre": 11.5
+        },
+        "jeu_radial_capuchon_mm": 0.25,
+        "capuchon_au_dessus_de_B1_mm": 0.05,
+        "ouverture_aux_vis_de_facade_mm": 10.23,
+        "ouverture_a_la_fenetre_et_au_bas_mm": 13.52
+      },
+      "emprises_qui_se_recouvrent_au_dos": [
+        "DCDC_12_5V / ESP32_Audio_Kit",
+        "ESP32_Audio_Kit / IRM_30_12ST"
+      ],
+      "ecarts_mini_entre_les_autres_emprises_du_dos_mm": {
+        "DCDC_12_5V / IRM_30_12ST": 2.0,
+        "DAB_PCB_nu / SMA_antenne": 5.4,
+        "ESP32_Audio_Kit / Event_bass_reflex": 6.0,
+        "Embase_C8 / Porte_fusible": 6.05,
+        "IRM_30_12ST / Porte_fusible": 6.34,
+        "DCDC_12_5V / Event_bass_reflex": 9.5
+      },
+      "esp32_pcb_au_dessus_des_modules_enjambes_mm": 6.5,
+      "esp32_entretoises_aux_modules_enjambes_mm": 2.0,
+      "secteur_a_esp32_mm": 17.23,
+      "convertisseur_sous_irm_mm": 2.0,
+      "entraxe_convertisseur_mm": 55.75,
+      "vis_du_dos_aux_pieces_exterieures_mm": 2.79
+    }
+  },
+  "scope": "Volumes présents, interfaces et source CAO. Ne valide ni CEM, ni isolation électrique, ni dimensions manquantes.",
+  "variante": {
+    "nom": "basse",
+    "params_modifies": {
+      "h_min": "129",
+      "pb_x": "=btn_x",
+      "pb_z": "=btn_z",
+      "pb_hole": "11.5",
+      "amp_z": "=t_b + 1",
+      "dongle_z": "=haut - t_w - 1 - dongle_d",
+      "port_x": "=spk_x + 26",
+      "irm_x": "=larg - t_w - 35.5 - irm30_l",
+      "esp_x": "=irm_x - 5",
+      "esp_standoff": "35",
+      "irm_z": "=esp_z + 8",
+      "dcdc_x": "=esp_x + 9",
+      "dcdc_z": "=t_b + 2",
+      "c8_z": "24",
+      "fuse_z": "44"
+    },
+    "controles_de_la_base_conserves": 123,
+    "controles_propres_a_la_variante": 19,
+    "regles_de_la_base_remplacees": [
+      "Bouton : au moins 20 mm libres derrière les broches pour les fils",
+      "Bouton : centré au-dessus de l’écran, à mi-hauteur entre le verre et le bois du dessus, tête à 10 mm au moins du verre",
+      "Bouton : façade pleine devant le bouton bleu B1 de la carte",
+      "Bouton : la tête et l’écrou recouvrent le perçage",
+      "Bouton : tête contre la face avant, écrou contre la face arrière, aucun volume dans le Dibond",
+      "Bouton : écrou accessible, à 3 mm au moins sous le bois du dessus et à plus de 10 mm des vis du panneau",
+      "Convertisseur 5 V : debout au-dessus du 12 V, corps à 12 mm au moins de l’IRM",
+      "Convertisseur : encoche ouverte au bout de la patte, côté bas",
+      "Convertisseur : encoche ouverte au bout de la patte, côté haut",
+      "Convertisseur : entraxe des perçages du dos dans la plage des encoches, au moins 1 mm de rattrapage de chaque côté",
+      "Dos : aucune emprise de module n’en recouvre une autre, en projection sur le panneau",
+      "ESP32 : convertisseur à gauche de la carte, prises micro-USB au moins 5 mm plus hautes que lui (fiche branchable par-dessus)",
+      "IRM : grand axe horizontal, entièrement dans la moitié basse"
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "dimensions_mm": {
+    "larg": 260.5,
+    "prof": 122.0,
+    "haut": 159.0
+  },
+  "report": [
+    "Boîtier : L 260.5 x P 122 x H 159 mm (bois 18, panneaux 1.6) ; volume ≈ 5.1 L",
+    "Écran : centre X 177.6, Z 71.1 ; HP : X 62.0, Z 71.1 ; bois visible 11 mm (côtés et dessus), façade jusqu'en bas",
+    "Marges : grille / bois du dessus 37.9 mm ; vis d'écran droite / bois 9.7 mm",
+    "Bouton marche/arrêt : Gebildet 12 mm momentané, perçage Ø12.2 de la façade en X 177.6, Z 124.63 ; tête Ø14 à 16.4 mm du verre et du bois du dessus ; 18 mm derrière la façade, broches comprises ; plus de perçage devant le bouton bleu B1 (X 140.3, Z 19.8)",
+    "Dos : modules fixés directement, sans doublure ni cales, aucun ne recouvre l'autre ; IRM horizontal en bas, C8 à Z 34.0 ; DAB / ampli 38.0 mm ; ESP32 3.5 mm au-dessus de l'IRM, sur entretoises de 20 mm ; convertisseur debout, 11.5 mm à gauche de l'ESP32",
+    "ESP32 (relevé MAPA) : PCB X 150.5 à 232.5, Z 65.0 à 133.0 ; perçages Ø3,4 du dos en X 154.0 et 229.0, Z 68.5 et 129.5 ; jacks à 7.5 mm de la joue droite, micro-USB tournés vers la gauche",
+    "Perçages du dos (relevés du 06/12/2026) : IRM-30 Ø3,4 en X 117.5 et 197.5, Z 30.25 et 53.25 ; convertisseur Ø3,4 en X 125.5, Z 73.375 et 129.125 (entraxe 55.75 dans les encoches de 52.5 à 59.0) ; ampli Ø3,4 en X 28.0 et 57.0, Z 24.5 et 64.5 ; C8 Ø2.7 en X 208.0 et 236.0, Z 34.0 ; porte-fusible Ø12.9 à deux plats de 11.2 en X 222.0, Z 54.0",
+    "Volume intérieur géométrique avant composants : 3.325 L (charge bass-reflex : sans ouïes, l'air ne passe que par l'évent ; joints des panneaux à prévoir)",
+    "Évent Xuniu 35 x 80 : perçage Ø35 du dos en X 88.0, Z 31.0 ; tube Ø33, bout à 38.9 mm de la façade ; jeux : aimant du HP 1.3 mm (sur 1.9 mm de long), planche du bas 2.5 mm, ampli 11.5 mm, alimentation 7.5 mm",
+    "Panneaux : 6 vis à bois Ø3 x 12 chacun (10.4 mm dans le chêne), en X 14.50 / 130.25 / 246.00 et Z 4.0 / 144.5 ; joints du bois en Z 141.0 (dessus / côtés) et en X 18.0 et 242.5 (côtés / planche du bas)",
+    "Pieds Ø15 x 8 sous la planche du bas, axes en X 33.0 / 227.5 et Y 18.6 / 103.4 ; vis Ø3 x 10, 6.5 mm dans le bois de 12 mm ; hauteur hors tout avec les pieds 167 mm",
+    "Débit bois :",
+    "  dessus : 1 x 260.5 mm (épaisseur 18, largeur 122), coupes d'équerre aux deux bouts, posé sur les côtés",
+    "  côtés : 2 x 141.0 mm (épaisseur 18, largeur 122), coupes d'équerre en haut et en bas, sous le dessus",
+    "  dessous (caché) : 1 x 224.5 mm (épaisseur 12, largeur 115), entre les côtés",
+    "  feuillures avant et arrière 7 x 4 mm à l'intérieur des côtés et du dessus ; arrondi r 8 sur les 2 arêtes du dessus",
+    "Aucune collision détectée",
+    "Aucune vis ne dépasse sous le boîtier"
+  ],
+  "discovery_source_sha256": "ee7e2f62f6d497b5a749509b3c2552565af1cb7948d8fc25133651340ab6e7fb",
+  "limites": [
+    "CAO partielle des cartes, références à confirmer",
+    "Vérification géométrique uniquement ; isolation secteur et CEM non certifiées"
+  ]
+}

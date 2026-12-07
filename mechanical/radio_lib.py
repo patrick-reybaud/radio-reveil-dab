@@ -105,6 +105,47 @@ class Sk:
             self.place(g[i], 1, pts[i][0], pts[i][1], exprs[i][0], exprs[i][1])
         return g
 
+    def rounded_rect(self, x0, y0, x1, y1, r, ex_x0, ex_y0, ex_x1, ex_y1, ex_r):
+        """Four lines and four true circular arcs; endpoints and radii linked to Params."""
+        pts=[(x0+r,y0),(x1-r,y0),(x1,y0+r),(x1,y1-r),
+             (x1-r,y1),(x0+r,y1),(x0,y1-r),(x0,y0+r)]
+        ex=[(ex_x0+' + '+ex_r,ex_y0),(ex_x1+' - '+ex_r,ex_y0),
+            (ex_x1,ex_y0+' + '+ex_r),(ex_x1,ex_y1+' - '+ex_r),
+            (ex_x1+' - '+ex_r,ex_y1),(ex_x0+' + '+ex_r,ex_y1),
+            (ex_x0,ex_y1+' - '+ex_r),(ex_x0,ex_y0+' + '+ex_r)]
+        lines=[]
+        for i in range(0,8,2):
+            g=self.line(pts[i],pts[i+1]);lines.append(g)
+            self.place(g,1,*pts[i],*ex[i]);self.place(g,2,*pts[i+1],*ex[i+1])
+        centers=[(x1-r,y0+r),(x1-r,y1-r),(x0+r,y1-r),(x0+r,y0+r)]
+        for i,(cx,cy) in enumerate(centers):
+            start=-math.pi/2+i*math.pi/2
+            arc=self.sk.addGeometry(Part.ArcOfCircle(Part.Circle(V(cx,cy,0),V(0,0,1),r),start,start+math.pi/2))
+            self.c('Coincident',lines[i],2,arc,1)
+            self.c('Coincident',arc,2,lines[(i+1)%4],1)
+            self.dim('Radius',(arc,),r,ex_r)
+
+    def flatted_circle(self, cx, cy, d, flat, ex_cx, ex_cy, ex_d, ex_flat):
+        """Cercle Ø d tronqué par deux plats horizontaux distants de flat (découpe « double D ») :
+        deux arcs de même centre et deux cordes, centre, Ø et cote entre plats liés à Params."""
+        r, h = d / 2, flat / 2
+        a, t = math.sqrt(r * r - h * h), math.asin(h / r)
+        bottom = self.line((cx - a, cy - h), (cx + a, cy - h))
+        top = self.line((cx + a, cy + h), (cx - a, cy + h))
+        circ = Part.Circle(V(cx, cy, 0), V(0, 0, 1), r)
+        right = self.sk.addGeometry(Part.ArcOfCircle(circ, -t, t))
+        left = self.sk.addGeometry(Part.ArcOfCircle(circ, math.pi - t, math.pi + t))
+        self.c("Coincident", bottom, 2, right, 1); self.c("Coincident", right, 2, top, 1)
+        self.c("Coincident", top, 2, left, 1); self.c("Coincident", left, 2, bottom, 1)
+        self.c("Horizontal", bottom); self.c("Horizontal", top)
+        self.place(right, 3, cx, cy, ex_cx, ex_cy)
+        self.c("Coincident", left, 3, right, 3)
+        self.dim("Radius", (right,), r, "(%s) / 2" % ex_d)
+        self.c("Equal", right, left)
+        self.dim("DistanceY", (-1, 1, bottom, 1), cy - h, "%s - (%s) / 2" % (ex_cy, ex_flat))
+        self.dim("DistanceY", (-1, 1, top, 1), cy + h, "%s + (%s) / 2" % (ex_cy, ex_flat))
+        return bottom, top, right, left
+
 
 def origin(body, role):
     return [f for f in body.Origin.OriginFeatures if f.Role == role][0]
@@ -204,6 +245,40 @@ def feat(doc, part, name, shape, color):
     return o
 
 
+def style_document(doc):
+    """Shared GUI styling; distinguish PCB, glass and component envelopes in the source STEP.
+    The source is monochrome. These colours are display aids, not extra mechanical detail.
+    """
+    for o in doc.Objects:
+        if not o.ViewObject:
+            continue
+        if hasattr(o, 'Couleur'):
+            o.ViewObject.ShapeColor = o.Couleur[:3]
+        if o.TypeId in ('PartDesign::Body', 'Part::Feature', 'Part::Box', 'Part::Cylinder', 'Part::Prism'):
+            o.ViewObject.DisplayMode = 'Flat Lines'
+            if hasattr(o.ViewObject, 'LineWidth'):
+                o.ViewObject.LineWidth = 1.0
+        if o.TypeId in ('Sketcher::SketchObject', 'PartDesign::Plane'):
+            o.Visibility = False
+        if o.TypeId == 'PartDesign::Body':
+            o.ViewObject.ShapeColor = (.80, .62, .38) if o.Name in ('Dessus', 'Dessous', 'Cote_G', 'Cote_D') else (.13, .13, .14)
+        if o.TypeId == 'Part::Feature' and o.Label.startswith(('MB1248', 'MB1166')):
+            colors = []
+            for f in o.Shape.Faces:
+                b, c = f.BoundBox, f.CenterOfMass
+                if o.Label.startswith('MB1248'):
+                    col = (.10, .35, .15) if b.YMin >= -.001 and b.YMax <= 1.576 else (.15, .16, .18)
+                    if b.YMin < -1 and c.z > 31 and 35 < c.x < 42:
+                        col = (.10, .35, .85)
+                else:
+                    col = (.08, .09, .11) if b.YMin < -9.576 else (.08, .32, .16)
+                colors.append(col)
+            o.ViewObject.DiffuseColor = colors
+            o.ViewObject.DisplayMode = 'Flat Lines'
+        if o.Name == 'Capot_secteur':
+            o.ViewObject.Transparency = 65
+
+
 def fillet_vertical(solid, r):
     return solid.makeFillet(r, [e for e in solid.Edges if abs(e.tangentAt(e.FirstParameter).z) > 0.99])
 
@@ -276,8 +351,8 @@ def build_speaker(doc, hp, p):
 
 
 def build_irm30(doc, part, p):
-    """Mean Well IRM-30-12ST (version à bornes à vis) : corps plastique noir 80 x 39,5 x 28,5 sur une
-    semelle de 91 à 4 trous Ø3,4 (entraxes 85,5 x 23) ; borniers 2 pôles à chaque bout (AC/L-N d'un
+    """Mean Well IRM-30-12ST (version à bornes à vis) : corps plastique noir nominal 69,5 x 39,5, enveloppe totale de hauteur 28,5 sur une
+    semelle de 91 à 4 trous Ø3,5 (entraxes 80 x 23, relevés le 06/12/2026) ; borniers 2 pôles à chaque bout (AC/L-N d'un
     côté, +V/-V de l'autre). Origine : coin avant-gauche de la semelle, au sol."""
     L, Lb, W, H = p["irm30_l"], p["irm30_body"], p["irm30_w"], p["irm30_h"]
     black = (0.1, 0.1, 0.1)
@@ -288,17 +363,25 @@ def build_irm30(doc, part, p):
     feat(doc, part, "IRM30_semelle", base, black)
     body = rounded_box(Lb, W, H - 2, 3, V((L - Lb) / 2, 0, 2))
     feat(doc, part, "IRM30_corps", body, black)
-    for name, x in (("IRM30_bornier_AC", L - 6.5), ("IRM30_bornier_DC", 0.5)):
-        terminal_block(doc, part, name, x, W / 2 - 5, 2, 6, 10, 9)
+    for name, x in (("IRM30_bornier_AC", L - 10), ("IRM30_bornier_DC", 0)):
+        terminal_block(doc, part, name, x, W / 2 - 6, 2, 10, 12, 9)
 
 
 def build_dcdc(doc, part, p):
-    """Convertisseur Bauer 12 -> 5 V : bloc résine noir, deux pattes percées, 4 fils (12 V rouge/noir
-    d'un côté, 5 V jaune/noir de l'autre, amorces de 15 mm). Origine : coin avant-gauche, dessous."""
+    """Convertisseur Bauer 12 -> 5 V : bloc résine noir, deux pattes à encoche, 4 fils (12 V rouge/noir
+    d'un côté, 5 V jaune/noir de l'autre, amorces de 15 mm). Origine : coin avant-gauche, dessous.
+    Encoches relevées le 06/12/2026 : largeur dcdc_notch, ouvertes au bout des pattes, une vis s'y
+    place à un entraxe de dcdc_pitch_min (fond de l'encoche) à dcdc_pitch_max. Le corps, la
+    longueur hors tout et l'épaisseur des pattes restent à mesurer."""
     L, Lb, W, H = p["dcdc_l"], p["dcdc_body"], p["dcdc_w"], p["dcdc_h"]
-    ears = Part.makeBox(L, W - 8, 1.5, V(0, 4, 0))
-    for x in (2.2, L - 2.2):
-        ears = ears.cut(Part.makeCylinder(1.6, 3, V(x, W / 2, -1)))
+    n, te = p["dcdc_notch"], p["dcdc_ear_t"]
+    ears = Part.makeBox(L, W - 8, te, V(0, 4, 0))
+    for s in (-1, 1):
+        xc = L / 2 + s * p["dcdc_pitch_min"] / 2          # fond de l'encoche : entraxe mini
+        x_end = L / 2 + s * (L / 2 + 1)                    # au-delà du bout de la patte
+        slot = Part.makeCylinder(n / 2, te + 2, V(xc, W / 2, -1))
+        slot = slot.fuse(Part.makeBox(abs(x_end - xc), n, te + 2, V(min(xc, x_end), W / 2 - n / 2, -1)))
+        ears = ears.cut(slot)
     feat(doc, part, "DCDC_pattes", ears, (0.1, 0.1, 0.1))
     feat(doc, part, "DCDC_corps", rounded_box(Lb, W, H, 2, V((L - Lb) / 2, 0, 0)), (0.12, 0.12, 0.12))
     for i, (x, col) in enumerate(((0, (0.8, 0.1, 0.1)), (0, (0.1, 0.1, 0.1)), (1, (0.85, 0.75, 0.1)), (1, (0.1, 0.1, 0.1)))):
@@ -308,35 +391,102 @@ def build_dcdc(doc, part, p):
 
 
 def build_ampli(doc, part, p):
-    """Module TPA3118 PBTL : PCB bleu, puce + self, 2 borniers (alimentation, HP). Origine : coin avant-gauche, au sol."""
+    """Module TPA3118 PBTL : PCB bleu, puce + self, 2 borniers (alimentation, HP). Origine : coin avant-gauche, au sol.
+    4 trous Ø amp_hole aux entraxes amp_pitch_x x amp_pitch_z relevés le 06/12/2026, motif centré
+    sur le contour du PCB, qui reste à mesurer."""
     W, D, H = p["amp_w"], p["amp_d"], p["amp_h"]
-    feat(doc, part, "Ampli_PCB", Part.makeBox(W, D, 1.6), (0.15, 0.3, 0.55))
+    pcb = Part.makeBox(W, D, 1.6)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            pcb = pcb.cut(Part.makeCylinder(p["amp_hole"] / 2, 3.6, V(W / 2 + sx * p["amp_pitch_x"] / 2, D / 2 + sy * p["amp_pitch_z"] / 2, -1)))
+    feat(doc, part, "Ampli_PCB", pcb, (0.15, 0.3, 0.55))
     feat(doc, part, "Ampli_composants", Part.makeBox(W - 10, D - 18, H - 1.6 - 2, V(5, 9, 1.6)), (0.2, 0.2, 0.22))
     terminal_block(doc, part, "Ampli_bornier_alim", 3, D - 8, 1.6, 10, 7.5, H - 1.6)
     terminal_block(doc, part, "Ampli_bornier_HP", W - 13, D - 8, 1.6, 10, 7.5, H - 1.6)
 
 
+# ESP32-Audio-Kit V2.2 (Ai-Thinker) : implantation reprise du relevé du projet MAPA,
+# Workspace_MAPA/MAPA_mechanicals/board/generate.py (commit e800d5b). Le contour 82 x 68 et les
+# 4 trous (entraxes 75 x 61, à 3,5 mm des bords) y sont mesurés sur une carte le 26/11/2026 : ils
+# sont dans la feuille Params (esp_d, esp_w, esp_hole_in). Les composants ci-dessous sont relevés
+# sur photo ou sur un boîtier imprimé (± 0,5 mm ; les micro-USB varient d'environ 1,6 mm selon le
+# lot) et les hauteurs sont en partie estimées.
+# Repère de la carte : vue de dessus, origine au coin avant gauche du PCB, x vers la droite, y vers
+# l'arrière (boutons devant, antenne derrière), z au-dessus de la face des composants.
+AUDIOKIT = {
+    "module": (30.6, 49.4, 42.0),            # ESP32-A1S : x0, x1, y0 ; il finit à esp_w + esp_ant
+    "module_h": 3.0, "antenna_len": 8.0,     # antenne imprimée : les 8 derniers mm du module
+    # Connecteurs latéraux : nom, centre en y, bas et haut en z, demi-largeur en y.
+    "left": [("ESP_USB_UART", 37.6, 0.5, 3.1, 3.75), ("ESP_USB_POWER", 23.3, 0.5, 3.1, 3.75)],
+    "usb_x": (-0.5, 5.5),                    # les micro-USB dépassent de 0,5 mm du bord gauche
+    "microsd": (0.0, 15.0, 45.3, 59.3, 2.0),  # x0, x1, y0, y1, h : carte insérée par le bord gauche
+    "jacks": [("ESP_jack_casque", 55.2), ("ESP_jack_ligne", 44.6)],   # centre en y, bord droit
+    "jack_body": (7.5, 7.0, 6.0), "jack_axis_z": 3.0, "jack_d": 6.0, "jack_over": 2.5,
+    # Embases verticales (fiche par le dessus) et autres composants : nom, x0, x1, y0, y1, h.
+    "blocks": [("ESP_BAT", 0.0, 6.2, 8.9, 17.3, 7.0), ("ESP_HP_droit", 75.5, 82.2, 30.5, 38.3, 7.0),
+               ("ESP_HP_gauche", 75.6, 82.2, 20.6, 28.6, 7.0), ("ESP_DIP", 26.9, 40.9, 26.4, 38.3, 3.5),
+               ("ESP_JTAG", 9.4, 19.3, 64.5, 67.0, 3.0)],
+    "gpio": (55.8, 73.4, 62.3, 67.4),         # barrette 2 x 7, hauteur esp_comp
+    "buttons": (10.8, 8.4, 8, 4.0, 6.0, 5.0),  # x du premier, pas, nombre, y, côté, hauteur
+    "mics": [(33.5, 16.3), (69.7, 16.6)], "mic_d": 9.0, "mic_h": 5.0,
+}
+
+
+def audiokit_holes(p):
+    """Les 4 trous du PCB dans le repère de la carte, dans l'ordre des perçages du dos : en haut à
+    gauche, en haut à droite, en bas à gauche, en bas à droite (antenne en haut)."""
+    D, W, hi = p["esp_d"], p["esp_w"], p["esp_hole_in"]
+    return [(x, y) for y in (W - hi, hi) for x in (hi, D - hi)]
+
+
 def build_esp32(doc, part, p):
-    """ESP32-Audio-Kit : PCB sur 4 entretoises, module ESP32-A1S (32 x 19 x 3) dont l'antenne dépasse
-    côté joue gauche, deux prises jack 3,5, rangée de boutons, prise micro-USB. Origine : bout de
-    l'antenne, avant, au sol."""
-    a, W, D, tp, so, hi = p["esp_ant"], p["esp_w"], p["esp_d"], p["esp_t"], p["esp_standoff"], p["esp_hole_in"]
+    """ESP32-Audio-Kit V2.2 d'après le relevé MAPA (AUDIOKIT) : PCB 82 x 68 à coins arrondis sur
+    4 entretoises M3, module ESP32-A1S dont l'antenne dépasse à l'arrière, connecteurs et boutons à
+    leur place réelle. Les pièces sont dessinées dans le repère de la carte puis posées dans celui
+    du conteneur : origine au bout de l'antenne, X de l'antenne vers les boutons, Y le long de la
+    carte (micro-USB en Y = 0, jacks en Y = esp_d), Z = 0 sur le panneau qui porte les entretoises."""
+    a, W, D, tp, so = p["esp_ant"], p["esp_w"], p["esp_d"], p["esp_t"], p["esp_standoff"]
     blue, nylon, metal, black = (0.1, 0.12, 0.35), (0.9, 0.9, 0.85), (0.72, 0.72, 0.75), (0.08, 0.08, 0.08)
-    pcb = Part.makeBox(W, D, tp, V(a, 0, so))
-    for ex in (a + hi, a + W - hi):
-        for ey in (hi, D - hi):
-            pcb = pcb.cut(Part.makeCylinder(p["esp_hole"] / 2, tp + 2, V(ex, ey, so - 1)))
-            feat(doc, part, "ESP_entretoise_%.0f_%.0f" % (ex, ey), Part.makeCylinder(2.5, so, V(ex, ey, 0)), nylon)
-    feat(doc, part, "ESP_PCB", pcb, blue)
-    z = so + tp
-    # Module A1S : blindage métal + antenne PCB qui dépasse du bord gauche.
-    feat(doc, part, "ESP_A1S_blindage", Part.makeBox(19, 24, 3, V(a + 2, D / 2 - 12, z)), metal)
-    feat(doc, part, "ESP_A1S_antenne", Part.makeBox(a + 2, 19, 1, V(0, D / 2 - 9.5, z)), (0.1, 0.3, 0.15))
-    for i in range(2):
-        feat(doc, part, "ESP_jack%d" % i, Part.makeBox(12, 6, 5.5, V(a + W - 12, 14 + 12 * i, z)), black)
-    feat(doc, part, "ESP_boutons", Part.makeBox(36, 5, p["esp_comp"] - 1, V(a + 26, D - 9, z)), black)
-    feat(doc, part, "ESP_microUSB", Part.makeBox(8, 6, 3, V(a + W - 8, D - 24, z)), metal)
-    feat(doc, part, "ESP_composants", Part.makeBox(24, 30, 2.5, V(a + 28, 22, z)), (0.2, 0.2, 0.22))
+    grey, white, K = (0.2, 0.2, 0.22), (0.92, 0.92, 0.9), AUDIOKIT
+    place = App.Placement(V(a + W, 0, so + tp), App.Rotation(V(0, 0, 1), 90))
+
+    def add(name, shape, color):
+        o = feat(doc, part, name, shape, color)
+        o.Placement = place
+        return o
+
+    def box(x0, x1, y0, y1, z0, z1):
+        return Part.makeBox(x1 - x0, y1 - y0, z1 - z0, V(x0, y0, z0))
+
+    pcb = rounded_box(D, W, tp, p["esp_r"], V(0, 0, -tp))
+    for i, (x, y) in enumerate(audiokit_holes(p)):
+        pcb = pcb.cut(Part.makeCylinder(p["esp_hole"] / 2, tp + 2, V(x, y, -tp - 1)))
+        tube = Part.makeCylinder(p["esp_so_d"] / 2, so, V(x, y, -tp - so)).cut(Part.makeCylinder(1.25, so + 2, V(x, y, -tp - so - 1)))
+        add("ESP_entretoise%d" % i, tube, nylon)
+    add("ESP_PCB", pcb, blue)
+    # Module A1S : blindage métallique, puis antenne imprimée qui dépasse du bord arrière du PCB.
+    x0, x1, y0 = K["module"]
+    y_ant = W + a - K["antenna_len"]
+    add("ESP_A1S_blindage", box(x0, x1, y0, y_ant, 0, K["module_h"]), metal)
+    add("ESP_A1S_antenne", box(x0, x1, y_ant, W + a, 0, 1), (0.1, 0.3, 0.15))
+    # Bord gauche : micro-USB (console et alimentation) et microSD. Bord droit : jacks 3,5 mm.
+    for name, c, z0, z1, hw in K["left"]:
+        add(name, box(K["usb_x"][0], K["usb_x"][1], c - hw, c + hw, z0, z1), metal)
+    add("ESP_microSD", box(K["microsd"][0], K["microsd"][1], K["microsd"][2], K["microsd"][3], 0, K["microsd"][4]), metal)
+    bl, bw, bh = K["jack_body"]
+    for name, c in K["jacks"]:
+        barrel = Part.makeCylinder(K["jack_d"] / 2, K["jack_over"], V(D, c, K["jack_axis_z"]), V(1, 0, 0))
+        add(name, box(D - bl, D, c - bw / 2, c + bw / 2, 0, bh).fuse(barrel), black)
+    for name, bx0, bx1, by0, by1, h in K["blocks"]:
+        add(name, box(bx0, bx1, by0, by1, 0, h), grey if name in ("ESP_DIP", "ESP_JTAG") else white)
+    add("ESP_GPIO", box(K["gpio"][0], K["gpio"][1], K["gpio"][2], K["gpio"][3], 0, p["esp_comp"]), black)
+    bx, pitch, n, by, side, h = K["buttons"]
+    add("ESP_boutons", Part.makeCompound([box(bx + i * pitch - side / 2, bx + i * pitch + side / 2, by - side / 2, by + side / 2, 0, h)
+                                          for i in range(n)]), black)
+    add("ESP_micros", Part.makeCompound([Part.makeCylinder(K["mic_d"] / 2, K["mic_h"], V(x, y, 0)) for x, y in K["mics"]]), black)
+    part.addProperty('App::PropertyString', 'Fidelite').Fidelite = (
+        'Contour 82 x 68 et trous aux entraxes 75 x 61 mesurés (relevé MAPA du 26/11/2026) ; connecteurs relevés sur '
+        'photo ou boîtier imprimé, à 0,5 mm près ; micro-USB variables selon le lot ; hauteurs en partie estimées')
 
 
 def build_disco_simple(doc, part):
@@ -357,7 +507,9 @@ def face_outline(body, plane_obj, extra=()):
     top = max(faces, key=lambda f: f.CenterOfMass.dot(n))
     segs = []
     for e in top.Edges:
-        pts = [inv.multVec(q) for q in e.discretize(Deflection=0.05)]
+        # Flèche de 0,01 mm : les polygones inscrits ne consomment pas le jeu des découpes ajustées
+        # (porte-fusible à 0,2 mm).
+        pts = [inv.multVec(q) for q in e.discretize(Deflection=0.01)]
         segs += [((a.x, a.y), (b.x, b.y)) for a, b in zip(pts, pts[1:])]
     return segs
 

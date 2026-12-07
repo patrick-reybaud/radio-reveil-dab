@@ -222,6 +222,9 @@ rester muet. Le chien de garde (IWDG) est actif en permanence.
   connecteur Arduino ou STMod+ (à vérifier dans UM2411, car SAI1 est pris par le WM8994).
   Le code audio passe par des interfaces `audio_source` et `audio_sink`.
 - Le M4 pourra piloter le module BT, en communiquant avec le M7 par mémoire partagée et HSEM.
+- **Étude de câblage du 7/12/2026** (ESP32-Audio-Kit relié par un shield Arduino et une nappe ;
+  UART8 seul, audio en trames SBC) : voir [BLUETOOTH_ESP32.md](BLUETOOTH_ESP32.md). Proposition,
+  pas encore validée.
 
 ---
 
