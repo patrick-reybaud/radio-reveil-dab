@@ -182,7 +182,8 @@ droite devant la prise Ethernet de la Discovery, commandable chez JLCPCB) :
 - **quatre borniers** : entrée 12 V (IRM-30), départ 12 V vers le convertisseur 5 V, retour 5 V
   du convertisseur, 12 V coupé de l'ampli TPA3118 ;
 - **l'interrupteur du 12 V de l'ampli** : MOSFET canal P commandé par D8 (PJ5), à démarrage
-  progressif (0,35 A d'appel pour 1 000 µF, simulé), éteint tant que D8 n'est pas pilotée ;
+  progressif (0,35 A d'appel pour 1 000 µF, simulé), éteint tant que D8 n'est pas pilotée ; la
+  radio le commande depuis le 18/12/2026 (`firmware/App/audio/amp.c`) ;
 - **l'alimentation de la Discovery** par la broche +5V du connecteur Arduino (CN8-5), cavalier
   JP6 sur U5V : plus de fils sur CN14 ;
 - **le 3,3 V de l'Audio Kit** : régulateur linéaire de 1 A pris sur le 5 V, relié aux deux

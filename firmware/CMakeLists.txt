@@ -111,6 +111,7 @@ set(APP_SRC
   ${APP}/radio/radio.c
   ${APP}/radio/slide.c
   ${APP}/audio/audio_out.c
+  ${APP}/audio/amp.c
   ${APP}/audio/timeshift.c
   ${APP}/audio/faad_alloc.c
   ${APP}/audio/tones.c

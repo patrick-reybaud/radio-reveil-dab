@@ -48,6 +48,7 @@ Les commandes passent par le port série du ST-LINK (`../tools/cmd.sh "<commande
 | `tone <n>`, `tone +<n>`, `tone off`, `ring <n>` | sonnerie n seule, sonnerie n superposée à la radio (8 s), arrêt ; déclencher le réveil n |
 | `settime AAAA-MM-JJ HH:MM`, `bright <0-100>`, `tasks` | réglage manuel de l'heure, éclairage, tâches FreeRTOS |
 | `lp on\|off`, `sleep`, `wut`, `ulpm on\|off`, `audio on\|off`, `deepoff <s>` | essais de la basse consommation (`deepoff` : arrêt complet avec réveil RTC après s secondes ; `rtc` : lecture du RTC) |
+| `amp`, `amp on`, `amp off`, `amp auto` | ampli du haut-parleur : état et niveau de sa commande D8 ; forcé allumé ou éteint pour les essais du shield ; retour au pilotage normal |
 | `update`, `update on`, `update off`, `update flash` | mise à jour sans fil : état (dernière réception, version à l'essai ou adoptée, chargeur capable ou non de revenir en arrière) ; lance le mode comme le bouton « Mise à jour sans fil » des réglages (le modem allume son Wi-Fi et sa page web, la clé s'affiche) ; l'arrête ; essai d'écriture et de relecture de la flash externe |
 | `replay`, `replay list`, `replay play <n>`, `replay seek <s>`, `replay pause`, `resume`, `stop`, `replay key <clé>` | replay de Radio France : état, liste affichée à l'écran, lecture ; `key` donne au modem la clé de l'API (ou `tools/replay_key.py`) |
 | `perf` | réactivité de l'interface : tours de boucle, écart maximal, durée maximale du rendu LVGL |
@@ -145,6 +146,13 @@ Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H
   `make -C tests/veille`. Revue complète du 18/12/2026, corrections et points ouverts :
   ../docs/REVUE_2026-12-18.md. Détails, limites et vérifications à faire
   sur les cartes : ../docs/BLUETOOTH_ESP32.md, §10.
+- **Ampli du haut-parleur** : son 12 V passe par un interrupteur du shield, commandé par D8 (PJ5,
+  actif à 3,3 V, éteint tant que la broche n'est pas pilotée). `App/audio/amp.c` l'allume quand le
+  poste doit se faire entendre (radio allumée, réveil, minuteur, essai d'une sonnerie, téléphone en
+  lecture) : son retenu 0,3 s le temps qu'il démarre, puis fondu. Il l'éteint 3 s après le dernier
+  besoin, après un fondu ; toujours avant le mode Stop et quand le son part vers une enceinte
+  Bluetooth. En veille, la première touche le rallume sans s'entendre. Essai sur Mac :
+  `make -C tests/ampli`.
 - **Modem Bluetooth en veille** : éteint avant chaque entrée en Stop (`BT OFF`, puis RST à la masse)
   et rallumé au réveil par l'utilisateur ou l'alarme, pas aux réveils brefs du RTC ; en mode mise à
   jour, ni lui ni la radio ne dorment. `power_poll()` rappelle `btlink_suspend()` jusqu'à ce qu'il dorme, sans

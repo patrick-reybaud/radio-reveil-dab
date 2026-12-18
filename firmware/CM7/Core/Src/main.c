@@ -122,6 +122,7 @@ static void main_task(void *arg)
             ui_tick();
             shell_poll();
             fwupdate_ui_alive();
+            platform_amp_poll();
             power_kick();
         }
         power_poll();

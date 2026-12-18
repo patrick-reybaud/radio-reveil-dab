@@ -956,11 +956,13 @@ svg .hnum.f-nc{fill:#57606a}
   <li><b>Résultats peu sensibles au MOSFET</b> : pour un seuil de 1,2 à 3 V, l'appel reste entre 0,27 et 0,41 A.</li>
 </ul>
 
-<h2>Ce que le micrologiciel devra faire</h2>
-<p>Rien de ceci n'existe encore dans <code>firmware/</code> ; D8, D0, D1 et D2 y sont libres.</p>
+<h2>Ce que fait le micrologiciel</h2>
+<p>La commande de l'ampli (D8) est écrite depuis le 18/12/2026 : <code>firmware/App/audio/amp.c</code>, essai sur Mac <code>make -C tests/ampli</code>, commande <code>amp</code> de la console. Le niveau de D8 a été constaté sur une Discovery sans shield ; rien n'a encore été essayé avec le shield et l'ampli. La liaison série de secours n'existe pas encore : D0, D1 et D2 restent libres.</p>
 <ul>
-  <li><b>Allumer l'ampli</b> : sortie du codec coupée, AMP_EN à 1, attente de 0,3 s (retard, montée, démarrage de l'ampli), puis rétablissement du son en fondu.</li>
-  <li><b>Éteindre l'ampli</b> : fondu de sortie, puis AMP_EN à 0. Ampli éteint en veille, à l'arrêt complet et quand le son part vers une enceinte Bluetooth ; rallumé pour la sonnerie du réveil.</li>
+  <li><b>Allumer l'ampli</b> : son coupé avant le codec, AMP_EN à 1, attente de 0,3 s (retard, montée, démarrage de l'ampli), puis rétablissement du son en fondu de 50 ms.</li>
+  <li><b>Quand</b> : radio allumée, réveil ou minuteur qui sonnent, essai d'une sonnerie dans les réglages, téléphone Bluetooth en lecture. Pendant le pré-démarrage d'un réveil (radio lancée en sourdine 90 s avant l'heure), l'ampli reste éteint.</li>
+  <li><b>Éteindre l'ampli</b> : 3 s après le dernier besoin, fondu de sortie, puis AMP_EN à 0. Ampli éteint en veille, avant chaque mode Stop, à l'arrêt complet et quand le son part vers une enceinte Bluetooth.</li>
+  <li><b>Son des touches en veille</b> : la première touche rallume l'ampli pour 4 s et ne s'entend pas (il met 0,3 s à démarrer) ; les suivantes s'entendent.</li>
   <li><b>Sans pilotage</b> (reset, chargeur de démarrage, mise à jour), R4 tient l'ampli éteint : pas de bruit pendant ces phases.</li>
   <li><b>Liaison série</b> : UART8 en réception seule en temps normal ; émission et pilotage de IO0 réservés au mode de secours.</li>
 </ul>

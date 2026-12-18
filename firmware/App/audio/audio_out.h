@@ -48,6 +48,10 @@ void audio_out_mute_internal(bool mute);
 
 /* Coupe le codec (veille) / le rallume */
 void audio_out_power(bool on);
+/* Ampli du haut-parleur, alimenté à travers le shield (amp.h). À appeler toutes les 50 ms : `want`
+ * dit si le poste doit se faire entendre. Il reste éteint codec coupé ou haut-parleur coupé. */
+void audio_out_amp_poll(bool want);
+bool audio_out_amp_on(void);
 
 typedef struct {
     uint32_t underruns;

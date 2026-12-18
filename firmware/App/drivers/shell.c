@@ -116,7 +116,7 @@ static void exec(char *line)
                "seek <s> | key up|down|left|right|enter | wake [long] | screen <nom> | tone <n>|+<n>|off | ring <n>\n"
                "timer <s> | settime AAAA-MM-JJ HH:MM | bright <0-100> | tasks | lp on|off | sleep | audio on|off\n"
                "bt [status] | bt test <s> [diviseur] | bt speed <diviseur> | bt send <commande> | bt reset\n"
-               "update [on|off|flash]\n"
+               "update [on|off|flash] | amp [on|off|auto]\n"
                "replay [status] | list | play <n> | seek <s> | pause | resume | stop | key <clé>\n");
     } else if (!strcmp(cmd, "status")) {
         print_status();
@@ -187,6 +187,15 @@ static void exec(char *line)
         printf("cause : %lu\n", (unsigned long)power_test_wut());
     } else if (!strcmp(cmd, "audio") && a) {
         audio_out_power(!strcmp(a, "on"));
+    } else if (!strcmp(cmd, "amp")) {
+        /* amp : état ; amp on | off : forcé (essais du shield) ; amp auto : retour à la normale */
+        if (a) {
+            platform_amp_force(!strcmp(a, "on") ? 1 : !strcmp(a, "off") ? 0 : -1);
+            platform_amp_poll();
+        }
+        printf("ampli : %s, commande D8 à %d%s\n", audio_out_amp_on() ? "alimenté" : "éteint",
+               HAL_GPIO_ReadPin(GPIOJ, GPIO_PIN_5) == GPIO_PIN_SET,
+               platform_amp_forced() >= 0 ? " (forcé par la console)" : "");
     } else if (!strcmp(cmd, "timer") && a) {
         app_timer_start((uint32_t)atoi(a));
     } else if (!strcmp(cmd, "deepoff") && a) {

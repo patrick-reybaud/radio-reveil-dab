@@ -937,6 +937,11 @@ void radio_overlay(uint8_t tone, uint32_t ms, uint8_t volume)
     ov_on = true;
 }
 
+bool radio_tone_active(void)
+{
+    return ov_on || tone_on;
+}
+
 bool radio_get_slide(const uint16_t **pixels, uint16_t *w, uint16_t *h)
 {
     return slide_get(pixels, w, h);

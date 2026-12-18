@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "FreeRTOS.h"
+#include "amp.h"
 #include "i2c_bus.h"
 #include "log.h"
 #include "stm32h747i_discovery_audio.h"
@@ -48,6 +49,11 @@ static volatile uint32_t click_pos = CLICK_FRAMES;
  * elle, et la courbe du poste (-50 dB à 0 dB) la laissait presque muette à mi-volume. */
 static void (*volatile tap_fn)(const int16_t *, uint32_t);
 static volatile bool mute_internal;
+/* Ampli du haut-parleur (amp.c) : le son ne lui parvient que « porte » ouverte, en fondu */
+static volatile bool amp_open;
+static int32_t amp_gain;            /* Q15, lu et écrit dans l'interruption DMA seulement */
+#define AMP_RAMP_STEP 14            /* par trame : 0 à 1 en 50 ms */
+#define CLICK_HOLD_MS 4000          /* ampli gardé allumé après un son de touche */
 static volatile int32_t tap_gain_target, tap_gain_cur;   /* Q15 */
 static int16_t tap_buf[DMA_FRAMES * 2];
 
@@ -157,8 +163,46 @@ static void fill(int16_t *dst)
 
     if (fn)
         fn(tap_buf, DMA_FRAMES);   /* sans le son des touches : il n'a de sens que dans le poste */
-    if (mute_internal)
+    /* Dernier étage, pour le haut-parleur du poste seulement : rien ne sort tant que l'ampli n'est
+     * pas démarré, et le son s'efface avant que son 12 V soit coupé */
+    int32_t ag = amp_gain, agt = amp_open ? 32768 : 0;
+    if (mute_internal || (ag == 0 && agt == 0)) {
         memset(dst, 0, DMA_FRAMES * 4);
+        amp_gain = mute_internal ? 0 : ag;
+    } else if (ag != 32768 || agt != 32768) {
+        for (uint32_t i = 0; i < DMA_FRAMES; i++) {
+            dst[2 * i] = (int16_t)((dst[2 * i] * ag) >> 15);
+            dst[2 * i + 1] = (int16_t)((dst[2 * i + 1] * ag) >> 15);
+            if (ag < agt)
+                ag = ag + AMP_RAMP_STEP > agt ? agt : ag + AMP_RAMP_STEP;
+            else if (ag > agt)
+                ag = ag - AMP_RAMP_STEP < agt ? agt : ag - AMP_RAMP_STEP;
+        }
+        amp_gain = ag;
+    }
+}
+
+/* --- Ampli du haut-parleur : 12 V coupé par le shield, commande AMP_EN sur D8 (PJ5) ------------- */
+
+static void amp_enable(bool on)
+{
+    HAL_GPIO_WritePin(GPIOJ, GPIO_PIN_5, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+static void amp_gate(bool open)
+{
+    amp_open = open;
+}
+
+void audio_out_amp_poll(bool want)
+{
+    /* Codec coupé (veille) ou son parti vers une enceinte Bluetooth : pas d'ampli */
+    amp_poll(xTaskGetTickCount(), want && want_on && !mute_internal);
+}
+
+bool audio_out_amp_on(void)
+{
+    return amp_state() != AMP_OFF;
 }
 
 void audio_out_tap(void (*fn)(const int16_t *frames, uint32_t n))
@@ -254,6 +298,10 @@ void audio_out_overlay_volume(uint8_t volume)
 void audio_out_click(void)
 {
     click_pos = 0;
+    /* Poste en veille, ampli éteint : cette touche le rallume (elle-même ne s'entend pas, il met
+     * 0,3 s à démarrer), les suivantes s'entendent */
+    if (want_on && !mute_internal)
+        amp_hold(xTaskGetTickCount(), CLICK_HOLD_MS);
 }
 
 bool audio_out_init(void)
@@ -263,6 +311,13 @@ bool audio_out_init(void)
         click_wave[i] = (int16_t)(CLICK_AMPL * expf(-t * 400.0f) * sinf(2.0f * 3.14159265f * 2000.0f * t));
     }
     ring_rd = ring_wr = 0;
+    /* AMP_EN (D8, PJ5) : sortie à 0, ampli éteint. Avant cela, et pendant un reset, le chargeur ou
+     * une mise à jour, R4 du shield le tient éteint. */
+    __HAL_RCC_GPIOJ_CLK_ENABLE();
+    HAL_GPIO_WritePin(GPIOJ, GPIO_PIN_5, GPIO_PIN_RESET);
+    GPIO_InitTypeDef g = {.Pin = GPIO_PIN_5, .Mode = GPIO_MODE_OUTPUT_PP, .Pull = GPIO_NOPULL, .Speed = GPIO_SPEED_FREQ_LOW};
+    HAL_GPIO_Init(GPIOJ, &g);
+    amp_init(amp_enable, amp_gate);
     i2c_bus_lock();
     bool ok = start();
     i2c_bus_unlock();
@@ -366,6 +421,14 @@ void audio_out_regulate(uint32_t level, uint32_t target)
 void audio_out_power(bool on)
 {
     want_on = on;
+    if (!on && amp_state() != AMP_OFF) {
+        /* Le mode Stop suit, plus rien ne tournera pour éteindre l'ampli : le son s'efface, puis
+         * son 12 V est coupé, avant que le codec s'arrête */
+        amp_open = false;
+        if (running)
+            vTaskDelay(pdMS_TO_TICKS(AMP_FADE_MS));
+        amp_off_now();
+    }
     i2c_bus_lock();
     if (on && !running) {
         start();

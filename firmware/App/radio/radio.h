@@ -94,6 +94,8 @@ void radio_tone(bool on, uint8_t tone);
  * volume 0..100 propre à ce son. */
 #define RADIO_OVERLAY_FOREVER 0xFFFFFFFFu
 void radio_overlay(uint8_t tone, uint32_t ms, uint8_t volume);
+/* Carte seulement : une sonnerie, seule ou superposée, est-elle en cours ? */
+bool radio_tone_active(void);
 
 /* Dernière image du diaporama, décodée en RGB565. Retourne false si aucune.
  * Le pointeur reste valide jusqu'au prochain incrément de slide_seq. */

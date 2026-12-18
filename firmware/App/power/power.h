@@ -23,6 +23,11 @@ void power_poll(void);
 /* Temps passé en Stop depuis le démarrage, en ms. Le tick de FreeRTOS s'y fige ; l'interface
  * l'ajoute au sien pour que ses délais (retour à l'horloge, notifications) continuent de courir. */
 uint32_t power_slept_ms(void);
+/* Ampli du haut-parleur (platform_board.c) : à appeler toutes les 50 ms par la boucle principale.
+ * platform_amp_force : essais à la console, -1 automatique, 0 éteint, 1 allumé. */
+void platform_amp_poll(void);
+void platform_amp_force(int mode);
+int platform_amp_forced(void);
 /* Recharge le chien de garde (boucle principale) */
 void power_kick(void);
 /* Vrai si la carte vient de sortir d'un arrêt profond (Standby) */
