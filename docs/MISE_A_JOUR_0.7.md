@@ -1,18 +1,20 @@
-# Mise à jour : radio 0.7.0 et module 0.6.0
+# Mise à jour : radio 0.7.1 et module 0.6.0
 
 19 décembre 2026. Deux fichiers à envoyer par Wi-Fi, depuis la version 0.5.0 des deux cartes :
 
 | Fichier | Carte | Version |
 |---|---|---|
-| `outputs/maj-0.7.0/radio_reveil.bin` | radio (STM32) | 0.7.0 |
-| `outputs/maj-0.7.0/bt_modem.bin` | module Bluetooth et Wi-Fi (ESP32) | 0.6.0 |
+| `outputs/maj-0.7.1/radio_reveil.bin` | radio (STM32) | 0.7.1 |
+| `outputs/maj-0.7.1/bt_modem.bin` | module Bluetooth et Wi-Fi (ESP32) | 0.6.0 |
 
 Les quatre combinaisons se parlent : rien n'a changé dans les échanges entre les deux cartes. La
-radio 0.7.0 contient tout ce qui était prévu pour la 0.6.0, qui n'a pas été diffusée.
+radio 0.7.1 contient tout ce qui était prévu pour les 0.6.0 et 0.7.0, qui n'ont pas été diffusées ;
+elle y ajoute l'extinction du circuit Ethernet de la Discovery.
 
 **Rien de tout cela n'a tourné sur une carte** : aucune n'était branchée. Les deux micrologiciels
-compilent ; leurs parties nouvelles passent leurs essais sur Mac (dix suites, dont la veille face à
-un mode Stop simulé et le codec du module face à un codec simulé, plus le simulateur de l'interface)
+compilent ; leurs parties nouvelles passent leurs essais sur Mac (onze suites, dont la veille face à
+un mode Stop simulé, le codec du module et le circuit Ethernet face à des circuits simulés, plus le
+simulateur de l'interface)
 et deux relectures indépendantes du code ont été faites, leurs remarques corrigées. Ce
 sera aussi la première mise à jour sans fil installée par le chargeur de démarrage 2, et la première
 du module avec sa mise à l'essai : ces deux mécanismes n'ont été essayés que sur Mac
@@ -63,6 +65,14 @@ simplement noir au toucher ; le bouton, lui, fonctionne toujours.
   horloges (200 et 100 MHz) : seuls deux diviseurs s'échangent. Le cœur reprend 400 MHz tout seul
   dès qu'on touche l'écran, ou quand la charge mesurée dépasse 90 % (75 % deux fois de suite), et
   revient à 200 MHz après une minute sous 30 %.
+- **Le circuit Ethernet de la carte est éteint au démarrage** (`firmware/App/power/ethphy.c`). Il
+  était alimenté, cherchait un correspondant et fournissait en permanence une horloge de 50 MHz au
+  processeur. Sa fiche (LAN8742A, tableau 5-5) donne 3,2 mA dans ce sommeil, contre 34 à 59 mA en
+  service ; ce qu'il consomme sans câble branché n'y figure pas, le gain réel est donc à mesurer.
+  L'horloge de 50 MHz s'arrête avec lui (§3.8.3.1). Cela demande que les ponts de soudure de la
+  carte aient été déplacés (SB8 fermé, SB21 ouvert : UM2411, §6.7) ; sur une carte d'origine le
+  circuit n'entend pas l'ordre, et rien ne change. Réglages → Infos le dit : « Ethernet éteint », ou
+  « Ethernet sans réponse ».
 - **Plus de voyant qui clignote** chaque seconde sur la carte.
 - **Fronts adoucis** sur les quatre lignes du codec audio (horloge de 12,3 MHz comprise).
 - Réglages → Infos montre la vitesse du cœur et sa charge. Console : `cpu`.
@@ -116,6 +126,7 @@ retour en arrière.
 | Second cœur (Cortex-M4) | jamais démarré | — | — | — |
 | Écran | allumé | image gardée par la dalle, lien au repos | dalle en sommeil, rétroéclairage coupé | idem |
 | Tactile | lu 100 fois par seconde | réveille le poste | réveille le poste si l'option est mise | sans effet |
+| Circuit Ethernet de la Discovery | éteint dès le démarrage (radio 0.7.1) | éteint | éteint | éteint |
 | Codec audio de la Discovery | sortie casque seule | éteint | éteint | éteint |
 | Ampli du haut-parleur | 12 V présent | coupé 3 s après l'arrêt du son | coupé | coupé |
 | Dongle DAB | alimenté | 5 V coupé | coupé | coupé |
@@ -127,15 +138,6 @@ retour en arrière.
 
 Laissé tel quel, et pourquoi :
 
-- **Prise Ethernet de la Discovery : elle ne peut pas être éteinte par logiciel sur la carte telle
-  qu'elle est livrée.** Son circuit (le « PHY ») ne se met en sommeil que par un ordre sur son bus
-  de gestion, et l'horloge de ce bus n'arrive pas jusqu'à lui : le manuel de la carte (UM2411, §6.7
-  et tableau 6) dit que la fonction Ethernet « ne marche pas » dans la configuration d'origine, la
-  broche PC1 du processeur étant reliée au microphone numérique et non à la ligne ETH_MDC (pont SB21
-  fermé, pont SB8 ouvert). Pour l'éteindre il faudrait déplacer ces deux ponts de soudure au fer,
-  fermer SB8 et ouvrir SB21, puis ajouter quelques lignes au micrologiciel. Ce n'est donc pas une
-  question de risque logiciel, mais de soudure sur une carte montée. Ce que consomme ce circuit
-  sans câble branché n'est pas dans le manuel ; je ne l'ai pas mesuré.
 - **Sonde ST-LINK** de la carte : alimentée en permanence, sans commande accessible au processeur.
 - **Horloge de 60 MHz du circuit USB** : elle tourne tant que la carte est éveillée. La couper
   demande une séquence que ce projet n'a jamais essayée ; là, le risque est réel (le récepteur DAB
@@ -164,11 +166,11 @@ module devait mal tourner, autant que la radio soit déjà à jour.
 3. Ouvrir la page (`http://192.168.4.1` sur le réseau du poste), y taper la clé, puis, sous
    « Micrologiciel de la radio », choisir `radio_reveil.bin` et « Envoyer à la radio ». En ligne
    de commande :
-   `curl -H "X-Update-Key: <clé>" --data-binary @outputs/maj-0.7.0/radio_reveil.bin http://192.168.4.1/radio`
+   `curl -H "X-Update-Key: <clé>" --data-binary @outputs/maj-0.7.1/radio_reveil.bin http://192.168.4.1/radio`
 4. La barre avance (une dizaine de secondes), la radio vérifie le fichier, sauvegarde la version
    0.5.0, puis l'écran reste noir une vingtaine de secondes pendant l'installation.
 5. La radio redémarre **en veille**. Une vingtaine de secondes plus tard l'écran annonce « Radio
-   mise à jour : version 0.7.0 ». Si la version ne se confirme pas, la 0.5.0 revient d'elle-même.
+   mise à jour : version 0.7.1 ». Si la version ne se confirme pas, la 0.5.0 revient d'elle-même.
 
 ### Le module
 
@@ -185,7 +187,8 @@ module devait mal tourner, autant que la radio soit déjà à jour.
 
 ## Vérifier ensuite
 
-- [ ] Réglages → Infos : « Logiciel 0.7.0 », « Processeur 200 MHz, charge … % ».
+- [ ] Réglages → Infos : « Logiciel 0.7.1 », « Processeur 200 MHz, charge … %  ·  Ethernet éteint ».
+      « Ethernet sans réponse » : le circuit n'a pas reçu l'ordre (ponts SB8 et SB21 ?), me le dire.
 - [ ] Une station en HE-AAC v2 avec diaporama (FIP, France Inter) pendant dix minutes, sans toucher
       l'écran : pas de coupure, et la charge affichée. Au-dessus de 70 %, me le dire : le seuil de
       retour à 400 MHz est à revoir.

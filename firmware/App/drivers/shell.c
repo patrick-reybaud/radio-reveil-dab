@@ -13,6 +13,7 @@
 #include "cpuclk.h"
 #include "display.h"
 #include "log.h"
+#include "platform.h"
 #include "power.h"
 #include "queue.h"
 #include "radio.h"
@@ -87,9 +88,9 @@ static void print_status(void)
     cpuclk_info_t ci;
     cpuclk_get(&ci, false);
     printf("égaliseur « %s »  graves %+d  aigus %+d  renfort à bas volume %s  limiteur %.1f dB  remises à zéro %lu  |  "
-           "cœur %u MHz, charge %u %%\n",
+           "cœur %u MHz, charge %u %%  |  circuit Ethernet %s\n",
            eq_preset_name(s->eq_preset), s->eq_bass, s->eq_treble, s->eq_loudness ? "oui" : "non", (double)a.limiter_db,
-           (unsigned long)a.eq_resets, ci.mhz, ci.load);
+           (unsigned long)a.eq_resets, ci.mhz, ci.load, platform_eth_state());
 }
 
 static void list_stations(void)

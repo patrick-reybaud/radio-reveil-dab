@@ -33,6 +33,9 @@ void platform_click(void);
 void platform_cpu_info(uint16_t *mhz, uint8_t *load);
 /* true : le cœur reste à pleine vitesse ; false : il ralentit tant que la charge le permet */
 void platform_cpu_fast(bool fast);
+/* Circuit Ethernet de la carte, que le poste met en sommeil au démarrage : « éteint », ou « sans
+ * réponse » s'il n'a pas pu être joint */
+const char *platform_eth_state(void);
 /* Recherche du bruit de fond (ui_bruit.c). Tant que `on` : l'ampli du haut-parleur reste allumé et
  * ne reçoit que du silence, pour écouter ce qui reste. Elle s'arrête d'elle-même si un réveil ou le
  * minuteur sonne. */

@@ -9,7 +9,7 @@ Wi-Fi et la mise à jour sans fil.
 | [`firmware/`](firmware/README.md) | Micrologiciel de la radio (STM32H747, FreeRTOS, LVGL, FAAD2) et son chargeur de démarrage |
 | [`esp32/`](esp32/README.md) | Micrologiciel du modem (ESP32-Audio-Kit, ESP-IDF, BTstack) : Bluetooth, Wi-Fi, mise à jour |
 | [`sim/`](sim/README.md) | Simulateur Mac de l'interface, captures de tous les écrans |
-| [`tests/`](tests/) | Essais sur Mac : DAB, veille, mise à jour, modem, replay, ampli, égaliseur, vitesse du processeur, codec de l'ESP32 |
+| [`tests/`](tests/) | Essais sur Mac : DAB, veille, mise à jour, modem, replay, ampli, égaliseur, vitesse du processeur, codec de l'ESP32, circuit Ethernet |
 | [`mechanical/`](mechanical/README.md) | Boîtier « Tuner 1975 » : macros FreeCAD, façade et dos en circuit imprimé, bouton imprimé |
 | [`hardware/shield_discovery/`](hardware/shield_discovery/README.md) | Shield de la Discovery (KiCad) : alimentations, liaison avec l'ESP32, commande de l'ampli |
 | [`docs/`](docs/) | Plan de conception, étude Bluetooth, replay, câblage, montage de la nappe, revue |
@@ -22,7 +22,7 @@ qu'un toucher rallume quelques secondes), Bluetooth dans les deux sens
 (téléphone vers le poste, poste vers une enceinte), replay des émissions de Radio France, égaliseur
 calculé pour le coffret ([`docs/EGALISEUR.md`](docs/EGALISEUR.md)), mise à jour sans fil avec retour
 à la version précédente ([`docs/BLUETOOTH_ESP32.md`](docs/BLUETOOTH_ESP32.md), §10). Dernières
-versions : radio 0.7.0, module ESP32 0.6.0 ([`docs/MISE_A_JOUR_0.7.0.md`](docs/MISE_A_JOUR_0.7.0.md)).
+versions : radio 0.7.1, module ESP32 0.6.0 ([`docs/MISE_A_JOUR_0.7.md`](docs/MISE_A_JOUR_0.7.md)).
 Ce qui a tourné sur les cartes et ce qui n'a été essayé que sur Mac est dit dans
 [`docs/PLAN.md`](docs/PLAN.md), §10.
 

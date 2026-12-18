@@ -132,6 +132,7 @@ set(APP_SRC
   ${APP}/power/power.c
   ${APP}/power/cpugov.c
   ${APP}/power/cpuclk.c
+  ${APP}/power/ethphy.c
   ${APP}/drivers/input.c
   ${APP}/drivers/shell.c
   ${APP}/bt/btlink.c

@@ -77,7 +77,8 @@ App/power/           veilles en mode Stop (heure affichée ; écran éteint, que
                      toucher peut réveiller le temps de montrer l'heure ; arrêt complet), chien de garde,
                      services platform.h ;
                      cpugov.c (vitesse du cœur selon la charge, logique seule) et cpuclk.c (mesure de la
-                     charge, changement d'horloge)
+                     charge, changement d'horloge) ; ethphy.c (circuit Ethernet de la carte mis en sommeil
+                     au démarrage, par son bus de gestion piloté à la main ; essai : make -C ../tests/ethernet)
 App/bt/              btlink.c (liaison SPI5 avec le modem Bluetooth ESP32, tâche « btlink »), btlink_proto.h
                      (format des paquets, commun avec ../esp32), btaudio.c et resample.c (son du téléphone),
                      btspk.c (son vers une enceinte), btctl.c (état Bluetooth pour l'interface, API

@@ -76,6 +76,11 @@ void platform_noise_modem_off(bool off)
         printf("[plateforme] module Bluetooth et Wi-Fi : %s\n", off ? "éteint pour l'essai" : "rallumé");
 }
 
+const char *platform_eth_state(void)
+{
+    return "éteint";
+}
+
 static bool cpu_fast;
 
 void platform_cpu_info(uint16_t *mhz, uint8_t *load)

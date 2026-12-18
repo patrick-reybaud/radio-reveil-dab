@@ -7,6 +7,7 @@
 #include "btctl.h"
 #include "cpuclk.h"
 #include "display.h"
+#include "ethphy.h"
 #include "main.h"
 #include "power.h"
 #include "radio.h"
@@ -72,6 +73,11 @@ void platform_cpu_info(uint16_t *mhz, uint8_t *load)
     cpuclk_get(&i, false);
     *mhz = i.mhz;
     *load = i.load;
+}
+
+const char *platform_eth_state(void)
+{
+    return ethphy_state();
 }
 
 /* Vitesse du cœur : pleine vitesse si l'utilisateur l'a demandé ; sinon selon la charge. Pendant la

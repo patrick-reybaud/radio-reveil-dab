@@ -4,7 +4,7 @@
 #include "stm32h7xx_hal.h"
 #include "stm32h747i_discovery.h"
 
-#define FW_VERSION "0.7.0"
+#define FW_VERSION "0.7.1"
 
 void Error_Handler(void);
 void system_clock_restore(void);

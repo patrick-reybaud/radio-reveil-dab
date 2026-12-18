@@ -439,12 +439,13 @@ static void refresh_info(void)
     platform_cpu_info(&mhz, &load);
     snprintf(buf, sizeof(buf),
              "%s\n%s%s%s\n%s%s%u kbit/s\n%u / 100\n%lu\n%lu\n%lu corrigés, %lu échecs\n%lu\n"
-             "C100 %s, firmware %u\n%s\n%u MHz, charge %u %%\n%s",
+             "C100 %s, firmware %u\n%s\n%u MHz, charge %u %%  ·  Ethernet %s\n%s",
              ui_state_text(r->state), r->sid ? r->label : "—", r->sid ? "  ·  " : "", r->channel,
              r->format[0] ? r->format : "—", r->format[0] ? "  ·  " : "  ", r->bitrate,
              r->signal, (unsigned long)r->au_ok, (unsigned long)r->au_bad,
              (unsigned long)r->rs_fixed, (unsigned long)r->rs_failed, (unsigned long)r->sync_lost,
-             r->dongle_id[0] ? r->dongle_id : "?", r->dongle_fw, platform_version(), mhz, load, sync);
+             r->dongle_id[0] ? r->dongle_id : "?", r->dongle_fw, platform_version(), mhz, load,
+             platform_eth_state(), sync);
     ui_set_text(lbl_diag_v, buf);
 }
 
