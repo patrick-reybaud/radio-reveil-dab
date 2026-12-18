@@ -76,6 +76,9 @@ S'y ajoutent, quel que soit le préréglage :
   au-delà de la pleine échelle ; le limiteur baisse alors le niveau d'autant et le rend en 0,15 s,
   au lieu de laisser la sortie écrêter.
 - Radio, sonneries des réveils, minuteur et son des touches passent tous par l'égaliseur.
+- **Un changement de réglage se fait en fondu**, sur un centième de seconde, des anciens filtres aux
+  nouveaux. Basculer d'un coup s'entendrait : un filtre de +6 dB coupé net déplace la sortie de la
+  moitié de la pleine échelle.
 
 ## Limites
 
@@ -100,4 +103,4 @@ S'y ajoutent, quel que soit le préréglage :
 | `firmware/App/audio/eq.c`, `eq.h` | filtres, limiteur, somme des deux voies |
 | `firmware/App/audio/audio_out.c` | appel dans l'interruption de la sortie audio, après le volume et le mixage |
 | `firmware/App/ui/ui_eq.c` | fenêtre de réglage, avec la courbe de la correction |
-| `tests/egaliseur/` | essai sur Mac : courbes, limiteur, stabilité (`make -C tests/egaliseur`) |
+| `tests/egaliseur/` | essai sur Mac : courbes, limiteur, changements de réglage sans à-coup, stabilité (`make -C tests/egaliseur`) |

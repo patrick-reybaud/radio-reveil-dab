@@ -4,6 +4,7 @@
  *   - sans correction, le son sort tel quel, les deux voies additionnées ;
  *   - le limiteur tient la pleine échelle quand un filtre relève le son, puis rend la main ;
  *   - le renfort à bas volume suit le volume ;
+ *   - un filtre coupé puis rallumé pendant qu'un son joue ne fait pas claquer le haut-parleur ;
  *   - rien ne diverge sur du bruit, ni en changeant de réglage en cours de route. */
 #include <math.h>
 #include <stdio.h>
@@ -88,13 +89,13 @@ int main(void)
     /* sans correction : la demi-somme des deux voies, au bit près */
     u = (eq_user_t){EQ_FLAT, 0, 0, false};
     eq_set(&u, 60, 48000);
-    for (int i = 0; i < N; i++) {
+    for (int i = 0; i < N; i++) {      /* sommes paires et impaires, des deux signes */
         buf[2 * i] = (int16_t)(i * 37 - 9000);
-        buf[2 * i + 1] = (int16_t)(5000 - i * 11);
+        buf[2 * i + 1] = (int16_t)(5001 - i * 12);
     }
     eq_process(buf, N);
     for (int i = 0; i < N; i++)
-        CHECK(buf[2 * i] == ((i * 37 - 9000) + (5000 - i * 11)) / 2 && buf[2 * i + 1] == buf[2 * i]);
+        CHECK(buf[2 * i] == ((i * 37 - 9000) + (5001 - i * 12)) / 2 && buf[2 * i + 1] == buf[2 * i]);
     for (int i = 0; i < N; i++) {      /* deux voies opposées s'annulent */
         buf[2 * i] = 12000;
         buf[2 * i + 1] = -12000;
@@ -137,6 +138,39 @@ int main(void)
     /* puis un son faible : le limiteur rend la main en moins d'une demi-seconde */
     NEAR(tone(1000, 1000, 48000, 1.0, &peak), eq_response_db(&u, 100, 1000), 0.1);
     CHECK(eq_limiter_db() == 0.0f);
+
+    /* Un filtre coupé puis rallumé pendant qu'un son joue : « Graves » de +6 à 0 puis à +6, sortie
+     * de « Sans correction », préréglage qui reprend un filtre. D'un échantillon au suivant, la
+     * sortie ne doit pas sauter de plus que ce que la pente du son explique (un son pur de 150 Hz à
+     * 15 000 de crête avance de 300 par échantillon ; avec la mémoire d'un filtre resté en l'état,
+     * le saut mesuré atteignait 14 800). */
+    {
+        static const eq_user_t seq[] = {
+            {EQ_FLAT, 6, 0, false}, {EQ_FLAT, 0, 0, false}, {EQ_FLAT, 6, 0, false},      /* graves +6, 0, +6 */
+            {EQ_NIGHT, 0, 0, false}, {EQ_NORMAL, 0, 0, false}, {EQ_NIGHT, 0, 0, false},   /* 4 filtres, 2, puis 4 */
+            {EQ_FLAT, 0, 0, false}, {EQ_BASS, 0, -6, false}, {EQ_VOICE, 6, 6, false},
+        };
+        uint32_t t = 0;
+        int prev = 0, worst = 0;
+        for (unsigned k = 0; k < sizeof seq / sizeof seq[0]; k++) {
+            eq_set(&seq[k], 60, 48000);
+            for (int b = 0; b < 30; b++) {      /* 0,3 s par réglage */
+                for (int i = 0; i < N; i++, t++)
+                    buf[2 * i] = buf[2 * i + 1] = (int16_t)lrint(15000 * sin(2 * M_PI * 150 * t / 48000.0));
+                eq_process(buf, N);
+                for (int i = 0; i < N; i++) {
+                    int step = abs(buf[2 * i] - prev);
+                    if ((k || b || i) && step > worst)
+                        worst = step;
+                    prev = buf[2 * i];
+                }
+            }
+        }
+        /* le limiteur est sollicité par « Voix » avec graves +6 : sa pente la plus raide reste douce */
+        CHECK(worst < 1500);
+        if (worst >= 1500)
+            printf("  saut le plus grand entre deux échantillons : %d\n", worst);
+    }
 
     /* bruit à pleine échelle, réglages changés toutes les 50 ms : rien ne diverge */
     srand(1975);

@@ -655,12 +655,15 @@ void ui_tick(void)
 
     uint32_t limit = mode == APP_STANDBY ? MENU_TIMEOUT_STANDBY_MS : MENU_TIMEOUT_RADIO_MS;
     /* Une fenêtre laissée ouverte se referme comme un menu. Sauf la mise à jour, qui a son propre
-     * délai ; la recherche d'enceintes attend plus longtemps, l'appareil met du temps à paraître. */
-    if (modal && !ui_maj_shown() && inactive > (ui_bt_scan_shown() || ui_bruit_shown() ? MODAL_TIMEOUT_SCAN_MS : limit))
+     * délai ; la recherche d'enceintes attend plus longtemps, l'appareil met du temps à paraître, et
+     * la recherche du bruit de fond aussi, on y écoute sans toucher. Tant qu'une de ces deux-là est
+     * ouverte, le menu qui est dessous ne revient pas à l'accueil : il la refermerait avant l'heure. */
+    bool slow_modal = modal && (ui_bt_scan_shown() || ui_bruit_shown());
+    if (modal && !ui_maj_shown() && inactive > (slow_modal ? MODAL_TIMEOUT_SCAN_MS : limit))
         ui_modal_close();
     bool menu = current != UI_SCR_RADIO && current != UI_SCR_STANDBY && current != UI_SCR_RINGING;
     bool scanning = current == UI_SCR_SCAN && (ui_rs.state == RADIO_SCANNING || ui_rs.state == RADIO_STARTING);
-    if (menu && !scanning && !ui_maj_shown() && inactive > limit) {
+    if (menu && !scanning && !ui_maj_shown() && !slow_modal && inactive > limit) {
         ui_home();
         return;
     }

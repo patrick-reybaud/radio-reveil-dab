@@ -24,7 +24,13 @@
 #define CPUGOV_LOAD_CALM 30     /* à 400 MHz : charge sous laquelle 200 MHz suffiraient largement */
 #define CPUGOV_HOLD_S 60        /* à 400 MHz : calme exigé avant de ralentir */
 
-typedef enum { CPUGOV_AUTO, CPUGOV_FAST, CPUGOV_SLOW } cpugov_mode_t;
+#define CPUGOV_HOLD_QUIET_S 2   /* … et en mode CPUGOV_QUIET */
+
+/* AUTO : selon la charge et le toucher. FAST, SLOW : vitesse imposée (SLOW : essais à la console
+ * seulement, rien ne le relève si le cœur sature). QUIET : 200 MHz pour la recherche du bruit de
+ * fond, où le toucher ne doit pas accélérer ; la charge, elle, le peut toujours, et le calme exigé
+ * pour revenir à 200 MHz est court. */
+typedef enum { CPUGOV_AUTO, CPUGOV_FAST, CPUGOV_SLOW, CPUGOV_QUIET } cpugov_mode_t;
 
 typedef struct {
     uint16_t mhz;       /* vitesse en cours */

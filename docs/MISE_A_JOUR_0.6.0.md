@@ -5,7 +5,8 @@ ESP32 reste en 0.5.0, les deux versions se parlent comme avant.
 
 **Rien de cette version n'a tourné sur une carte** : aucune n'était branchée ce jour-là. Elle
 compile, et ses parties nouvelles passent leurs essais sur Mac (`make -C tests/egaliseur`,
-`make -C tests/horloge`, les neuf suites d'avant, le simulateur). Ce sera aussi la première mise à
+`make -C tests/horloge`, les neuf suites d'avant, le simulateur), et une relecture indépendante
+du code a été faite, dont les cinq remarques sont corrigées. Ce sera aussi la première mise à
 jour sans fil installée par le chargeur de démarrage 2 : sa sauvegarde et son retour en arrière ont
 été essayés sur Mac seulement (`docs/BLUETOOTH_ESP32.md`, §10, « À vérifier sur les cartes »).
 Le plus sûr est de l'essayer d'abord sur une carte encore accessible.
@@ -48,7 +49,11 @@ reçoit que du silence : il ne reste que le bruit. On peut alors, un organe à l
 | passer le processeur à 400 MHz | il vient de l'alimentation de la carte | garder 200 MHz, baisser encore |
 | rien ne change | boucle de masse entre l'ampli et la Discovery (alimentation d'un côté, câble audio de l'autre), ou alimentation de l'ampli | matériel : isolateur de masse sur le câble audio, ou masse du câble levée côté ampli |
 
-Fermer la fenêtre rallume tout. Un réveil ou le minuteur la ferme d'eux-mêmes.
+Fermer la fenêtre rallume tout. Un réveil ou le minuteur la ferment d'eux-mêmes, et elle se referme
+seule après deux minutes sans toucher l'écran. Pendant l'essai, toucher l'écran n'accélère pas le
+processeur : il reste à 200 MHz, sauf si la charge exige 400 MHz (la ligne sous l'interrupteur dit
+la vitesse du moment). Arrêter le récepteur DAB arrête aussi une émission en replay ; à la
+fermeture, c'est le direct qui revient.
 
 **Je ne peux pas promettre que cette version réduit le buzz** : sa cause n'est pas connue, et la
 plus probable d'après le câblage (`docs/cablage_shield_alimentation.html`, « Ronflement avec la masse

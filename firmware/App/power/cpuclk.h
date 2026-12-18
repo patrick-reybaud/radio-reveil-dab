@@ -19,6 +19,8 @@ void cpuclk_init(void);
 void cpuclk_mode(cpugov_mode_t mode);
 /* L'écran vient d'être touché : pleine vitesse pour l'interface (pilote du tactile) */
 void cpuclk_touch(void);
+/* La carte sort d'un mode Stop : la mesure en cours est abandonnée (power.c) */
+void cpuclk_slept(void);
 void cpuclk_get(cpuclk_info_t *info, bool reset_max);
 
 #endif

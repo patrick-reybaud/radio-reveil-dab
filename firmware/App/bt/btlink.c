@@ -13,6 +13,7 @@
 #include "btlink_proto.h"
 #include "fwupdate.h"
 #include "log.h"
+#include "main.h"
 #include "queue.h"
 #include "rpplayer.h"
 #include "stm32h7xx_hal.h"
@@ -140,7 +141,8 @@ static inline bool ready_level(void)
 
 static void delay_us(uint32_t us)
 {
-    uint32_t t0 = DWT->CYCCNT, n = us * (SystemCoreClock / 1000000u);
+    /* system_cpu_mhz() et non SystemCoreClock, que la HAL réécrit à chaque lecture d'une fréquence */
+    uint32_t t0 = DWT->CYCCNT, n = us * system_cpu_mhz();
     while (DWT->CYCCNT - t0 < n) {
     }
 }

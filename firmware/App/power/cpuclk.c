@@ -13,13 +13,16 @@
 /* Deux passages de la tâche de repos séparés de moins que cela : elle n'a pas été interrompue, ou à
  * peine (le battement de FreeRTOS). Au-delà, une tâche ou une interruption a pris le temps. */
 #define IDLE_GAP_CYCLES 2000u
-#define MIN_WINDOW_CYCLES 1000000u      /* fenêtre trop courte pour compter : sortie de veille */
 
 static cpugov_t gov;
 static volatile cpugov_mode_t mode = CPUGOV_AUTO;
 static volatile uint8_t load_now, load_max;
 static volatile uint32_t idle_cycles;
 static volatile bool touched;
+/* Un mode Stop vient de finir (power.c). Le compteur de cycles a pu continuer de tourner pendant ce
+ * sommeil (les horloges de débogage y restent actives) sans que la tâche de repos tourne : la
+ * fenêtre en cours paraîtrait saturée, et le cœur passerait à 400 MHz à chaque veille. */
+static volatile bool slept;
 static uint32_t idle_last, win_cycles, win_idle;
 
 void vApplicationIdleHook(void)
@@ -37,8 +40,10 @@ static void window(TimerHandle_t t)
     uint32_t dc = c - win_cycles, di = i - win_idle;
     win_cycles = c;
     win_idle = i;
-    if (dc < MIN_WINDOW_CYCLES)
+    if (slept || !dc) {
+        slept = false;      /* fenêtre à cheval sur un sommeil : ni mesure, ni décision */
         return;
+    }
     uint8_t load = di >= dc ? 0 : (uint8_t)(100u - (uint32_t)((uint64_t)di * 100u / dc));
     load_now = load;
     if (load > load_max)
@@ -58,6 +63,11 @@ static void window(TimerHandle_t t)
 void cpuclk_touch(void)
 {
     touched = true;
+}
+
+void cpuclk_slept(void)
+{
+    slept = true;
 }
 
 void cpuclk_init(void)

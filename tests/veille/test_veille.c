@@ -41,6 +41,8 @@ static uint32_t tick;                /* tick FreeRTOS : figé en Stop */
 static int64_t utc = 1793000000;     /* horloge RTC : elle, continue */
 static uint32_t since_kick;          /* secondes réelles depuis le dernier rechargement du chien de garde */
 static int stops;                    /* passages en Stop */
+static int stops_total, load_resyncs;   /* depuis le début : chaque Stop doit faire oublier la mesure de charge en cours */
+void cpuclk_slept(void) { load_resyncs++; }
 static bool wut_ok = true, button, apb4_cut;
 static uint32_t button_until, modem_slow_until;   /* bouton tenu, modem lent à s'éteindre : jusqu'à ce tick */
 enum { EV_RTC, EV_ALARM, EV_TOUCH, EV_BUTTON };
@@ -85,6 +87,8 @@ void RTC_Alarm_IRQHandler(void);
 void HAL_PWREx_EnterSTOPMode(uint32_t r, uint32_t e, uint32_t d)
 {
     stops++;
+    CHECK(load_resyncs == stops_total);   /* le Stop précédent a bien été signalé à la mesure de la charge */
+    stops_total++;
     CHECK(!audio);                   /* on ne dort pas codec allumé : sa PLL s'arrête */
     CHECK(!modem || tick < modem_slow_until);   /* ni modem allumé, sauf s'il a dépassé son délai */
     int ev = next_event, after = event_after;
@@ -357,6 +361,7 @@ int main(int argc, char **argv)
     button = false;
     radio_busy_until = modem_slow_until = 0;
 
+    CHECK(stops_total > 20 && load_resyncs == stops_total);
     printf(fails ? "\n%d échec(s) sur %d contrôles\n" : "\ntout est bon (%d contrôles)\n", fails ? fails : checks, checks);
     return fails != 0;
 }

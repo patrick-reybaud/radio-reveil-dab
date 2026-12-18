@@ -221,7 +221,8 @@ static void exec(char *line)
             cpuclk_mode(!strcmp(a, "400") ? CPUGOV_FAST : !strcmp(a, "200") ? CPUGOV_SLOW : CPUGOV_AUTO);
         cpuclk_info_t ci;
         cpuclk_get(&ci, true);
-        static const char *const modes_cpu[] = {"selon la charge", "400 MHz imposés", "200 MHz imposés"};
+        static const char *const modes_cpu[] = {"selon la charge", "400 MHz imposés", "200 MHz imposés",
+                                                "200 MHz, essai du bruit de fond"};
         printf("cœur à %u MHz (%s), bus %lu MHz ; charge %u %%, maximum %u %% depuis la dernière lecture ; "
                "%u passage(s) à 400 MHz demandés par la charge\n",
                ci.mhz, modes_cpu[ci.mode], (unsigned long)(HAL_RCC_GetHCLKFreq() / 1000000), ci.load, ci.load_max, ci.boosts);

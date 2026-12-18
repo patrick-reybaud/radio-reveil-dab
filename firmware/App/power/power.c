@@ -6,6 +6,7 @@
 #include "btctl.h"
 #include "btlink.h"
 #include "clock.h"
+#include "cpuclk.h"
 #include "display.h"
 #include "fwupdate.h"
 #include "i2c_bus.h"
@@ -292,6 +293,7 @@ static uint32_t stop_once(bool button_only)
         apb4_lost = true;
     }
     sdram_command(FMC_SDRAM_CMD_NORMAL_MODE);
+    cpuclk_slept();      /* la mesure de la charge ne doit pas compter ce sommeil comme du travail */
     HAL_ResumeTick();
     SysTick->CTRL |= SysTick_CTRL_ENABLE_Msk;
     __enable_irq();   /* les interruptions de réveil en attente s'exécutent ici */

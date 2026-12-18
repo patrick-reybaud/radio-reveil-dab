@@ -68,14 +68,14 @@ void platform_cpu_info(uint16_t *mhz, uint8_t *load)
     *load = i.load;
 }
 
-/* Vitesse du cœur : pleine vitesse si l'utilisateur l'a demandé ; sinon selon la charge, et tenue à
- * 200 MHz pendant la recherche du bruit de fond, où chaque toucher l'accélérerait pour une minute
- * et empêcherait de comparer les deux vitesses à l'oreille. */
+/* Vitesse du cœur : pleine vitesse si l'utilisateur l'a demandé ; sinon selon la charge. Pendant la
+ * recherche du bruit de fond, le toucher n'accélère plus (chaque geste donnerait 400 MHz pour une
+ * minute et empêcherait de comparer les deux vitesses à l'oreille) ; la charge le peut toujours. */
 static bool cpu_fast, noise_test;
 
 static void cpu_apply(void)
 {
-    cpuclk_mode(cpu_fast ? CPUGOV_FAST : noise_test ? CPUGOV_SLOW : CPUGOV_AUTO);
+    cpuclk_mode(cpu_fast ? CPUGOV_FAST : noise_test ? CPUGOV_QUIET : CPUGOV_AUTO);
 }
 
 void platform_cpu_fast(bool fast)

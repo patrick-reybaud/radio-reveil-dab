@@ -24,7 +24,7 @@ uint16_t cpugov_step(cpugov_t *g, cpugov_mode_t mode, uint8_t load, bool touched
         go(g, CPUGOV_SLOW_MHZ);
         return g->mhz;
     }
-    if (touched) {
+    if (touched && mode != CPUGOV_QUIET) {
         go(g, CPUGOV_FAST_MHZ);         /* et le compte du calme repart de zéro */
         return g->mhz;
     }
@@ -47,7 +47,8 @@ uint16_t cpugov_step(cpugov_t *g, cpugov_mode_t mode, uint8_t load, bool touched
             g->calm++;
         else
             g->calm = 0;
-        if (g->calm >= CPUGOV_HOLD_S * 1000u / CPUGOV_PERIOD_MS)
+        uint32_t hold_s = mode == CPUGOV_QUIET ? CPUGOV_HOLD_QUIET_S : CPUGOV_HOLD_S;
+        if (g->calm >= hold_s * 1000u / CPUGOV_PERIOD_MS)
             go(g, CPUGOV_SLOW_MHZ);
     }
     return g->mhz;

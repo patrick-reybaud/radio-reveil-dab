@@ -142,6 +142,12 @@ void ui_bruit_tick(void)
 {
     if (!win)
         return;
+    /* Le minuteur ou un réveil sonnent : l'essai s'arrête de lui-même (platform_noise_test) ; la
+     * fenêtre, dont les interrupteurs ne diraient plus vrai, se ferme avec lui */
+    if (app_timer_ringing() || app_mode() == APP_RINGING) {
+        ui_modal_close();
+        return;
+    }
     /* l'aperçu de l'éclairage s'efface au bout de 2 s : on le renouvelle tant qu'il est choisi */
     if (light == 1)
         app_backlight_preview(100);

@@ -21,18 +21,22 @@ typedef struct {
     float release;              /* pas de retour du limiteur, par échantillon */
 } coeffs_t;
 
-/* Deux jeux : eq_set() écrit celui qui ne sert pas, puis bascule. L'interruption lit `cur` une fois
- * par bloc et ne peut pas être interrompue par eq_set(). */
+/* Deux jeux : eq_set() écrit celui qui ne sert pas, puis bascule et avance `gen`. L'interruption ne
+ * peut pas être interrompue par eq_set() : elle recopie le jeu courant quand `gen` a changé, et
+ * travaille ensuite sur sa copie, que rien d'autre ne touche. */
 static coeffs_t sets[2];
 static volatile uint8_t cur;
+static volatile uint32_t gen;
 static bool ready;
 
 /* État, propre à l'interruption */
+static coeffs_t active;         /* filtres en service */
+static uint32_t seen_gen;
 static float z1[STAGES], z2[STAGES];
 static float lim_gain = 1.0f;
 static volatile float lim_now = 1.0f;
 static volatile uint32_t n_resets;
-static float dry[BLOCK];
+static float dry[BLOCK], wet[BLOCK], old[BLOCK];
 
 uint8_t eq_preset_count(void)
 {
@@ -127,6 +131,7 @@ void eq_set(const eq_user_t *u, uint8_t volume, uint32_t fs)
     sets[next] = c;
     cur = next;
     ready = true;
+    gen++;
 }
 
 float eq_response_db(const eq_user_t *u, uint8_t volume, float freq)
@@ -164,63 +169,103 @@ static inline int16_t to_s16(float v)
     return (int16_t)(i > 32767 ? 32767 : i < -32768 ? -32768 : i);
 }
 
+/* Passe m échantillons de `in` dans les filtres de c (états s1, s2), résultat dans `out` */
+static void chain(const coeffs_t *c, float *s1, float *s2, const float *in, float *out, uint32_t m)
+{
+    memcpy(out, in, m * sizeof(float));
+    for (int k = 0; k < STAGES; k++) {
+        if (!(c->on & (1u << k)))
+            continue;
+        const biquad_t b = c->s[k];
+        float a = s1[k], d = s2[k];
+        for (uint32_t i = 0; i < m; i++) {
+            float x = out[i], y = b.b0 * x + a;
+            a = b.b1 * x - b.a1 * y + d;
+            d = b.b2 * x - b.a2 * y;
+            out[i] = y;
+        }
+        s1[k] = a;
+        s2[k] = d;
+    }
+}
+
 void eq_process(int16_t *frames, uint32_t n)
 {
-    const coeffs_t *c = &sets[cur];
     while (n) {
         uint32_t m = n < BLOCK ? n : BLOCK;
-        if (!ready || !c->on) {
+        uint32_t g_now = gen;
+        bool change = ready && g_now != seen_gen;
+        if (change && !active.on && !sets[cur].on) {
+            /* d'un réglage sans filtre à un autre (seule la fréquence de sortie a changé) : rien à fondre */
+            active = sets[cur];
+            seen_gen = g_now;
+            change = false;
+        }
+        if (!change && !active.on) {
             /* aucun filtre : la somme des deux voies, sans passer par les flottants */
             for (uint32_t i = 0; i < m; i++) {
                 int16_t v = (int16_t)(((int32_t)frames[2 * i] + frames[2 * i + 1]) / 2);
                 frames[2 * i] = frames[2 * i + 1] = v;
             }
             lim_gain = lim_now = 1.0f;
-        } else {
-            for (uint32_t i = 0; i < m; i++)
-                dry[i] = ((float)frames[2 * i] + (float)frames[2 * i + 1]) * 0.5f;
-            float g = lim_gain, rel = c->release, last = 0;
-            float s1[STAGES], s2[STAGES];
-            memcpy(s1, z1, sizeof s1);
-            memcpy(s2, z2, sizeof s2);
+            frames += 2 * m;
+            n -= m;
+            continue;
+        }
+        for (uint32_t i = 0; i < m; i++)
+            dry[i] = ((float)frames[2 * i] + (float)frames[2 * i + 1]) * 0.5f;
+        if (change) {
+            /* Nouveaux réglages : ce bloc passe des anciens filtres aux nouveaux en fondu. Basculer
+             * d'un coup ferait claquer le haut-parleur (un filtre de +6 dB coupé net déplace la
+             * sortie de la moitié de la pleine échelle). Les nouveaux filtres partent de l'état des
+             * anciens ; un étage qui ne filtrait pas part de zéro, sa mémoire date de son dernier
+             * usage. */
+            coeffs_t next = sets[cur];
+            float n1[STAGES], n2[STAGES];
+            for (int k = 0; k < STAGES; k++) {
+                bool both = (active.on & next.on) & (1u << k);
+                n1[k] = both ? z1[k] : 0;
+                n2[k] = both ? z2[k] : 0;
+            }
+            chain(&active, z1, z2, dry, old, m);
+            chain(&next, n1, n2, dry, wet, m);
+            float step = 1.0f / (float)m, t = 0;
             for (uint32_t i = 0; i < m; i++) {
-                float x = dry[i];
-                for (int k = 0; k < STAGES; k++) {
-                    if (!(c->on & (1u << k)))
-                        continue;
-                    const biquad_t *b = &c->s[k];
-                    float y = b->b0 * x + s1[k];
-                    s1[k] = b->b1 * x - b->a1 * y + s2[k];
-                    s2[k] = b->b2 * x - b->a2 * y;
-                    x = y;
-                }
-                /* limiteur : il remonte en RELEASE_S, et s'abaisse aussitôt qu'il le faut, même au
-                 * milieu de sa remontée */
-                float a = x < 0 ? -x : x;
-                g += rel;
-                if (g > 1.0f)
-                    g = 1.0f;
-                if (a * g > LIMIT)
-                    g = LIMIT / a;
-                last = x;
-                int16_t v = to_s16(x * g);
-                frames[2 * i] = frames[2 * i + 1] = v;
+                t += step;
+                wet[i] = old[i] + (wet[i] - old[i]) * t;
             }
-            /* Garde-fou : une valeur aberrante dans un filtre (elle ne devrait jamais y entrer) le
-             * rendrait muet pour toujours. On repart de zéro et ce bloc sort sans correction : un
-             * réveil doit sonner quoi qu'il arrive. */
-            if (!(last == last) || last > 1e7f || last < -1e7f || !(g == g)) {
-                memset(z1, 0, sizeof z1);
-                memset(z2, 0, sizeof z2);
-                lim_gain = lim_now = 1.0f;
-                n_resets++;
-                for (uint32_t i = 0; i < m; i++)
-                    frames[2 * i] = frames[2 * i + 1] = to_s16(dry[i]);
-            } else {
-                memcpy(z1, s1, sizeof s1);
-                memcpy(z2, s2, sizeof s2);
-                lim_gain = lim_now = g;
-            }
+            memcpy(z1, n1, sizeof z1);
+            memcpy(z2, n2, sizeof z2);
+            active = next;
+            seen_gen = g_now;
+        } else {
+            chain(&active, z1, z2, dry, wet, m);
+        }
+        /* Limiteur : il remonte en RELEASE_S, et s'abaisse aussitôt qu'il le faut, même au milieu de
+         * sa remontée */
+        float g = lim_gain, rel = active.release, last = 0;
+        for (uint32_t i = 0; i < m; i++) {
+            float x = wet[i], a = x < 0 ? -x : x;
+            g += rel;
+            if (g > 1.0f)
+                g = 1.0f;
+            if (a * g > LIMIT)
+                g = LIMIT / a;
+            last = x;
+            frames[2 * i] = frames[2 * i + 1] = to_s16(x * g);
+        }
+        /* Garde-fou : une valeur aberrante dans un filtre (elle ne devrait jamais y entrer) le
+         * rendrait muet pour toujours. On repart de zéro et ce bloc sort sans correction : un réveil
+         * doit sonner quoi qu'il arrive. */
+        if (!(last == last) || last > 1e7f || last < -1e7f || !(g == g)) {
+            memset(z1, 0, sizeof z1);
+            memset(z2, 0, sizeof z2);
+            lim_gain = lim_now = 1.0f;
+            n_resets++;
+            for (uint32_t i = 0; i < m; i++)
+                frames[2 * i] = frames[2 * i + 1] = to_s16(dry[i]);
+        } else {
+            lim_gain = lim_now = g;
         }
         frames += 2 * m;
         n -= m;

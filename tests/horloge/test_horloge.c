@@ -78,6 +78,22 @@ int main(void)
     CHECK(run(CPUGOV_HOLD_S - 1, 10, CPUGOV_AUTO) == 400);
     CHECK(run(2, 10, CPUGOV_AUTO) == 200);
 
+    /* recherche du bruit de fond : le toucher n'accélère pas, la charge si ; et le retour à 200 MHz
+     * ne demande que deux secondes de calme */
+    cpugov_init(&g);
+    CHECK(run(1, 10, CPUGOV_AUTO) == 200);
+    CHECK(cpugov_step(&g, CPUGOV_AUTO, 10, true) == 400);     /* le toucher qui a ouvert la fenêtre */
+    CHECK(cpugov_step(&g, CPUGOV_QUIET, 10, true) == 400);    /* fenêtre à cheval sur le changement */
+    CHECK(run(CPUGOV_HOLD_QUIET_S - 0.5, 10, CPUGOV_QUIET) == 400);
+    CHECK(run(1, 10, CPUGOV_QUIET) == 200);
+    for (int i = 0; i < 40; i++)
+        CHECK(cpugov_step(&g, CPUGOV_QUIET, 20, true) == 200);  /* on touche, il reste à 200 MHz */
+    CHECK(cpugov_step(&g, CPUGOV_QUIET, 95, true) == 400);    /* mais une charge qui sature l'accélère */
+    CHECK(g.boosts == 1);
+    CHECK(run(0.25, 20, CPUGOV_QUIET) == 400);
+    CHECK(run(3, 20, CPUGOV_QUIET) == 200);
+    CHECK(run(1, 20, CPUGOV_AUTO) == 200);                    /* fenêtre fermée : retour au choix normal */
+
     if (fails)
         printf("horloge : %d échec(s) sur %d contrôles\n", fails, checks);
     else
