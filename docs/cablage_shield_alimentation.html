@@ -1,0 +1,1027 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alimentations et shield de la Discovery : câblage du radio-réveil</title>
+<style>
+:root{
+  --bg:#ffffff; --fg:#1b1f24; --muted:#57606a; --line:#d0d7de; --card:#f6f8fa; --pcb:#e9f2ea; --pcbline:#3d6b4a;
+  --warnbg:#fff8e5; --warnline:#bf8700; --okbg:#eaf6ec; --accent:#0b5cad;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0f1317; --fg:#e6edf3; --muted:#9aa4af; --line:#30363d; --card:#161b22;
+    --warnbg:#2b2206; --warnline:#d29922; --okbg:#10261a; --accent:#6cb6ff;
+  }
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:920px;margin:0 auto;padding:28px 20px 64px;counter-reset:sec}
+h1{font-size:1.7rem;line-height:1.25;margin:0 0 .4rem}
+h2{font-size:1.25rem;margin:2.4rem 0 .7rem;padding-top:.9rem;border-top:1px solid var(--line);counter-increment:sec}
+h2::before{content:counter(sec);display:inline-block;min-width:1.7em;height:1.7em;line-height:1.7em;text-align:center;border-radius:50%;background:var(--fg);color:var(--bg);font-size:.85rem;margin-right:.5rem;vertical-align:.1em}
+h3{font-size:1.02rem;margin:1.3rem 0 .3rem}
+p{margin:.6rem 0}
+.lead{font-size:1.08rem;color:var(--muted);margin:0 0 1rem}
+.meta{font-size:.85rem;color:var(--muted)}
+ul,ol{padding-left:1.3rem;margin:.5rem 0}
+li{margin:.3rem 0}
+a{color:var(--accent)}
+code{font:0.92em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--card);padding:.05em .3em;border-radius:4px}
+.box{border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:1rem 0;background:var(--card)}
+.warn{background:var(--warnbg);border-color:var(--warnline)}
+.box h3{margin:0 0 .4rem;font-size:1rem}
+figure{margin:1.1rem 0;border:1px solid var(--line);border-radius:10px;padding:12px;
+  --bg:#ffffff; --fg:#1b1f24; --muted:#57606a; --line:#d0d7de; --card:#f6f8fa; --pcb:#e9f2ea; --pcbline:#3d6b4a; --accent:#0b5cad;
+  background:#ffffff;color:#1b1f24}
+figure svg{display:block;width:100%;height:auto}
+figcaption{font-size:.88rem;color:var(--muted);margin-top:.5rem}
+.tw{overflow-x:auto;margin:1rem 0}
+table{border-collapse:collapse;width:100%;font-size:.95rem}
+th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{font-size:.8rem;text-transform:uppercase;letter-spacing:.03em;color:var(--muted);font-weight:600}
+td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+td.ck{text-align:center;white-space:nowrap}
+td.nw{white-space:nowrap}
+.det{display:block;font-size:.82rem;color:var(--muted)}
+tr.tot td{font-weight:700;border-top:2px solid var(--fg)}
+tr.done td{background:var(--okbg)}
+input[type=checkbox]{width:1.2rem;height:1.2rem;accent-color:var(--accent);vertical-align:-.2em}
+.bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:.92rem;color:var(--muted)}
+button{font:inherit;padding:.35rem .8rem;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+.notes label{display:block;margin:.7rem 0 .2rem;font-size:.92rem}
+.notes input[type=text]{width:100%;padding:.45rem .6rem;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
+.tag{display:inline-block;font-size:.75rem;font-weight:700;letter-spacing:.02em;padding:.05rem .45rem;border-radius:999px;border:1px solid var(--line);color:var(--muted);vertical-align:.08em;white-space:nowrap}
+.tag.ok{border-color:#2da44e;color:#1a7f37}
+.tag.todo{border-color:var(--warnline);color:var(--warnline)}
+footer{margin-top:2.5rem;font-size:.85rem;color:var(--muted);border-top:1px solid var(--line);padding-top:1rem}
+
+/* SVG */
+svg text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:var(--fg)}
+svg .pbox{fill:var(--card);stroke:var(--line);stroke-width:1.5}
+svg .bt{font-size:14px;font-weight:700}
+svg .sub{font-size:12px;fill:var(--muted)}
+svg .lmt{font-size:11.5px;fill:var(--muted)}
+svg .lmt.b{font-weight:700;fill:var(--fg)}
+svg .bname{font-size:17px;font-weight:700;fill:var(--pcbline)}
+svg .bsub{font-size:11.5px;fill:var(--pcbline)}
+svg .shield{fill:var(--pcb);stroke:var(--pcbline);stroke-width:2}
+svg .tbs{fill:#ffffff;stroke:var(--pcbline);stroke-width:1.5}
+svg .tbn{font-size:11.5px;font-weight:700;fill:var(--pcbline)}
+svg .inbox{fill:#ffffff;stroke:var(--pcbline);stroke-width:1.2}
+svg .inl{font-size:11px;fill:var(--pcbline)}
+svg .pw{fill:none;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+svg .pw.thin{stroke-width:2.2}
+svg .p230{stroke:#24292f} svg .ah.p230{fill:#24292f}
+svg .p12{stroke:#d4620a} svg .ah.p12{fill:#d4620a;stroke:none}
+svg .p12.dash{stroke-dasharray:9 7}
+svg .ah.p12.dash{stroke-dasharray:none}
+svg .p5{stroke:#cf222e} svg .ah.p5{fill:#cf222e;stroke:none}
+svg .p33{stroke:#1a7f37} svg .ah.p33{fill:#1a7f37;stroke:none}
+svg .sigs{stroke:#1a7f37;stroke-width:2.2;stroke-dasharray:2 5}
+svg .aud{stroke:#1f6feb;stroke-width:2.6} svg .ah.aud{fill:#1f6feb;stroke:none}
+svg .usb{stroke:#8c959f;stroke-width:2.6} svg .ah.usb{fill:#8c959f;stroke:none}
+svg .hp{stroke:#6e7781;stroke-width:2.6}
+svg .wr{stroke:var(--fg);stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+svg .wr.opt{stroke-dasharray:6 5}
+svg .wr.pwr33{stroke:#1a7f37;stroke-width:4}
+svg .wr.pwrg{stroke-width:4}
+svg .sym{stroke:var(--fg);stroke-width:1.7;fill:#ffffff}
+svg .symc{stroke:var(--muted);stroke-width:1;fill:#ffffff}
+svg .symf{fill:var(--fg);stroke:none}
+svg .chan{stroke:var(--fg);stroke-width:2.6;stroke-linecap:butt}
+svg .plate{stroke:var(--fg);stroke-width:2.6}
+svg .jn{fill:var(--fg)}
+svg .ref{font-size:12.5px;font-weight:700}
+svg .refs{font-size:11.5px;font-weight:600}
+svg .val{font-size:11.5px;fill:var(--muted)}
+svg .pinn{font-size:10.5px;fill:var(--muted)}
+svg .pin{font-size:14px;font-weight:700}
+svg .net{font-size:12.5px;font-weight:700;fill:var(--accent)}
+svg .flag{fill:#ffffff;stroke:var(--accent);stroke-width:1.5}
+svg .tb{fill:var(--pcb);stroke:var(--pcbline);stroke-width:1.7}
+svg .screw{fill:#ffffff;stroke:var(--fg);stroke-width:1.5}
+svg .sep{stroke:var(--line);stroke-width:1.2;stroke-dasharray:4 4}
+svg .hdrbody{fill:var(--card);stroke:var(--muted);stroke-width:1.5}
+svg .hpin{stroke:var(--fg);stroke-width:1.6;fill:#ffffff}
+svg .hpin.f-gnd{fill:#24292f}
+svg .hpin.f-pwr{fill:#1a7f37;stroke:#1a7f37}
+svg .hpin.f-spi{fill:#ddebfa;stroke:#0b5cad}
+svg .hpin.f-ctl{fill:#eee6fb;stroke:#6639ba}
+svg .hpin.f-opt{stroke-dasharray:5 4}
+svg .hpin.f-nc{fill:#eaeef2;stroke:#8c959f}
+svg .hnum{font-size:15px;font-weight:700}
+svg .hnum.f-gnd,svg .hnum.f-pwr{fill:#ffffff}
+svg .hnum.f-nc{fill:#57606a}
+
+@media print{
+  :root{--bg:#fff;--fg:#000;--muted:#444;--line:#bbb;--card:#f4f4f4;--warnbg:#fff8e5;--warnline:#bf8700;--okbg:#fff}
+  @page{size:A4;margin:12mm}
+  body{font-size:10pt;line-height:1.4}
+  main{max-width:none;padding:0}
+  h2{break-after:avoid;margin:1.1rem 0 .4rem;padding-top:.5rem}
+  h3{break-after:avoid}
+  figure{padding:6px;margin:.6rem 0}
+  th,td{padding:4px 8px}
+  figure,.box,table,tr{break-inside:avoid}
+  .noprint{display:none}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Alimentations et shield de la Discovery</h1>
+  <p class="lead">Câblage général des alimentations du radio-réveil et schéma de principe de la carte shield. Le projet KiCad qui en découle est dans <code>hardware/shield_discovery/</code>.</p>
+  <p class="meta">Version du 8 décembre 2026, projet KiCad fait · étude de la liaison : <code>docs/BLUETOOTH_ESP32.md</code> · câblage d'essai sur fils volants : <a href="cablage_essai_bluetooth.html"><code>docs/cablage_essai_bluetooth.html</code></a>.</p>
+</header>
+
+<div class="box">
+  <h3>En bref</h3>
+  <ul>
+    <li><b>Tout le câblage basse tension passe par le shield</b> : quatre borniers (entrée 12 V, départ 12 V vers le convertisseur, retour 5 V, 12 V coupé de l'ampli) et un connecteur de nappe vers l'ESP32.</li>
+    <li><b>La Discovery est alimentée par le shield</b>, par la broche +5V de son connecteur Arduino, cavalier JP6 sur U5V. Aucune soudure sur la carte, plus de fils sur CN14.</li>
+    <li><b>L'ESP32 est alimenté en 3,3 V par la nappe</b>, depuis un régulateur de 1 A placé sur le shield. Le 3,3 V suffit à l'Audio Kit tel qu'il sert ici ; celui de la Discovery n'est pas utilisé pour cela. Le câble micro-USB de l'Audio Kit disparaît.</li>
+    <li><b>La liaison série est ajoutée</b> : trois pistes de plus dans la même nappe, qui donnent à la radio un accès de secours au chargeur de l'ESP32.</li>
+    <li><b>Le 12 V de l'ampli est coupé par un MOSFET</b> commandé par D8, avec un démarrage progressif : 0,35 A d'appel au lieu d'une centaine d'ampères, d'après la simulation.</li>
+    <li><b>Le brochage de la barrette 2×7 de l'Audio Kit est relevé</b> (§3) : J5 le reprend broche pour broche.</li>
+    <li><b>Le projet KiCad est fait</b> (<code>hardware/shield_discovery/</code>), contrôles de KiCad sans remarque. La carte est dans le panier de JLCPCB, composants montés en surface assemblés, <b>sans être commandée</b>. <b>Avant de commander</b> : l'essai de l'Audio Kit alimenté par ses broches 3V3 (§4) et le gabarit papier présenté sur la Discovery (§7).</li>
+  </ul>
+</div>
+
+<h2>Câblage général des alimentations</h2>
+<figure>
+<svg viewBox="0 0 960 600" role="img" aria-labelledby="t-syn"><title id="t-syn">Câblage général des alimentations du radio-réveil</title>
+<rect class="pbox" x="30" y="76" width="150" height="112" rx="8"/>
+<text class="bt" x="105" y="123" text-anchor="middle">Convertisseur 5 V</text>
+<text class="sub" x="105" y="139" text-anchor="middle">Bauer 12 V → 5 V</text>
+<text class="sub" x="105" y="155" text-anchor="middle">3 A · 15 W</text>
+<rect class="pbox" x="30" y="215" width="150" height="70" rx="8"/>
+<text class="bt" x="105" y="248" text-anchor="middle">IRM-30-12ST</text>
+<text class="sub" x="105" y="264" text-anchor="middle">230 V → 12 V · 2,5 A</text>
+<rect class="pbox" x="30" y="322" width="150" height="42" rx="8"/>
+<text class="bt" x="105" y="348" text-anchor="middle">Porte-fusible</text>
+<rect class="pbox" x="30" y="396" width="150" height="42" rx="8"/>
+<text class="bt" x="105" y="422" text-anchor="middle">Embase C8</text>
+<text class="sub" x="105" y="462" text-anchor="middle">Secteur 230 V (cordon C7)</text>
+<polyline class="pw p230" points="105,396 105,364"/>
+<polyline class="pw p230" points="105,322 105,285"/>
+<text class="lmt" x="113" y="384" text-anchor="start">230 V</text>
+<text class="lmt" x="113" y="308" text-anchor="start">230 V</text>
+<rect class="shield" x="330" y="30" width="190" height="380" rx="10"/>
+<text class="bname" x="425" y="55" text-anchor="middle">SHIELD</text>
+<text class="bsub" x="425" y="72" text-anchor="middle">enfiché au dos de la Discovery</text>
+<polyline class="pw p5" points="180,112 330,112"/>
+<polygon class="ah p5" points="330,112 321,107 321,117"/>
+<text class="lmt" x="255" y="105" text-anchor="middle">5 V · 3 A max</text>
+<polyline class="pw p12" points="330,152 180,152"/>
+<polygon class="ah p12" points="180,152 189,147 189,157"/>
+<text class="lmt" x="255" y="145" text-anchor="middle">12 V permanent</text>
+<polyline class="pw p12" points="180,250 330,250"/>
+<polygon class="ah p12" points="330,250 321,245 321,255"/>
+<text class="lmt" x="255" y="243" text-anchor="middle">12 V · 2,5 A max</text>
+<polyline class="pw p12 thin" points="364,250 372,250 372,152 364,152"/>
+<polyline class="pw p12 thin" points="372,250 372,365 378,365"/>
+<polyline class="pw p5 thin" points="364,112 392,112"/>
+<polyline class="pw p5 thin" points="384,112 384,320 486,320"/>
+<circle class="jn" cx="384" cy="112" r="3.2"/>
+<polyline class="pw p33 thin" points="478,112 486,112"/>
+<rect class="inbox" x="392" y="94" width="86" height="36" rx="5"/>
+<text class="inl" x="435" y="109" text-anchor="middle">U1 · régulateur</text>
+<text class="inl" x="435" y="122" text-anchor="middle">3,3 V · 1 A</text>
+<rect class="inbox" x="378" y="345" width="94" height="40" rx="5"/>
+<text class="inl" x="425" y="361" text-anchor="middle">Q1 · interrupteur</text>
+<text class="inl" x="425" y="375" text-anchor="middle">commande : D8</text>
+<polyline class="pw sigs thin" points="486,250 462,250 462,190 486,190"/>
+<rect class="tbs" x="330" y="100" width="34" height="24" rx="3"/>
+<text class="tbn" x="347" y="116.5" text-anchor="middle">J3</text>
+<rect class="tbs" x="330" y="140" width="34" height="24" rx="3"/>
+<text class="tbn" x="347" y="156.5" text-anchor="middle">J2</text>
+<rect class="tbs" x="330" y="238" width="34" height="24" rx="3"/>
+<text class="tbn" x="347" y="254.5" text-anchor="middle">J1</text>
+<rect class="tbs" x="408" y="386" width="34" height="24" rx="3"/>
+<text class="tbn" x="425" y="402.5" text-anchor="middle">J4</text>
+<rect class="tbs" x="486" y="98" width="34" height="106" rx="3"/>
+<text class="tbn" x="503" y="155" text-anchor="middle">J5</text>
+<rect class="tbs" x="486" y="232" width="34" height="116" rx="3"/>
+<text class="tbn" x="503" y="280" text-anchor="middle">CN5</text>
+<text class="tbn" x="503" y="293" text-anchor="middle">à</text>
+<text class="tbn" x="503" y="306" text-anchor="middle">CN9</text>
+<rect class="pbox" x="640" y="62" width="290" height="150" rx="8"/>
+<text class="bt" x="785" y="121" text-anchor="middle">ESP32-Audio-Kit</text>
+<text class="sub" x="785" y="137" text-anchor="middle">barrette 2×7</text>
+<text class="sub" x="785" y="153" text-anchor="middle">alimenté en 3,3 V par la nappe :</text>
+<text class="sub" x="785" y="169" text-anchor="middle">plus de câble micro-USB</text>
+<polyline class="pw p33" points="520,112 640,112"/>
+<polygon class="ah p33" points="640,112 631,107 631,117"/>
+<text class="lmt" x="580" y="105" text-anchor="middle">3,3 V · masse</text>
+<polyline class="pw sigs" points="520,190 640,190"/>
+<text class="lmt" x="580" y="183" text-anchor="middle">SPI, PRÊT, RST,</text>
+<text class="lmt" x="580" y="205" text-anchor="middle">liaison série</text>
+<text class="lmt b" x="580" y="146" text-anchor="middle">nappe</text>
+<text class="lmt b" x="580" y="160" text-anchor="middle">14 fils</text>
+<rect class="pbox" x="640" y="232" width="290" height="158" rx="8"/>
+<text class="bt" x="785" y="302" text-anchor="middle">STM32H747I-DISCO</text>
+<text class="sub" x="785" y="318" text-anchor="middle">cavalier JP6 sur U5V</text>
+<text class="sub" x="785" y="334" text-anchor="middle">rien sur CN14</text>
+<polyline class="pw sigs" points="520,250 640,250"/>
+<text class="lmt" x="580" y="243" text-anchor="middle">D0 à D13</text>
+<polyline class="pw p5" points="520,320 640,320"/>
+<polygon class="ah p5" points="640,320 631,315 631,325"/>
+<text class="lmt" x="580" y="313" text-anchor="middle">+5V (CN8-5)</text>
+<text class="lmt" x="580" y="336" text-anchor="middle">masse</text>
+<rect class="pbox" x="760" y="440" width="170" height="50" rx="8"/>
+<text class="bt" x="845" y="463" text-anchor="middle">Récepteur DAB+</text>
+<text class="sub" x="845" y="479" text-anchor="middle">clé USB sur CN1</text>
+<polyline class="pw usb" points="845,390 845,440"/>
+<polygon class="ah usb" points="845,440 840,431 850,431"/>
+<text class="lmt" x="853" y="420" text-anchor="start">USB · 5 V</text>
+<rect class="pbox" x="330" y="470" width="190" height="70" rx="8"/>
+<text class="bt" x="425" y="503" text-anchor="middle">Ampli TPA3118</text>
+<text class="sub" x="425" y="519" text-anchor="middle">mono, sortie en pont</text>
+<polyline class="pw p12 dash" points="425,410 425,470"/>
+<polygon class="ah p12 dash" points="425,470 420,461 430,461"/>
+<text class="lmt" x="433" y="446" text-anchor="start">12 V coupé · 1,5 A crête</text>
+<rect class="pbox" x="120" y="480" width="150" height="50" rx="8"/>
+<text class="bt" x="195" y="503" text-anchor="middle">Haut-parleur</text>
+<text class="sub" x="195" y="519" text-anchor="middle">FRS 8 · 8 Ω</text>
+<polyline class="pw hp" points="330,505 270,505"/>
+<text class="lmt" x="300" y="497" text-anchor="middle">2 fils</text>
+<polyline class="pw aud" points="700,390 700,505 520,505"/>
+<polygon class="ah aud" points="520,505 529,500 529,510"/>
+<text class="lmt" x="610" y="498" text-anchor="middle">audio, câble blindé</text>
+<text class="lmt" x="610" y="522" text-anchor="middle">(jack casque → entrée)</text>
+<polyline class="pw p230" points="30,578 60,578"/>
+<text class="lmt" x="66" y="582" text-anchor="start">230 V</text>
+<polyline class="pw p12" points="142,578 172,578"/>
+<text class="lmt" x="178" y="582" text-anchor="start">12 V</text>
+<polyline class="pw p12 dash" points="246,578 276,578"/>
+<text class="lmt" x="282" y="582" text-anchor="start">12 V coupé</text>
+<polyline class="pw p5" points="392,578 422,578"/>
+<text class="lmt" x="428" y="582" text-anchor="start">5 V</text>
+<polyline class="pw p33" points="488,578 518,578"/>
+<text class="lmt" x="524" y="582" text-anchor="start">3,3 V</text>
+<polyline class="pw sigs" points="596,578 626,578"/>
+<text class="lmt" x="632" y="582" text-anchor="start">signaux</text>
+<polyline class="pw aud" points="718,578 748,578"/>
+<text class="lmt" x="754" y="582" text-anchor="start">audio</text>
+<polyline class="pw usb" points="830,578 860,578"/>
+<text class="lmt" x="866" y="582" text-anchor="start">USB</text>
+</svg>
+<figcaption>Le 12 V de l'IRM-30 arrive sur le shield (J1). Il en repart vers le convertisseur 5 V (J2) et, à travers l'interrupteur Q1, vers l'ampli (J4). Le 5 V du convertisseur revient sur le shield (J3) : il alimente la Discovery par son connecteur Arduino, et le régulateur U1 qui fournit le 3,3 V de l'ESP32. Chaque flèche est une paire de fils, le retour avec l'aller.</figcaption>
+</figure>
+
+<div class="tw">
+<table>
+  <thead><tr><th>Liaison</th><th>De → vers</th><th>Tension, courant</th><th>Fil</th></tr></thead>
+  <tbody>
+    <tr><td class="nw"><b>Secteur</b></td><td>Embase C8 → porte-fusible → IRM-30 (L, N)</td><td>230 V</td><td>Voir <code>mechanical/README.md</code>, « Fusible et arrivée 230 V »</td></tr>
+    <tr><td class="nw"><b>J1</b></td><td>IRM-30 (+V, −V) → shield</td><td>12 V, 2,5 A au plus</td><td>2 × 0,5 mm²</td></tr>
+    <tr><td class="nw"><b>J2</b></td><td>Shield → entrée du convertisseur 5 V</td><td>12 V permanent, 1 A au plus</td><td>2 × 0,5 mm²</td></tr>
+    <tr><td class="nw"><b>J3</b></td><td>Sortie du convertisseur 5 V → shield</td><td>5 V, 2 A au plus ici (3 A possibles)</td><td>2 × 0,5 à 0,75 mm²</td></tr>
+    <tr><td class="nw"><b>J4</b></td><td>Shield → alimentation de l'ampli TPA3118</td><td>12 V coupé, 1,5 A en crête</td><td>2 × 0,5 mm², torsadés</td></tr>
+    <tr><td class="nw"><b>J5</b></td><td>Shield → barrette 2×7 de l'Audio Kit</td><td>3,3 V (0,5 A en pointe) et signaux</td><td>Nappe 14 conducteurs, 15 à 20 cm</td></tr>
+    <tr><td class="nw"><b>CN5 à CN9</b></td><td>Shield → Discovery</td><td>5 V, 1 à 1,5 A, et signaux</td><td>Enfiché, sans fil</td></tr>
+    <tr><td class="nw"><b>CN1</b></td><td>Discovery → récepteur DAB+</td><td>5 V par l'USB, limité à 0,5 A par la carte</td><td>Câble USB OTG</td></tr>
+    <tr><td class="nw"><b>Audio</b></td><td>Jack casque de la Discovery → entrée de l'ampli</td><td>Signal audio</td><td>Câble blindé, hors du shield</td></tr>
+    <tr><td class="nw"><b>HP</b></td><td>Ampli → haut-parleur</td><td>Sortie en pont</td><td>2 fils torsadés ; aucune borne à la masse</td></tr>
+  </tbody>
+</table>
+</div>
+
+<ul>
+  <li><b>Une seule masse.</b> Tous les « − » se rejoignent sur le shield. Le retour de l'ampli doit rejoindre J1 par le chemin le plus court : J1 et J4 sont côte à côte sur la carte, et leur courant ne traverse pas la zone des signaux.</li>
+  <li><b>Les quatre paires de fils vont du dos à la façade</b> (modules d'alimentation sur le dos, Discovery et shield sur la façade). Leur donner assez de longueur pour ouvrir le dos sans rien dévisser.</li>
+  <li><b>Le câble micro-USB d'alimentation de l'Audio Kit n'existe plus</b> : la hauteur d'entretoise gardée pour sa fiche dans <code>mechanical/</code> n'a plus cette raison d'être.</li>
+</ul>
+
+<div class="box warn">
+  <h3>Ne jamais amener le 12 V sur la Discovery</h3>
+  <p>Le shield porte le 12 V et le 5 V à quelques centimètres l'un de l'autre, et le rail +5V de la Discovery n'a aucune protection : 12 V sur J3 détruit la carte. La broche VIN du connecteur Arduino n'est pas une solution, elle n'admet que 6 à 9 V. Trois précautions sont prévues : un bornier 5 V placé à l'écart des trois autres et repéré, une diode d'écrêtage sur chaque entrée, et une première mise sous tension du shield <b>seul</b>, tensions mesurées aux points de test avant de l'enficher.</p>
+</div>
+
+<h2>Bilan de puissance</h2>
+<p>Ordres de grandeur tirés des fiches techniques. Aucune consommation n'a encore été mesurée dans le projet : c'est un des relevés du §7.</p>
+<div class="tw">
+<table>
+  <thead><tr><th>Sur le 5 V</th><th>Courant habituel</th><th>Courant maximal</th><th>Remarque</th></tr></thead>
+  <tbody>
+    <tr><td>Discovery, écran et ST-LINK compris</td><td class="num">0,6 à 0,8 A</td><td class="num">1,0 A</td><td>Estimation ; rétroéclairage au maximum</td></tr>
+    <tr><td>Récepteur DAB+ sur CN1</td><td class="num">0,15 à 0,25 A</td><td class="num">0,5 A</td><td>Limité par l'interrupteur USB de la carte</td></tr>
+    <tr><td>ESP32, à travers le régulateur U1</td><td class="num">0,10 à 0,15 A</td><td class="num">0,5 A</td><td>Bluetooth en lecture ; pointes d'émission, Wi-Fi pendant une mise à jour</td></tr>
+    <tr class="tot"><td>Total sur le convertisseur 5 V (3 A)</td><td class="num">≈ 1 A</td><td class="num">2 A</td><td>Marge d'un tiers</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="tw">
+<table>
+  <thead><tr><th>Sur le 12 V</th><th>Puissance habituelle</th><th>Puissance maximale</th><th>Remarque</th></tr></thead>
+  <tbody>
+    <tr><td>Convertisseur 5 V</td><td class="num">6 W</td><td class="num">11,5 W</td><td>Rendement supposé de 88 %</td></tr>
+    <tr><td>Ampli TPA3118 sur 8 Ω</td><td class="num">1 à 2 W</td><td class="num">≈ 10 W</td><td>12 V sur 8 Ω : 8 à 9 W de sortie avant écrêtage</td></tr>
+    <tr class="tot"><td>Total sur l'IRM-30 (30 W)</td><td class="num">≈ 8 W</td><td class="num">≈ 22 W</td><td>Les deux maximums ne coïncident pas</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>Schéma du shield</h2>
+<p>Circuit imprimé à deux couches de 65,7 × 55,2 mm, au gabarit des shields Arduino Uno raccourci à droite devant la prise Ethernet de la Discovery, enfiché sur CN5, CN6, CN8 et CN9. Trois blocs.</p>
+<div class="box">
+  <h3>Le projet KiCad existe</h3>
+  <p>Schéma et circuit imprimé routé sont dans <a href="../hardware/shield_discovery/README.md"><code>hardware/shield_discovery/</code></a>, avec la nomenclature, un gabarit à l'échelle 1 et les scripts qui les ont produits. Le routage a été repris à la main dans KiCad le 8 décembre 2026 : le fichier du circuit fait foi, les scripts ne sont plus à relancer. Les contrôles de KiCad passent sans remarque (règles électriques, règles de conception, parité entre schéma et circuit). Les fichiers de fabrication pour JLCPCB (Gerber, nomenclature et placement des composants montés en surface) sont dans <code>fab/jlcpcb/</code>. La carte a été mise dans le panier de JLCPCB le 8 décembre 2026, avec l'assemblage de ces composants ; elle n'est pas commandée : le README liste ce qui reste à vérifier avant.</p>
+</div>
+
+<h3>Entrée 12 V et interrupteur de l'ampli</h3>
+<figure>
+<svg viewBox="0 0 960 390" role="img" aria-labelledby="t-12v"><title id="t-12v">Schéma : entrée 12 V, départ du convertisseur et interrupteur de l&#x27;ampli</title>
+<rect class="tb" x="20" y="72" width="66" height="96" rx="5"/>
+<circle class="screw" cx="66" cy="100" r="9"/>
+<line class="wr" x1="61" y1="105" x2="71" y2="95"/>
+<text class="ref" x="34" y="105" text-anchor="middle">+</text>
+<circle class="screw" cx="66" cy="140" r="9"/>
+<line class="wr" x1="61" y1="145" x2="71" y2="135"/>
+<text class="ref" x="34" y="145" text-anchor="middle">−</text>
+<text class="ref" x="20" y="50" text-anchor="start">J1</text>
+<text class="val" x="20" y="64" text-anchor="start">entrée 12 V (IRM-30)</text>
+<polyline class="wr" points="86,140 104,140"/>
+<polyline class="wr" points="104,140 104,148"/>
+<line class="wr" x1="93" y1="148" x2="115" y2="148"/>
+<line class="wr" x1="97" y1="152" x2="111" y2="152"/>
+<line class="wr" x1="101" y1="156" x2="107" y2="156"/>
+<polyline class="wr" points="86,100 474,100"/>
+<text class="net" x="292" y="91" text-anchor="middle">+12V</text>
+<circle class="jn" cx="138" cy="100" r="3.2"/>
+<polyline class="wr" points="138,100 138,280 86,280"/>
+<rect class="tb" x="20" y="252" width="66" height="96" rx="5"/>
+<circle class="screw" cx="66" cy="280" r="9"/>
+<line class="wr" x1="61" y1="285" x2="71" y2="275"/>
+<text class="ref" x="34" y="285" text-anchor="middle">+</text>
+<circle class="screw" cx="66" cy="320" r="9"/>
+<line class="wr" x1="61" y1="325" x2="71" y2="315"/>
+<text class="ref" x="34" y="325" text-anchor="middle">−</text>
+<text class="ref" x="20" y="362" text-anchor="start">J2 · vers le convertisseur 5 V</text>
+<text class="val" x="20" y="376" text-anchor="start">(12 V permanent)</text>
+<polyline class="wr" points="86,320 104,320"/>
+<polyline class="wr" points="104,320 104,328"/>
+<line class="wr" x1="93" y1="328" x2="115" y2="328"/>
+<line class="wr" x1="97" y1="332" x2="111" y2="332"/>
+<line class="wr" x1="101" y1="336" x2="107" y2="336"/>
+<circle class="jn" cx="196" cy="100" r="3.2"/>
+<polyline class="wr" points="196,100 196,140"/>
+<polyline class="wr" points="196,156 196,196"/>
+<polygon class="sym" points="187,156 205,156 196,140"/>
+<polyline class="wr" points="183,144 187,140 205,140 209,136"/>
+<text class="ref" x="214" y="145" text-anchor="start">D1</text>
+<text class="val" x="214" y="159" text-anchor="start">SMBJ15A</text>
+<polyline class="wr" points="196,196 196,204"/>
+<line class="wr" x1="185" y1="204" x2="207" y2="204"/>
+<line class="wr" x1="189" y1="208" x2="203" y2="208"/>
+<line class="wr" x1="193" y1="212" x2="199" y2="212"/>
+<circle class="jn" cx="284" cy="100" r="3.2"/>
+<polyline class="wr" points="284,100 284,144"/>
+<polyline class="wr" points="284,152 284,196"/>
+<line class="plate" x1="273" y1="144" x2="295" y2="144"/>
+<line class="plate" x1="273" y1="152" x2="295" y2="152"/>
+<text class="ref" x="269" y="140" text-anchor="end">+</text>
+<text class="ref" x="300" y="145" text-anchor="start">C1</text>
+<text class="val" x="300" y="159" text-anchor="start">100 µF</text>
+<text class="val" x="300" y="173" text-anchor="start">25 V</text>
+<polyline class="wr" points="284,196 284,204"/>
+<line class="wr" x1="273" y1="204" x2="295" y2="204"/>
+<line class="wr" x1="277" y1="208" x2="291" y2="208"/>
+<line class="wr" x1="281" y1="212" x2="287" y2="212"/>
+<circle class="jn" cx="354" cy="100" r="3.2"/>
+<polyline class="wr" points="354,100 354,133"/>
+<polyline class="wr" points="354,167 354,200"/>
+<rect class="sym" x="348" y="133" width="12" height="34"/>
+<text class="ref" x="367" y="147" text-anchor="start">R1</text>
+<text class="val" x="367" y="161" text-anchor="start">220 kΩ</text>
+<circle class="jn" cx="420" cy="100" r="3.2"/>
+<polyline class="wr" points="420,100 420,146"/>
+<polyline class="wr" points="420,154 420,200"/>
+<line class="plate" x1="409" y1="146" x2="431" y2="146"/>
+<line class="plate" x1="409" y1="154" x2="431" y2="154"/>
+<text class="ref" x="436" y="147" text-anchor="start">C2</text>
+<text class="val" x="436" y="161" text-anchor="start">2,2 µF</text>
+<text class="val" x="436" y="175" text-anchor="start">25 V</text>
+<polyline class="wr" points="354,200 596,200"/>
+<circle class="jn" cx="420" cy="200" r="3.2"/>
+<circle class="symc" cx="504" cy="111" r="22"/>
+<line class="chan" x1="488" y1="114" x2="497" y2="114"/>
+<line class="chan" x1="500" y1="114" x2="508" y2="114"/>
+<line class="chan" x1="511" y1="114" x2="520" y2="114"/>
+<line class="chan" x1="490" y1="121" x2="518" y2="121"/>
+<polyline class="wr" points="493,114 493,100 474,100"/>
+<polyline class="wr" points="515,114 515,100 534,100"/>
+<polyline class="wr" points="504,114 504,106 493,106"/>
+<polygon class="symf" points="504,105.5 500.5,111.5 507.5,111.5"/>
+<text class="pinn" x="478" y="128" text-anchor="end">S</text>
+<text class="pinn" x="530" y="128" text-anchor="start">D</text>
+<text class="pinn" x="511" y="148" text-anchor="start">G</text>
+<text class="ref" x="504" y="68" text-anchor="middle">Q1</text>
+<text class="val" x="504" y="82" text-anchor="middle">P-MOSFET −30 V · SO-8</text>
+<polyline class="wr" points="504,121 504,200"/>
+<circle class="jn" cx="504" cy="200" r="3.2"/>
+<polyline class="wr" points="534,100 874,100"/>
+<circle class="jn" cx="596" cy="100" r="3.2"/>
+<polyline class="wr" points="596,100 596,146"/>
+<polyline class="wr" points="596,154 596,200"/>
+<line class="plate" x1="585" y1="146" x2="607" y2="146"/>
+<line class="plate" x1="585" y1="154" x2="607" y2="154"/>
+<text class="ref" x="612" y="147" text-anchor="start">C3</text>
+<text class="val" x="612" y="161" text-anchor="start">100 nF</text>
+<text class="val" x="612" y="175" text-anchor="start">50 V</text>
+<text class="net" x="700" y="91" text-anchor="middle">+12V_AMP</text>
+<polyline class="wr" points="504,200 504,219"/>
+<polyline class="wr" points="504,253 504,272"/>
+<rect class="sym" x="498" y="219" width="12" height="34"/>
+<text class="ref" x="517" y="233" text-anchor="start">R2</text>
+<text class="val" x="517" y="247" text-anchor="start">220 kΩ</text>
+<circle class="symc" cx="493" cy="302" r="22"/>
+<line class="chan" x1="490" y1="286" x2="490" y2="295"/>
+<line class="chan" x1="490" y1="298" x2="490" y2="306"/>
+<line class="chan" x1="490" y1="309" x2="490" y2="318"/>
+<line class="chan" x1="483" y1="288" x2="483" y2="316"/>
+<polyline class="wr" points="483,302 462,302"/>
+<polyline class="wr" points="490,291 504,291 504,272"/>
+<polyline class="wr" points="490,313 504,313 504,332"/>
+<polyline class="wr" points="490,302 504,302 504,313"/>
+<polygon class="symf" points="490.5,302 497,298.5 497,305.5"/>
+<text class="ref" x="524" y="300" text-anchor="start">Q2</text>
+<text class="val" x="524" y="314" text-anchor="start">2N7002</text>
+<polyline class="wr" points="504,332 504,340"/>
+<line class="wr" x1="493" y1="340" x2="515" y2="340"/>
+<line class="wr" x1="497" y1="344" x2="511" y2="344"/>
+<line class="wr" x1="501" y1="348" x2="507" y2="348"/>
+<circle class="jn" cx="440" cy="302" r="3.2"/>
+<polyline class="wr" points="462,302 440,302"/>
+<polyline class="wr" points="440,302 440,314"/>
+<polyline class="wr" points="440,348 440,360"/>
+<rect class="sym" x="434" y="314" width="12" height="34"/>
+<text class="ref" x="427" y="328" text-anchor="end">R4</text>
+<text class="val" x="427" y="342" text-anchor="end">100 kΩ</text>
+<polyline class="wr" points="440,360 440,368"/>
+<line class="wr" x1="429" y1="368" x2="451" y2="368"/>
+<line class="wr" x1="433" y1="372" x2="447" y2="372"/>
+<line class="wr" x1="437" y1="376" x2="443" y2="376"/>
+<polyline class="wr" points="340,302 373,302"/>
+<polyline class="wr" points="407,302 440,302"/>
+<rect class="sym" x="373" y="296" width="34" height="12"/>
+<text class="refs" x="390" y="291" text-anchor="middle">R3 · 1 kΩ</text>
+<polygon class="flag" points="340,291 279.6,291 269.6,302 279.6,313 340,313"/>
+<text class="net" x="307.8" y="306.5" text-anchor="middle">AMP_EN</text>
+<text class="val" x="307.8" y="329" text-anchor="middle">D8 · PJ5</text>
+<circle class="jn" cx="690" cy="100" r="3.2"/>
+<polyline class="wr" points="690,100 690,122"/>
+<polyline class="wr" points="690,156 690,178"/>
+<rect class="sym" x="684" y="122" width="12" height="34"/>
+<text class="ref" x="703" y="136" text-anchor="start">R5</text>
+<text class="val" x="703" y="150" text-anchor="start">2,2 kΩ</text>
+<polyline class="wr" points="690,178 690,199"/>
+<polyline class="wr" points="690,215 690,236"/>
+<polygon class="sym" points="681,199 699,199 690,215"/>
+<polyline class="wr" points="681,215 699,215"/>
+<polyline class="wr" points="703,205 712,198"/>
+<polygon class="symf" points="714,196 708,197.5 712.5,202"/>
+<polyline class="wr" points="703,212 712,205"/>
+<polygon class="symf" points="714,203 708,204.5 712.5,209"/>
+<text class="ref" x="720" y="204" text-anchor="start">LED1</text>
+<text class="val" x="720" y="218" text-anchor="start">témoin, décharge</text>
+<polyline class="wr" points="690,236 690,244"/>
+<line class="wr" x1="679" y1="244" x2="701" y2="244"/>
+<line class="wr" x1="683" y1="248" x2="697" y2="248"/>
+<line class="wr" x1="687" y1="252" x2="693" y2="252"/>
+<rect class="tb" x="874" y="72" width="66" height="96" rx="5"/>
+<circle class="screw" cx="894" cy="100" r="9"/>
+<line class="wr" x1="889" y1="105" x2="899" y2="95"/>
+<text class="ref" x="926" y="105" text-anchor="middle">+</text>
+<circle class="screw" cx="894" cy="140" r="9"/>
+<line class="wr" x1="889" y1="145" x2="899" y2="135"/>
+<text class="ref" x="926" y="145" text-anchor="middle">−</text>
+<text class="ref" x="940" y="50" text-anchor="end">J4</text>
+<text class="val" x="940" y="64" text-anchor="end">12 V coupé (ampli)</text>
+<polyline class="wr" points="874,140 856,140"/>
+<polyline class="wr" points="856,140 856,148"/>
+<line class="wr" x1="845" y1="148" x2="867" y2="148"/>
+<line class="wr" x1="849" y1="152" x2="863" y2="152"/>
+<line class="wr" x1="853" y1="156" x2="859" y2="156"/>
+</svg>
+<figcaption>Q1 coupe le « + » de l'ampli. R2 et Q2 tirent sa grille vers la masse quand AMP_EN passe à 3,3 V ; R4 garde l'ampli éteint tant que la broche D8 n'est pas pilotée (reset, chargeur de démarrage, mise à jour). C3 impose la pente de montée de la sortie ; C2 retarde l'allumage et empêche Q1 de conduire un instant au branchement du secteur. Valeurs justifiées au §5.</figcaption>
+</figure>
+
+<h3>Arrivée du 5 V, Discovery et 3,3 V de l'ESP32</h3>
+<figure>
+<svg viewBox="0 0 960 330" role="img" aria-labelledby="t-5v"><title id="t-5v">Schéma : arrivée du 5 V, alimentation de la Discovery et régulateur 3,3 V de l&#x27;ESP32</title>
+<rect class="tb" x="20" y="72" width="66" height="96" rx="5"/>
+<circle class="screw" cx="66" cy="100" r="9"/>
+<line class="wr" x1="61" y1="105" x2="71" y2="95"/>
+<text class="ref" x="34" y="105" text-anchor="middle">+</text>
+<circle class="screw" cx="66" cy="140" r="9"/>
+<line class="wr" x1="61" y1="145" x2="71" y2="135"/>
+<text class="ref" x="34" y="145" text-anchor="middle">−</text>
+<text class="ref" x="20" y="50" text-anchor="start">J3</text>
+<text class="val" x="20" y="64" text-anchor="start">retour 5 V (convertisseur)</text>
+<polyline class="wr" points="86,140 104,140"/>
+<polyline class="wr" points="104,140 104,148"/>
+<line class="wr" x1="93" y1="148" x2="115" y2="148"/>
+<line class="wr" x1="97" y1="152" x2="111" y2="152"/>
+<line class="wr" x1="101" y1="156" x2="107" y2="156"/>
+<polyline class="wr" points="86,100 640,100"/>
+<text class="net" x="420" y="91" text-anchor="middle">+5V</text>
+<polygon class="flag" points="640,89 758,89 768,100 758,111 640,111"/>
+<text class="net" x="701" y="104.5" text-anchor="middle">+5V Discovery</text>
+<text class="val" x="701" y="127" text-anchor="middle">CN8 broche 5 · JP6 sur U5V</text>
+<circle class="jn" cx="170" cy="100" r="3.2"/>
+<polyline class="wr" points="170,100 170,140"/>
+<polyline class="wr" points="170,156 170,196"/>
+<polygon class="sym" points="161,156 179,156 170,140"/>
+<polyline class="wr" points="157,144 161,140 179,140 183,136"/>
+<text class="ref" x="188" y="145" text-anchor="start">D2</text>
+<text class="val" x="188" y="159" text-anchor="start">SMBJ5.0A</text>
+<polyline class="wr" points="170,196 170,204"/>
+<line class="wr" x1="159" y1="204" x2="181" y2="204"/>
+<line class="wr" x1="163" y1="208" x2="177" y2="208"/>
+<line class="wr" x1="167" y1="212" x2="173" y2="212"/>
+<circle class="jn" cx="276" cy="100" r="3.2"/>
+<polyline class="wr" points="276,100 276,144"/>
+<polyline class="wr" points="276,152 276,196"/>
+<line class="plate" x1="265" y1="144" x2="287" y2="144"/>
+<line class="plate" x1="265" y1="152" x2="287" y2="152"/>
+<text class="ref" x="261" y="140" text-anchor="end">+</text>
+<text class="ref" x="292" y="145" text-anchor="start">C4</text>
+<text class="val" x="292" y="159" text-anchor="start">220 µF</text>
+<text class="val" x="292" y="173" text-anchor="start">10 V</text>
+<polyline class="wr" points="276,196 276,204"/>
+<line class="wr" x1="265" y1="204" x2="287" y2="204"/>
+<line class="wr" x1="269" y1="208" x2="283" y2="208"/>
+<line class="wr" x1="273" y1="212" x2="279" y2="212"/>
+<circle class="jn" cx="336" cy="100" r="3.2"/>
+<polyline class="wr" points="336,100 336,230 356,230"/>
+<polyline class="wr" points="356,230 386,230"/>
+<polyline class="wr" points="402,230 432,230"/>
+<polygon class="sym" points="386,221 386,239 402,230"/>
+<polyline class="wr" points="406,218 406,221 402,221 402,239 398,239 398,242"/>
+<text class="refs" x="398" y="212" text-anchor="middle">D3 · Schottky 1 A</text>
+<polyline class="wr" points="432,230 480,230"/>
+<circle class="jn" cx="454" cy="230" r="3.2"/>
+<polyline class="wr" points="454,230 454,261"/>
+<polyline class="wr" points="454,269 454,300"/>
+<line class="plate" x1="443" y1="261" x2="465" y2="261"/>
+<line class="plate" x1="443" y1="269" x2="465" y2="269"/>
+<text class="ref" x="438" y="262" text-anchor="end">C5</text>
+<text class="val" x="438" y="276" text-anchor="end">10 µF</text>
+<polyline class="wr" points="454,300 454,308"/>
+<line class="wr" x1="443" y1="308" x2="465" y2="308"/>
+<line class="wr" x1="447" y1="312" x2="461" y2="312"/>
+<line class="wr" x1="451" y1="316" x2="457" y2="316"/>
+<rect class="sym" x="480" y="184" width="120" height="84" rx="4"/>
+<text class="ref" x="540" y="202" text-anchor="middle">U1</text>
+<text class="val" x="540" y="216" text-anchor="middle">régulateur 3,3 V · 1 A</text>
+<text class="pinn" x="486" y="234" text-anchor="start">IN</text>
+<text class="pinn" x="594" y="234" text-anchor="end">OUT</text>
+<text class="pinn" x="540" y="262" text-anchor="middle">GND</text>
+<polyline class="wr" points="540,268 540,286"/>
+<polyline class="wr" points="540,286 540,294"/>
+<line class="wr" x1="529" y1="294" x2="551" y2="294"/>
+<line class="wr" x1="533" y1="298" x2="547" y2="298"/>
+<line class="wr" x1="537" y1="302" x2="543" y2="302"/>
+<polyline class="wr" points="600,230 790,230"/>
+<circle class="jn" cx="650" cy="230" r="3.2"/>
+<polyline class="wr" points="650,230 650,261"/>
+<polyline class="wr" points="650,269 650,300"/>
+<line class="plate" x1="639" y1="261" x2="661" y2="261"/>
+<line class="plate" x1="639" y1="269" x2="661" y2="269"/>
+<text class="ref" x="666" y="262" text-anchor="start">C6</text>
+<text class="val" x="666" y="276" text-anchor="start">22 µF</text>
+<polyline class="wr" points="650,300 650,308"/>
+<line class="wr" x1="639" y1="308" x2="661" y2="308"/>
+<line class="wr" x1="643" y1="312" x2="657" y2="312"/>
+<line class="wr" x1="647" y1="316" x2="653" y2="316"/>
+<circle class="jn" cx="730" cy="230" r="3.2"/>
+<polyline class="wr" points="730,230 730,261"/>
+<polyline class="wr" points="730,269 730,300"/>
+<line class="plate" x1="719" y1="261" x2="741" y2="261"/>
+<line class="plate" x1="719" y1="269" x2="741" y2="269"/>
+<text class="ref" x="715" y="257" text-anchor="end">+</text>
+<text class="ref" x="746" y="262" text-anchor="start">C7</text>
+<text class="val" x="746" y="276" text-anchor="start">100 µF</text>
+<polyline class="wr" points="730,300 730,308"/>
+<line class="wr" x1="719" y1="308" x2="741" y2="308"/>
+<line class="wr" x1="723" y1="312" x2="737" y2="312"/>
+<line class="wr" x1="727" y1="316" x2="733" y2="316"/>
+<text class="net" x="695" y="221" text-anchor="middle">+3V3_ESP</text>
+<polygon class="flag" points="790,219 886,219 896,230 886,241 790,241"/>
+<text class="net" x="840" y="234.5" text-anchor="middle">J5 : 3V3 ×2</text>
+<text class="val" x="840" y="257" text-anchor="middle">vers l&#x27;Audio Kit</text>
+<polyline class="wr" points="806,86 806,94"/>
+<line class="wr" x1="795" y1="94" x2="817" y2="94"/>
+<line class="wr" x1="799" y1="98" x2="813" y2="98"/>
+<line class="wr" x1="803" y1="102" x2="809" y2="102"/>
+<text class="ref" x="824" y="94" text-anchor="start">Masse commune</text>
+<text class="val" x="824" y="108" text-anchor="start">CN8-6, CN8-7, CN5-7</text>
+<text class="val" x="824" y="122" text-anchor="start">et les deux GND de J5</text>
+</svg>
+<figcaption>Le 5 V va tel quel à la broche +5V de la Discovery. D3 empêche l'Audio Kit, s'il est branché sur son propre USB, d'alimenter le reste du poste à travers le régulateur quand le secteur est coupé.</figcaption>
+</figure>
+
+<h3>Signaux et connecteur de l'ESP32</h3>
+<figure>
+<svg viewBox="0 0 960 560" role="img" aria-labelledby="t-sig"><title id="t-sig">Schéma : signaux entre les connecteurs Arduino et le connecteur J5 de l&#x27;ESP32</title>
+<rect class="pbox" x="20" y="20" width="300" height="520" rx="8"/>
+<text class="bt" x="170" y="44" text-anchor="middle">Discovery · connecteurs Arduino</text>
+<rect class="pbox" x="640" y="20" width="300" height="520" rx="8"/>
+<text class="bt" x="790" y="44" text-anchor="middle">J5 · HE10 2×7 → Audio Kit</text>
+<text class="pin" x="306" y="87" text-anchor="end">D13</text>
+<text class="val" x="34" y="87" text-anchor="start">PK0 · SPI5_SCK</text>
+<polyline class="wr" points="320,82 430,82"/>
+<polyline class="wr" points="530,82 640,82"/>
+<polyline class="wr" points="430,82 463,82"/>
+<polyline class="wr" points="497,82 530,82"/>
+<rect class="sym" x="463" y="76" width="34" height="12"/>
+<text class="refs" x="480" y="71" text-anchor="middle">R10 · 100 Ω</text>
+<polygon class="symf" points="600,82 591,77 591,87"/>
+<text class="pin" x="654" y="87" text-anchor="start">IO18</text>
+<text class="val" x="716" y="87" text-anchor="start">broche 6</text>
+<text class="val" x="926" y="87" text-anchor="end">SCK</text>
+<text class="pin" x="306" y="121" text-anchor="end">D11</text>
+<text class="val" x="34" y="121" text-anchor="start">PJ10 · SPI5_MOSI</text>
+<polyline class="wr" points="320,116 430,116"/>
+<polyline class="wr" points="530,116 640,116"/>
+<polyline class="wr" points="430,116 463,116"/>
+<polyline class="wr" points="497,116 530,116"/>
+<rect class="sym" x="463" y="110" width="34" height="12"/>
+<text class="refs" x="480" y="105" text-anchor="middle">R11 · 100 Ω</text>
+<polygon class="symf" points="600,116 591,111 591,121"/>
+<text class="pin" x="654" y="121" text-anchor="start">IO23</text>
+<text class="val" x="716" y="121" text-anchor="start">broche 8</text>
+<text class="val" x="926" y="121" text-anchor="end">MOSI</text>
+<text class="pin" x="306" y="155" text-anchor="end">D12</text>
+<text class="val" x="34" y="155" text-anchor="start">PJ11 · SPI5_MISO</text>
+<polyline class="wr" points="320,150 430,150"/>
+<polyline class="wr" points="530,150 640,150"/>
+<polyline class="wr" points="430,150 463,150"/>
+<polyline class="wr" points="497,150 530,150"/>
+<rect class="sym" x="463" y="144" width="34" height="12"/>
+<text class="refs" x="480" y="139" text-anchor="middle">R12 · 100 Ω</text>
+<polygon class="symf" points="360,150 369,145 369,155"/>
+<text class="pin" x="654" y="155" text-anchor="start">IO22</text>
+<text class="val" x="716" y="155" text-anchor="start">broche 12</text>
+<text class="val" x="926" y="155" text-anchor="end">MISO</text>
+<text class="pin" x="306" y="189" text-anchor="end">D10</text>
+<text class="val" x="34" y="189" text-anchor="start">PK1 · sortie</text>
+<polyline class="wr" points="320,184 430,184"/>
+<polyline class="wr" points="530,184 640,184"/>
+<polyline class="wr" points="430,184 463,184"/>
+<polyline class="wr" points="497,184 530,184"/>
+<rect class="sym" x="463" y="178" width="34" height="12"/>
+<text class="refs" x="480" y="173" text-anchor="middle">R13 · 100 Ω</text>
+<polygon class="symf" points="600,184 591,179 591,189"/>
+<text class="pin" x="654" y="189" text-anchor="start">IO5</text>
+<text class="val" x="716" y="189" text-anchor="start">broche 4</text>
+<text class="val" x="926" y="189" text-anchor="end">CS</text>
+<text class="pin" x="306" y="223" text-anchor="end">D3</text>
+<text class="val" x="34" y="223" text-anchor="start">PF8 · TIM13_CH1</text>
+<polyline class="wr" points="320,218 430,218"/>
+<polyline class="wr" points="530,218 640,218"/>
+<polyline class="wr" points="430,218 463,218"/>
+<polyline class="wr" points="497,218 530,218"/>
+<rect class="sym" x="463" y="212" width="34" height="12"/>
+<text class="refs" x="480" y="207" text-anchor="middle">R14 · 100 Ω</text>
+<polygon class="symf" points="360,218 369,213 369,223"/>
+<text class="pin" x="654" y="223" text-anchor="start">IO19</text>
+<text class="val" x="716" y="223" text-anchor="start">broche 10</text>
+<text class="val" x="926" y="223" text-anchor="end">PRÊT</text>
+<text class="pin" x="306" y="257" text-anchor="end">D7</text>
+<text class="val" x="34" y="257" text-anchor="start">PJ0 · drain ouvert</text>
+<polyline class="wr" points="320,252 430,252"/>
+<polyline class="wr" points="530,252 640,252"/>
+<polyline class="wr" points="430,252 463,252"/>
+<polyline class="wr" points="497,252 530,252"/>
+<rect class="sym" x="463" y="246" width="34" height="12"/>
+<text class="refs" x="480" y="241" text-anchor="middle">R15 · 100 Ω</text>
+<polygon class="symf" points="600,252 591,247 591,257"/>
+<text class="pin" x="654" y="257" text-anchor="start">RST</text>
+<text class="val" x="716" y="257" text-anchor="start">broche 9</text>
+<text class="val" x="926" y="257" text-anchor="end">marche/arrêt</text>
+<line class="sep" x1="330" y1="276" x2="630" y2="276"/>
+<text class="val" x="480" y="293" text-anchor="middle">liaison série, en option</text>
+<text class="pin" x="306" y="325" text-anchor="end">D1</text>
+<text class="val" x="34" y="325" text-anchor="start">PJ8 · UART8_TX</text>
+<polyline class="wr opt" points="320,320 430,320"/>
+<polyline class="wr opt" points="530,320 640,320"/>
+<polyline class="wr" points="430,320 463,320"/>
+<polyline class="wr" points="497,320 530,320"/>
+<rect class="sym" x="463" y="314" width="34" height="12"/>
+<text class="refs" x="480" y="309" text-anchor="middle">R16 · 1 kΩ</text>
+<polygon class="symf" points="600,320 591,315 591,325"/>
+<text class="pin" x="654" y="325" text-anchor="start">RX0</text>
+<text class="val" x="716" y="325" text-anchor="start">broche 5</text>
+<text class="val" x="926" y="325" text-anchor="end">série</text>
+<text class="pin" x="306" y="359" text-anchor="end">D0</text>
+<text class="val" x="34" y="359" text-anchor="start">PJ9 · UART8_RX</text>
+<polyline class="wr opt" points="320,354 430,354"/>
+<polyline class="wr opt" points="530,354 640,354"/>
+<polyline class="wr" points="430,354 463,354"/>
+<polyline class="wr" points="497,354 530,354"/>
+<rect class="sym" x="463" y="348" width="34" height="12"/>
+<text class="refs" x="480" y="343" text-anchor="middle">R17 · 470 Ω</text>
+<polygon class="symf" points="360,354 369,349 369,359"/>
+<text class="pin" x="654" y="359" text-anchor="start">TX0</text>
+<text class="val" x="716" y="359" text-anchor="start">broche 7</text>
+<text class="val" x="926" y="359" text-anchor="end">série</text>
+<text class="pin" x="306" y="393" text-anchor="end">D2</text>
+<text class="val" x="34" y="393" text-anchor="start">PJ3 · drain ouvert</text>
+<polyline class="wr opt" points="320,388 430,388"/>
+<polyline class="wr opt" points="530,388 640,388"/>
+<polyline class="wr" points="430,388 463,388"/>
+<polyline class="wr" points="497,388 530,388"/>
+<rect class="sym" x="463" y="382" width="34" height="12"/>
+<text class="refs" x="480" y="377" text-anchor="middle">R18 · 1 kΩ</text>
+<polygon class="symf" points="600,388 591,383 591,393"/>
+<text class="pin" x="654" y="393" text-anchor="start">IO0</text>
+<text class="val" x="716" y="393" text-anchor="start">broche 11</text>
+<text class="val" x="926" y="393" text-anchor="end">mode chargeur</text>
+<line class="sep" x1="330" y1="408" x2="630" y2="408"/>
+<polyline class="wr pwr33" points="320,438 640,438"/>
+<text class="pin" x="306" y="443" text-anchor="end">U1</text>
+<text class="val" x="34" y="443" text-anchor="start">+3V3_ESP, régulateur du shield</text>
+<text class="refs" x="480" y="429" text-anchor="middle">direct, pistes larges</text>
+<text class="pin" x="654" y="443" text-anchor="start">3V3 ×2</text>
+<text class="val" x="716" y="443" text-anchor="start">broches 1 et 3</text>
+<text class="val" x="926" y="443" text-anchor="end">alimentation</text>
+<polyline class="wr pwrg" points="320,472 640,472"/>
+<text class="pin" x="306" y="477" text-anchor="end">GND</text>
+<text class="val" x="34" y="477" text-anchor="start">CN8-6, CN8-7, CN5-7</text>
+<text class="pin" x="654" y="477" text-anchor="start">GND ×2</text>
+<text class="val" x="716" y="477" text-anchor="start">broches 2 et 13</text>
+<text class="val" x="926" y="477" text-anchor="end">masse</text>
+<text class="pin" x="654" y="511" text-anchor="start">IO21</text>
+<text class="val" x="716" y="511" text-anchor="start">broche 14</text>
+<text class="val" x="926" y="511" text-anchor="end">non relié</text>
+</svg>
+<figcaption>Les six premières lignes sont celles du montage d'essai, déjà validées. Une résistance en série sur chaque ligne amortit les fronts et limite le courant en cas d'erreur de branchement. La radio essaie d'elle-même les deux attributions de D12 et D3 : MISO et PRÊT peuvent être croisés sans conséquence.</figcaption>
+</figure>
+
+<h3>Brochage de J5 et de la nappe</h3>
+<figure>
+<svg viewBox="0 0 960 270" role="img" aria-labelledby="t-j5"><title id="t-j5">Barrette 2×7 de l&#x27;Audio Kit et brochage du connecteur J5</title>
+<rect class="hdrbody" x="126" y="74" width="736" height="124" rx="8"/>
+<rect class="hpin f-gnd" x="148" y="86" width="44" height="44" rx="6"/>
+<text class="hnum f-gnd" x="170" y="113.5" text-anchor="middle">2</text>
+<text class="pin" x="170" y="38" text-anchor="middle">GND</text>
+<text class="val" x="170" y="56" text-anchor="middle">masse</text>
+<rect class="hpin f-spi" x="256" y="86" width="44" height="44" rx="6"/>
+<text class="hnum f-spi" x="278" y="113.5" text-anchor="middle">4</text>
+<text class="pin" x="278" y="38" text-anchor="middle">IO5</text>
+<text class="val" x="278" y="56" text-anchor="middle">CS ← D10</text>
+<rect class="hpin f-spi" x="364" y="86" width="44" height="44" rx="6"/>
+<text class="hnum f-spi" x="386" y="113.5" text-anchor="middle">6</text>
+<text class="pin" x="386" y="38" text-anchor="middle">IO18</text>
+<text class="val" x="386" y="56" text-anchor="middle">SCK ← D13</text>
+<rect class="hpin f-spi" x="472" y="86" width="44" height="44" rx="6"/>
+<text class="hnum f-spi" x="494" y="113.5" text-anchor="middle">8</text>
+<text class="pin" x="494" y="38" text-anchor="middle">IO23</text>
+<text class="val" x="494" y="56" text-anchor="middle">MOSI ← D11</text>
+<rect class="hpin f-ctl" x="580" y="86" width="44" height="44" rx="6"/>
+<text class="hnum f-ctl" x="602" y="113.5" text-anchor="middle">10</text>
+<text class="pin" x="602" y="38" text-anchor="middle">IO19</text>
+<text class="val" x="602" y="56" text-anchor="middle">PRÊT → D3</text>
+<rect class="hpin f-spi" x="688" y="86" width="44" height="44" rx="6"/>
+<text class="hnum f-spi" x="710" y="113.5" text-anchor="middle">12</text>
+<text class="pin" x="710" y="38" text-anchor="middle">IO22</text>
+<text class="val" x="710" y="56" text-anchor="middle">MISO → D12</text>
+<rect class="hpin f-nc" x="796" y="86" width="44" height="44" rx="6"/>
+<text class="hnum f-nc" x="818" y="113.5" text-anchor="middle">14</text>
+<text class="pin" x="818" y="38" text-anchor="middle">IO21</text>
+<text class="val" x="818" y="56" text-anchor="middle">non relié</text>
+<rect class="hpin f-pwr" x="148" y="142" width="44" height="44" rx="6"/>
+<text class="hnum f-pwr" x="170" y="169.5" text-anchor="middle">1</text>
+<text class="pin" x="170" y="226" text-anchor="middle">3V3</text>
+<text class="val" x="170" y="244" text-anchor="middle">+3V3_ESP</text>
+<rect class="hpin f-pwr" x="256" y="142" width="44" height="44" rx="6"/>
+<text class="hnum f-pwr" x="278" y="169.5" text-anchor="middle">3</text>
+<text class="pin" x="278" y="226" text-anchor="middle">3V3</text>
+<text class="val" x="278" y="244" text-anchor="middle">+3V3_ESP</text>
+<rect class="hpin f-opt" x="364" y="142" width="44" height="44" rx="6"/>
+<text class="hnum f-opt" x="386" y="169.5" text-anchor="middle">5</text>
+<text class="pin" x="386" y="226" text-anchor="middle">RX0</text>
+<text class="val" x="386" y="244" text-anchor="middle">série ← D1</text>
+<rect class="hpin f-opt" x="472" y="142" width="44" height="44" rx="6"/>
+<text class="hnum f-opt" x="494" y="169.5" text-anchor="middle">7</text>
+<text class="pin" x="494" y="226" text-anchor="middle">TX0</text>
+<text class="val" x="494" y="244" text-anchor="middle">série → D0</text>
+<rect class="hpin f-ctl" x="580" y="142" width="44" height="44" rx="6"/>
+<text class="hnum f-ctl" x="602" y="169.5" text-anchor="middle">9</text>
+<text class="pin" x="602" y="226" text-anchor="middle">RST</text>
+<text class="val" x="602" y="244" text-anchor="middle">RST ← D7</text>
+<rect class="hpin f-opt" x="688" y="142" width="44" height="44" rx="6"/>
+<text class="hnum f-opt" x="710" y="169.5" text-anchor="middle">11</text>
+<text class="pin" x="710" y="226" text-anchor="middle">IO0</text>
+<text class="val" x="710" y="244" text-anchor="middle">IO0 ← D2</text>
+<rect class="hpin f-gnd" x="796" y="142" width="44" height="44" rx="6"/>
+<text class="hnum f-gnd" x="818" y="169.5" text-anchor="middle">13</text>
+<text class="pin" x="818" y="226" text-anchor="middle">GND</text>
+<text class="val" x="818" y="244" text-anchor="middle">masse</text>
+<polygon class="symf" points="136,156 136,172 145,164"/>
+<text class="ref" x="114" y="160" text-anchor="end">broche 1</text>
+<text class="val" x="114" y="175" text-anchor="end">fil rouge</text>
+<text class="val" x="114" y="104" text-anchor="end">rangée</text>
+<text class="val" x="114" y="118" text-anchor="end">intérieure</text>
+</svg>
+<figcaption>Barrette 2×7 de l'Audio Kit, relevée sur la carte le 7 décembre 2026 et vue côté composants, le bord de la carte en bas : rangée intérieure de GND à IO21, rangée du bord de 3V3 à GND. Les numéros sont ceux de J5 et des fils de la nappe (embase et fiches HE10, fil 1 rouge) : impaires sur la rangée du bord, paires sur la rangée intérieure. Repère sans ambiguïté : <b>la broche 1 est le 3V3 du coin de la carte</b>, à côté du trou de fixation, en face d'un GND ; à l'autre bout, le GND de la broche 13 fait face à IO21.</figcaption>
+</figure>
+<ul>
+  <li><b>J5 est broché à l'identique</b> : une nappe droite, sans croisement, et une embase au brochage standard des connecteurs HE10 (broches impaires sur une rangée, paires sur l'autre, la 2 en face de la 1). Vu de dessus, J5 se lit comme la barrette de l'Audio Kit tournée d'un quart de tour. Une première version du circuit avait les deux rangées échangées : c'était l'image miroir de la barrette, qu'aucune nappe ne rattrape. Corrigé le 8 décembre 2026 d'après une photo de la barrette.</li>
+  <li><b>Le relevé recoupe le schéma d'Ai-Thinker</b> : la rangée du haut est son connecteur P2 (IO21 à IO5), la rangée du bas son connecteur P3 (3V3, RX0, TX0, RST, IO0, GND), et les deux broches restantes son connecteur P4 (3V3 et GND).</li>
+  <li><b>Alimentation</b> : le 3,3 V arrive par les broches 1 et 3, la masse revient par les broches 2 et 13, aux deux bouts de la nappe.</li>
+</ul>
+<div class="box warn">
+  <h3>Nappe retournée sur l'Audio Kit</h3>
+  <p>La barrette de l'Audio Kit n'a pas de détrompeur. Une fiche enfichée à l'envers amène le 3,3 V sur <b>IO22 et IO21</b> au lieu des broches 3V3 : le module, non alimenté, se retrouve alimenté à travers les protections de ces deux entrées, qui ne sont pas faites pour cela. Les autres lignes tombent sur des broches sans danger, derrière leurs résistances. Une fiche décalée d'un cran n'est pas plus sûre. Marquer d'un point de peinture le coin de la broche 1 sur l'Audio Kit, y amener le fil rouge, et vérifier avant de mettre sous tension.</p>
+</div>
+
+<h3>Composants</h3>
+<div class="tw">
+<table>
+  <thead><tr><th>Repère</th><th>Composant</th><th>Rôle et critères de choix</th></tr></thead>
+  <tbody>
+    <tr><td class="nw"><b>J1, J2, J4</b></td><td>Borniers à vis 2 points, pas de 5,08 mm</td><td>12 V. Côte à côte, entrée des fils vers le bas de la carte, « + » à gauche. Fils jusqu'à 1,5 mm² (AWG 16), donc AWG 18. Pistes de 2 mm.</td></tr>
+    <tr><td class="nw"><b>J3</b></td><td>Bornier à vis 2 points, pas de 5,08 mm</td><td>5 V. Le même modèle que les trois autres, pour accepter lui aussi des fils AWG 18 ; il est placé à l'écart, à gauche, et repéré « 5V IN ».</td></tr>
+    <tr><td class="nw"><b>J5</b></td><td>Embase HE10 2×7 droite, avec détrompeur, près du bord gauche</td><td>Nappe vers l'Audio Kit. Brochage identique à la barrette du kit, relevé ci-dessus. Le nom de chaque broche sur l'Audio Kit est sérigraphié sur les deux faces du circuit.</td></tr>
+    <tr><td class="nw"><b>Q1</b></td><td>MOSFET canal P, −30 V, boîtier SO-8</td><td>Résistance à l'état passant de 40 mΩ au plus, donnée pour une tension de grille de −4,5 ou −5 V ; tension de grille admissible d'au moins ±20 V. Exemples : AO4407A, SI4435DDY, FDS4435BZ, IRF7416. La grille ne reçoit que −6 V.</td></tr>
+    <tr><td class="nw"><b>Q2</b></td><td>2N7002</td><td>Adapte la commande 3,3 V de D8.</td></tr>
+    <tr><td class="nw"><b>U1</b></td><td>Régulateur linéaire 3,3 V, 1 A, boîtier SOT-223</td><td>Chute de tension de 0,5 V au plus à 0,5 A, car il reste 4,6 V après D3. <b>Brochage masse / sortie / entrée</b>, la languette sur la sortie : LDL1117S33R ou AP2114H-3.3. L'AP7361C-33E, cité dans la première version de cette page, a un autre brochage et ne convient pas ; un AMS1117 chute trop.</td></tr>
+    <tr><td class="nw"><b>D1</b></td><td>Diode d'écrêtage SMBJ15A, unidirectionnelle</td><td>Entrée 12 V : surtensions, et inversion de polarité (l'alimentation se met alors en protection).</td></tr>
+    <tr><td class="nw"><b>D2</b></td><td>Diode d'écrêtage SMBJ5.0A, unidirectionnelle</td><td>Entrée 5 V : limite les dégâts d'un 12 V amené par erreur, sans les exclure.</td></tr>
+    <tr><td class="nw"><b>D3</b></td><td>Schottky 1 A, 40 V (SS14)</td><td>Bloque le retour du 3,3 V vers le 5 V.</td></tr>
+    <tr><td class="nw"><b>R1, R2</b></td><td>220 kΩ</td><td>Polarisation de la grille de Q1.</td></tr>
+    <tr><td class="nw"><b>C2, C3</b></td><td>2,2 µF 25 V et 100 nF 50 V, céramique X7R</td><td>Démarrage progressif (§5).</td></tr>
+    <tr><td class="nw"><b>R3, R4</b></td><td>1 kΩ, 100 kΩ</td><td>Commande de Q2 ; tirage à la masse.</td></tr>
+    <tr><td class="nw"><b>R5, LED1</b></td><td>2,2 kΩ (boîtier 1206), LED</td><td>Témoin du 12 V de l'ampli ; décharge ses condensateurs après la coupure.</td></tr>
+    <tr><td class="nw"><b>C1, C4</b></td><td>100 µF 25 V, 220 µF 16 V, électrolytiques montés en surface (6,3 × 7,7 mm)</td><td>Réserves aux entrées 12 V et 5 V, au bout des fils.</td></tr>
+    <tr><td class="nw"><b>C5, C6, C7</b></td><td>10 µF, 22 µF céramique, 100 µF 25 V monté en surface</td><td>Régulateur ; C7 absorbe les pointes d'émission de l'ESP32.</td></tr>
+    <tr><td class="nw"><b>R10 à R15</b></td><td>100 Ω</td><td>SPI, PRÊT, RST.</td></tr>
+    <tr><td class="nw"><b>R16, R17, R18</b></td><td>1 kΩ, 470 Ω, 1 kΩ</td><td>Liaison série et broche IO0 ; non montées, la ligne est isolée.</td></tr>
+    <tr><td class="nw"><b>Points de test</b></td><td>+12V, +12V_AMP, +5V, +3V3_ESP, GND, signaux</td><td>Mesures à la première mise sous tension.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>Broches de la Discovery utilisées</h3>
+<div class="tw">
+<table>
+  <thead><tr><th>Arduino</th><th>Broche et fonction</th><th>Sens</th><th>Résistance</th><th>Audio Kit</th><th>Rôle</th></tr></thead>
+  <tbody>
+<tr><td><b>D13</b></td><td>PK0 · SPI5_SCK</td><td class="ck">→</td><td>R10 · 100 Ω</td><td><b>IO18</b> <span class="det">J5 broche 6</span></td><td>SCK</td></tr>
+<tr><td><b>D11</b></td><td>PJ10 · SPI5_MOSI</td><td class="ck">→</td><td>R11 · 100 Ω</td><td><b>IO23</b> <span class="det">J5 broche 8</span></td><td>MOSI</td></tr>
+<tr><td><b>D12</b></td><td>PJ11 · SPI5_MISO</td><td class="ck">←</td><td>R12 · 100 Ω</td><td><b>IO22</b> <span class="det">J5 broche 12</span></td><td>MISO</td></tr>
+<tr><td><b>D10</b></td><td>PK1 · sortie</td><td class="ck">→</td><td>R13 · 100 Ω</td><td><b>IO5</b> <span class="det">J5 broche 4</span></td><td>CS</td></tr>
+<tr><td><b>D3</b></td><td>PF8 · TIM13_CH1</td><td class="ck">←</td><td>R14 · 100 Ω</td><td><b>IO19</b> <span class="det">J5 broche 10</span></td><td>PRÊT</td></tr>
+<tr><td><b>D7</b></td><td>PJ0 · drain ouvert</td><td class="ck">→</td><td>R15 · 100 Ω</td><td><b>RST</b> <span class="det">J5 broche 9</span></td><td>marche/arrêt</td></tr>
+<tr><td><b>D1</b></td><td>PJ8 · UART8_TX</td><td class="ck">→</td><td>R16 · 1 kΩ</td><td><b>RX0</b> <span class="det">J5 broche 5</span></td><td>série <span class="tag">option</span></td></tr>
+<tr><td><b>D0</b></td><td>PJ9 · UART8_RX</td><td class="ck">←</td><td>R17 · 470 Ω</td><td><b>TX0</b> <span class="det">J5 broche 7</span></td><td>série <span class="tag">option</span></td></tr>
+<tr><td><b>D2</b></td><td>PJ3 · drain ouvert</td><td class="ck">→</td><td>R18 · 1 kΩ</td><td><b>IO0</b> <span class="det">J5 broche 11</span></td><td>mode chargeur <span class="tag">option</span></td></tr>
+    <tr><td><b>D8</b></td><td>PJ5 · sortie</td><td class="ck">→</td><td>R3 · 1 kΩ</td><td>—</td><td>AMP_EN : 12 V de l'ampli</td></tr>
+    <tr><td><b>+5V</b></td><td>CN8 broche 5</td><td class="ck">←</td><td>—</td><td>—</td><td>Alimentation de la Discovery par le shield</td></tr>
+    <tr><td><b>GND</b></td><td>CN8 broches 6 et 7, CN5 broche 7</td><td class="ck">—</td><td>—</td><td><b>GND</b> ×2 <span class="det">J5 broches 2 et 13</span></td><td>Masse</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Restent libres : D4, D5, D6, D9 et A0 à A5 (D14 et D15 portent le bus I2C4 de la carte, celui du codec et de la dalle tactile). Les broches 3V3, IOREF, NRST et VIN du connecteur CN8 ne sont pas reliées.</p>
+
+<h2>Les trois vérifications</h2>
+
+<h3>Alimenter la Discovery depuis le shield <span class="tag ok">vérifié sur le schéma</span></h3>
+<ul>
+  <li>Sur le schéma de la carte (MB1248, feuilles <i>Power</i> et <i>Arduino Connectors</i>), <b>la broche 5 de CN8 est le rail +5V lui-même</b>, en aval du cavalier JP6. Y amener 5 V alimente toute la carte ; tout ce qu'elle utilise en est dérivé.</li>
+  <li><b>Cavalier JP6 sur U5V.</b> Dans cette position, le rail +5V est relié à la prise CN14, et le ST-LINK intégré reste alimenté : c'est électriquement le même montage que l'alimentation par CN14 prévue jusqu'ici, sans rien souder. La LED verte LD8 doit s'allumer.</li>
+  <li><b>Ne rien brancher sur CN14</b> : avec ce cavalier, sa broche d'alimentation est au 5 V du poste.</li>
+  <li>Un PC branché sur le ST-LINK (CN2) ne gêne pas : dans cette position du cavalier, son 5 V n'atteint pas le rail de la carte.</li>
+  <li>Le manuel UM2411 décrit cette broche comme une sortie. L'utiliser en entrée n'est pas un usage documenté par ST ; rien sur le schéma ne s'y oppose, et le rail n'est pas mieux protégé du côté de CN14.</li>
+</ul>
+
+<h3>Le 3,3 V suffit-il à l'ESP32 ? <span class="tag ok">oui, sur le papier</span> <span class="tag todo">essai à faire</span></h3>
+<ul>
+  <li><b>Rien de ce qui sert ici ne demande du 5 V.</b> Sur l'Audio Kit, le 5 V n'alimente que trois choses : le convertisseur qui fabrique son 3,3 V, les deux petits amplis de haut-parleur et le chargeur de batterie. Le module ESP32-A1S (processeur, radio, mémoire, codec) fonctionne entre 3,0 et 3,6 V. Les amplis restent éteints, les jacks ne servent pas.</li>
+  <li><b>Les broches 3V3 de la barrette sont sur le rail du module</b> : y injecter du 3,3 V l'alimente directement. La barrette en offre deux, plus deux masses.</li>
+  <li><b>Courant.</b> La fiche du module annonce 350 mA de consommation typique et demande une source d'au moins 500 mA. Les pointes viennent de l'émission radio : environ 130 mA en Bluetooth, 240 mA en Wi-Fi, qui ne sert ici qu'aux mises à jour. Un régulateur de 1 A offre le double du minimum demandé.</li>
+  <li><b>Pas le 3,3 V de la Discovery.</b> Son régulateur (ST1L05, 1,3 A) y suffirait en courant. Mais il porte déjà toute la carte dans un boîtier de 3 × 3 mm, et l'ESP32 y ajouterait 0,25 W en lecture, jusqu'à 0,85 W en pointe ; surtout, les appels de courant de la radio de l'ESP32 se retrouveraient sur le rail qui alimente le codec audio et les références analogiques de la carte. Un régulateur à part, pris sur le 5 V, sépare les deux.</li>
+  <li><b>Échauffement de U1</b> : 0,2 W en lecture Bluetooth, 0,4 W pendant une mise à jour par Wi-Fi. Sans difficulté pour un boîtier SOT-223 sur un plan de cuivre.</li>
+  <li><b>Chute dans la nappe</b> : deux conducteurs pour le 3,3 V et deux pour la masse, soit environ 20 mV à 0,5 A sur 20 cm.</li>
+  <li><b>Pas de coupure du 3,3 V</b> : la ligne RST (D7) permet déjà d'arrêter l'ESP32 pendant la veille.</li>
+</ul>
+<div class="box">
+  <h3>L'essai qui manque : dix minutes sur le montage actuel</h3>
+  <p>Alimenté par ses broches 3V3, l'Audio Kit voit son propre convertisseur 5 V → 3,3 V alimenté à l'envers, par sa sortie. Le schéma n'y montre rien de dangereux : la diode d'entrée empêche le courant de remonter vers les prises USB, et les amplis restent en veille. Le schéma ne donne pas la référence de ce convertisseur, d'où l'essai.</p>
+  <ol>
+    <li>Débrancher le câble USB de l'Audio Kit. Laisser les huit fils du montage d'essai.</li>
+    <li>Ajouter un fil de la broche <b>3V3 de la Discovery</b> (CN8 broche 4) à une broche <b>3V3</b> de la barrette 2×7. Le régulateur de la Discovery supporte cet essai.</li>
+    <li>Vérifier que la liaison s'établit (<code>bt</code> sur la console de la radio), puis écouter cinq minutes de musique depuis le téléphone.</li>
+    <li>Mesurer la tension entre 3V3 et GND sur l'Audio Kit : 3,2 V au moins. Si un ampèremètre est disponible, noter le courant dans ce fil.</li>
+  </ol>
+  <p>Si la LED rouge LD9 de la Discovery s'allume, sa source USB ne suit pas : refaire l'essai avec l'alimentation 5 V du poste.</p>
+</div>
+
+<h3>Ajouter la liaison série ? <span class="tag ok">oui</span></h3>
+<ul>
+  <li><b>Rien à ajouter du côté de l'ESP32</b> : RXD0, TXD0 et IO0 sont déjà sur la barrette 2×7, donc dans la nappe. Le shield n'y gagne que trois pistes et trois résistances.</li>
+  <li><b>À quoi elle sert.</b> Avec RST et IO0, la radio peut mettre l'ESP32 en mode chargeur et le reprogrammer par l'UART8, même si son micrologiciel ne démarre plus : c'est la voie de secours de la mise à jour sans fil, boîtier fermé. Elle permet aussi à la radio de lire la console de l'ESP32 (messages de démarrage, pannes) et de la recopier sur la sienne.</li>
+  <li><b>Une précaution.</b> RXD0 est aussi tenue par le convertisseur USB-série de l'Audio Kit, à travers une résistance. D1 reste donc en haute impédance tant que la radio ne s'en sert pas, et sa résistance série est de 1 kΩ : un PC branché sur l'USB de l'Audio Kit garde la main.</li>
+  <li><b>Ce que cela ne remplace pas</b> : le son et les commandes restent sur le bus SPI. L'UART de l'ESP32 n'a pas le débit du son non compressé (§7 de l'étude).</li>
+  <li>Le micrologiciel correspondant n'existe pas encore. Les trois résistances peuvent rester non montées sans rien changer au reste.</li>
+</ul>
+
+<h2>Interrupteur de l'ampli : valeurs et simulation</h2>
+<p>Couper le « + » d'un ampli qui porte un millier de microfarads demande un allumage progressif : fermé d'un coup, l'interrupteur tire une pointe que seule la résistance des fils limite, et le 12 V commun au convertisseur s'effondre. Le montage retenu a été simulé (ngspice, MOSFET idéalisé, ampli représenté par ses condensateurs et 30 mA de repos).</p>
+<div class="tw">
+<table>
+  <thead><tr><th>Cas</th><th>Appel de courant</th><th>Montée du 12 V</th><th>Retard à l'allumage</th><th>Au branchement du secteur</th></tr></thead>
+  <tbody>
+    <tr><td><b>Valeurs retenues</b>, ampli de 1 000 µF</td><td class="num"><b>0,35 A</b></td><td class="num">34 ms</td><td class="num">0,11 s</td><td>Rien ne passe</td></tr>
+    <tr><td>Ampli de 470 µF</td><td class="num">0,18 A</td><td class="num">31 ms</td><td class="num">0,11 s</td><td>Rien ne passe</td></tr>
+    <tr><td>Ampli de 2 200 µF</td><td class="num">0,69 A</td><td class="num">38 ms</td><td class="num">0,11 s</td><td>Rien ne passe</td></tr>
+    <tr><td>Ampli de 4 700 µF</td><td class="num">1,32 A</td><td class="num">44 ms</td><td class="num">0,12 s</td><td>Rien ne passe</td></tr>
+    <tr><td>Sans C2 ni C3 (interrupteur brutal)</td><td class="num">≈ 100 A, limités par les fils</td><td class="num">0,2 ms</td><td class="num">—</td><td>Rien ne passe</td></tr>
+    <tr><td>Avec C3 seul, sans C2</td><td class="num">0,36 A</td><td class="num">—</td><td class="num">—</td><td><b>L'ampli reçoit 7 à 9,5 V</b> un instant</td></tr>
+  </tbody>
+</table>
+</div>
+<ul>
+  <li><b>C3</b> (100 nF entre grille et drain) fixe la pente : la sortie monte d'environ 350 V par seconde, soit 0,35 A par millier de microfarads.</li>
+  <li><b>C2</b> (2,2 µF entre grille et source) est vingt fois plus gros que C3 : au branchement du secteur, la grille ne s'écarte pas de la source de plus de 0,5 V et Q1 reste bloqué, même avec un 12 V qui s'établit en 1 ms et un MOSFET à seuil bas (cas simulés).</li>
+  <li><b>Énergie dans Q1</b> à chaque allumage : 75 mJ pour 1 000 µF, avec une crête de 2,4 W pendant 30 ms. Sans effet sur un boîtier SO-8.</li>
+  <li><b>À la coupure</b>, la grille se décharge en une demi-seconde et l'ampli passe sous son seuil de fonctionnement en une seconde environ.</li>
+  <li><b>Résultats peu sensibles au MOSFET</b> : pour un seuil de 1,2 à 3 V, l'appel reste entre 0,27 et 0,41 A.</li>
+</ul>
+
+<h2>Ce que le micrologiciel devra faire</h2>
+<p>Rien de ceci n'existe encore dans <code>firmware/</code> ; D8, D0, D1 et D2 y sont libres.</p>
+<ul>
+  <li><b>Allumer l'ampli</b> : sortie du codec coupée, AMP_EN à 1, attente de 0,3 s (retard, montée, démarrage de l'ampli), puis rétablissement du son en fondu.</li>
+  <li><b>Éteindre l'ampli</b> : fondu de sortie, puis AMP_EN à 0. Ampli éteint en veille, à l'arrêt complet et quand le son part vers une enceinte Bluetooth ; rallumé pour la sonnerie du réveil.</li>
+  <li><b>Sans pilotage</b> (reset, chargeur de démarrage, mise à jour), R4 tient l'ampli éteint : pas de bruit pendant ces phases.</li>
+  <li><b>Liaison série</b> : UART8 en réception seule en temps normal ; émission et pilotage de IO0 réservés au mode de secours.</li>
+</ul>
+
+<h2>À relever avant de commander</h2>
+<div class="bar noprint"><span>Fait : <b id="count">0 / 8</b></span><button id="reset" type="button">Tout décocher</button><span>Les cases et les notes sont gardées dans ce navigateur.</span></div>
+<div class="tw">
+<table>
+  <tbody>
+<tr><td class="ck"><input type="checkbox" data-k="c2" id="c2"></td><td><label for="c2"><b>Audio Kit alimenté par ses broches 3V3, sans USB</b></label><span class="det">Essai de dix minutes sur le montage actuel (§4). C&#x27;est le seul point du shield qui ne se déduit pas entièrement des schémas : le convertisseur du kit est alors alimenté à l&#x27;envers.</span></td></tr>
+<tr><td class="ck"><input type="checkbox" data-k="c9" id="c9"></td><td><label for="c9"><b>Repérage de la nappe sur l&#x27;Audio Kit</b></label><span class="det">Barrette sans détrompeur : point de peinture au coin de la broche 1 (le 3V3 du coin de la carte, à côté du trou de fixation), fil rouge de la nappe de ce côté. Une fiche retournée met le 3,3 V sur IO22 et IO21 (§3).</span></td></tr>
+<tr><td class="ck"><input type="checkbox" data-k="c3" id="c3"></td><td><label for="c3"><b>Courant réellement absorbé sur le 5 V</b></label><span class="det">Aucune mesure dans le projet à ce jour : le bilan du §2 est une estimation. Mesurer la Discovery avec l&#x27;écran au maximum et le récepteur DAB, puis l&#x27;Audio Kit en lecture Bluetooth.</span></td></tr>
+<tr><td class="ck"><input type="checkbox" data-k="c4" id="c4"></td><td><label for="c4"><b>Condensateurs d&#x27;entrée de l&#x27;ampli TPA3118</b></label><span class="det">Lire leur valeur sur le module : le démarrage progressif est calculé pour 1 000 µF environ (0,35 A d&#x27;appel). Jusqu&#x27;à 4 700 µF, rien à changer (§5).</span></td></tr>
+<tr><td class="ck"><input type="checkbox" data-k="c5" id="c5"></td><td><label for="c5"><b>Ronflement avec la masse commune</b></label><span class="det">Brancher l&#x27;ampli sur le 12 V et la Discovery sur le convertisseur, audio relié : la masse de l&#x27;ampli rejoint celle de la Discovery par l&#x27;alimentation et par le câble audio. Écouter volume au minimum, puis ampli chargé.</span></td></tr>
+<tr><td class="ck"><input type="checkbox" data-k="c6" id="c6"></td><td><label for="c6"><b>Gabarit papier sur la Discovery</b></label><span class="det">Imprimer hardware/shield_discovery/doc/gabarit_echelle_1.pdf à 100 % et le présenter sur les connecteurs Arduino. Le contour évite la prise Ethernet, la prise RCA et les cavaliers JP2 et JP5 d&#x27;après le modèle 3D et le manuel, pas d&#x27;après une mesure sur la carte.</span></td></tr>
+<tr><td class="ck"><input type="checkbox" data-k="c10" id="c10"></td><td><label for="c10"><b>Passage des fils et de la nappe dans le boîtier</b></label><span class="det">Le shield est dans le modèle du boîtier (mechanical/variante_compacte), sans collision : 27 mm derrière le circuit de la Discovery, 33 mm de jeu jusqu'à l'ESP32. Les fils des borniers (vers le bas) et la nappe (vers le côté) n'y sont pas dessinés : à essayer en vrai.</span></td></tr>
+<tr><td class="ck"><input type="checkbox" data-k="c8" id="c8"></td><td><label for="c8"><b>Références de Q1, U1 et des borniers</b></label><span class="det">Q1 (AO4407A) et U1 (LDL1117S33R) sont arrêtés dans la nomenclature d&#x27;assemblage de JLCPCB (hardware/shield_discovery/fab/jlcpcb/bom_jlcpcb.csv) : stock à revoir le jour de la commande, et attention au brochage de U1 si la référence change. Borniers, barrettes et embase J5, traversants, restent à acheter et à souder à la main.</span></td></tr>
+  </tbody>
+</table>
+</div>
+<div class="notes">
+  <label for="n3">Essai du 3,3 V : tension et courant mesurés sur l'Audio Kit</label>
+  <input type="text" id="n3" data-k="n3" placeholder="… V, … mA">
+  <label for="n4">Courant du 5 V (Discovery, écran au maximum, DAB en lecture) et condensateurs de l'ampli</label>
+  <input type="text" id="n4" data-k="n4" placeholder="… A ; … µF">
+</div>
+
+<footer>
+  Sources : schéma MB1248 rév. D-04 de la STM32H747I-DISCO (feuilles <i>Power</i>, <i>Arduino Connectors</i>, <i>STLINK V3E PWR</i>) et manuel UM2411 rév. 8 (§6.2, tableau 11) ; schéma Ai-Thinker de l'ESP32-Audio-Kit V2.2 (feuille <i>Power</i>) et fiche du module ESP32-A1S ; fiche Mean Well IRM-30 ; simulation ngspice du 7 décembre 2026. Les consommations du §2 sont des estimations.
+</footer>
+</main>
+<script>
+(function(){
+  var KEY='shield-alim-v1', st={};
+  try{st=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+  function save(){try{localStorage.setItem(KEY,JSON.stringify(st))}catch(e){}}
+  function count(){
+    var all=document.querySelectorAll('input[type=checkbox][data-k]'),n=0;
+    all.forEach(function(c){if(c.checked)n++});
+    var el=document.getElementById('count'); if(el)el.textContent=n+' / '+all.length;
+  }
+  document.querySelectorAll('input[data-k]').forEach(function(el){
+    var k=el.getAttribute('data-k');
+    if(el.type==='checkbox'){
+      el.checked=!!st[k];
+      var tr=el.closest('tr'); if(tr)tr.classList.toggle('done',el.checked);
+      el.addEventListener('change',function(){st[k]=el.checked;if(tr)tr.classList.toggle('done',el.checked);save();count()});
+    }else{
+      el.value=st[k]||'';
+      el.addEventListener('input',function(){st[k]=el.value;save()});
+    }
+  });
+  var r=document.getElementById('reset');
+  if(r)r.addEventListener('click',function(){
+    st={};save();
+    document.querySelectorAll('input[data-k]').forEach(function(el){
+      if(el.type==='checkbox'){el.checked=false;var tr=el.closest('tr');if(tr)tr.classList.remove('done')}else{el.value=''}
+    });count();
+  });
+  count();
+})();
+</script>
+</body>
+</html>

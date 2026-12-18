@@ -1,0 +1,34 @@
+﻿Repères;Quantité;Valeur;Empreinte;Remarque
+C1 C7;2;100µF 25V;CP_Elec_6.3x7.7;Électrolytique aluminium CMS, 6,3 x 7,7 mm
+C2;1;2.2µF 25V;C_0805_2012Metric;Céramique X7R
+C3;1;100nF 50V;C_0805_2012Metric;Céramique X7R
+C4;1;220µF 16V;CP_Elec_6.3x7.7;Électrolytique aluminium CMS, 6,3 x 7,7 mm
+C5;1;10µF 25V;C_0805_2012Metric;Céramique X5R ou X7R
+C6;1;22µF 10V;C_1206_3216Metric;Céramique X5R ou X7R
+D1;1;SMBJ15A;D_SMB;Diode d'écrêtage unidirectionnelle, boîtier SMB
+D2;1;SMBJ5.0A;D_SMB;Diode d'écrêtage unidirectionnelle, boîtier SMB
+D3;1;SS14;D_SMA;Schottky 1 A 40 V, boîtier SMA
+J1;1;12V IN (IRM-30);TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal;Bornier à vis 2 points, pas 5,08 mm, fils jusqu'à 1,5 mm² ou AWG 16 (type KF301 ou MKDS 1,5)
+J2;1;12V vers convertisseur 5V;TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal;Bornier à vis 2 points, pas 5,08 mm, fils jusqu'à 1,5 mm² ou AWG 16 (type KF301 ou MKDS 1,5)
+J3;1;5V du convertisseur;TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal;Bornier à vis 2 points, pas 5,08 mm, fils jusqu'à 1,5 mm² ou AWG 16 (type KF301 ou MKDS 1,5)
+J4;1;12V AMP (TPA3118);TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal;Bornier à vis 2 points, pas 5,08 mm, fils jusqu'à 1,5 mm² ou AWG 16 (type KF301 ou MKDS 1,5)
+J5;1;ESP32 Audio Kit (2x7);IDC-Header_2x07_P2.54mm_Vertical;Embase HE10 2x7 droite, pas 2,54 mm, avec détrompeur. Prévoir aussi la nappe 14 fils et ses deux fiches HE10 femelles
+J6;1;CN5;PinHeader_1x10_P2.54mm_Vertical;Barrette mâle droite, pas 2,54 mm, soudée SOUS la carte
+J7;1;CN6;PinHeader_1x08_P2.54mm_Vertical;Barrette mâle droite, pas 2,54 mm, soudée SOUS la carte
+J8;1;CN8;PinHeader_1x08_P2.54mm_Vertical;Barrette mâle droite, pas 2,54 mm, soudée SOUS la carte
+J9;1;CN9;PinHeader_1x06_P2.54mm_Vertical;Barrette mâle droite, pas 2,54 mm, soudée SOUS la carte (maintien mécanique seulement)
+LED1;1;LED rouge;LED_0805_2012Metric;LED 0805, couleur au choix
+Q1;1;AO4407A;SOIC-8_3.9x4.9mm_P1.27mm;MOSFET canal P, -30 V, SO-8, brochage S S S G D D D D, RDS(on) de 40 mΩ au plus à VGS = -4,5 V, VGS admissible d'au moins ±20 V (AO4407A, SI4435DDY, FDS4435BZ, IRF7416)
+Q2;1;2N7002;SOT-23;
+R1 R2;2;220k;R_0805_2012Metric;
+R3 R16 R18;3;1k;R_0805_2012Metric;R16, R17 et R18 : liaison série de secours, facultatives
+R4;1;100k;R_0805_2012Metric;
+R5;1;2.2k;R_1206_3216Metric;
+R10 R11 R12 R13 R14 R15;6;100;R_0805_2012Metric;
+R17;1;470;R_0805_2012Metric;R16, R17 et R18 : liaison série de secours, facultatives
+TP1;1;+12V;TestPoint_THTPad_D2.0mm_Drill1.0mm;Pastille de test, rien à monter
+TP2;1;+12V_AMP;TestPoint_THTPad_D2.0mm_Drill1.0mm;Pastille de test, rien à monter
+TP3;1;+5V;TestPoint_THTPad_D2.0mm_Drill1.0mm;Pastille de test, rien à monter
+TP4;1;+3V3_ESP;TestPoint_THTPad_D2.0mm_Drill1.0mm;Pastille de test, rien à monter
+TP5;1;GND;TestPoint_THTPad_D2.0mm_Drill1.0mm;Pastille de test, rien à monter
+U1;1;LDL1117S33R;SOT-223-3_TabPin2;Régulateur 3,3 V 1 A, SOT-223, brochage 1 = masse, 2 = sortie (languette), 3 = entrée, chute de 0,5 V au plus (LDL1117S33R, AP2114H-3.3). Pas d'AP7361C (autre brochage) ni d'AMS1117 (chute trop forte)
