@@ -628,6 +628,8 @@ void ui_tick(void)
     ui_bt_tick();
     ui_replay_tick();
     ui_maj_tick();
+    ui_eq_tick();
+    ui_bruit_tick();
 
     uint32_t inactive = lv_display_get_inactive_time(NULL);
     if (inactive < last_inactive)
@@ -654,7 +656,7 @@ void ui_tick(void)
     uint32_t limit = mode == APP_STANDBY ? MENU_TIMEOUT_STANDBY_MS : MENU_TIMEOUT_RADIO_MS;
     /* Une fenêtre laissée ouverte se referme comme un menu. Sauf la mise à jour, qui a son propre
      * délai ; la recherche d'enceintes attend plus longtemps, l'appareil met du temps à paraître. */
-    if (modal && !ui_maj_shown() && inactive > (ui_bt_scan_shown() ? MODAL_TIMEOUT_SCAN_MS : limit))
+    if (modal && !ui_maj_shown() && inactive > (ui_bt_scan_shown() || ui_bruit_shown() ? MODAL_TIMEOUT_SCAN_MS : limit))
         ui_modal_close();
     bool menu = current != UI_SCR_RADIO && current != UI_SCR_STANDBY && current != UI_SCR_RINGING;
     bool scanning = current == UI_SCR_SCAN && (ui_rs.state == RADIO_SCANNING || ui_rs.state == RADIO_STARTING);
@@ -747,6 +749,18 @@ bool ui_show_by_name(const char *name)
         ui_show(UI_SCR_SETTINGS);
         scr_settings_tab(4);
         ui_bt_scan_open();
+        return true;
+    }
+    if (!strcmp(name, "bruit")) {          /* recherche du bruit de fond */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(5);
+        ui_bruit_open();
+        return true;
+    }
+    if (!strcmp(name, "eq")) {             /* égaliseur */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(2);
+        ui_eq_open();
         return true;
     }
     if (!strcmp(name, "maj")) {            /* mise à jour sans fil */

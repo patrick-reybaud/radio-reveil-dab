@@ -22,5 +22,15 @@ void platform_set_alarm_mark(int64_t utc);
 const char *platform_version(void);
 /* Son de touche bref (retour d'un appui à l'écran) */
 void platform_click(void);
+/* Processeur : vitesse du cœur (MHz) et charge de la dernière mesure (%) */
+void platform_cpu_info(uint16_t *mhz, uint8_t *load);
+/* true : le cœur reste à pleine vitesse ; false : il ralentit tant que la charge le permet */
+void platform_cpu_fast(bool fast);
+/* Recherche du bruit de fond (ui_bruit.c). Tant que `on` : l'ampli du haut-parleur reste allumé et
+ * ne reçoit que du silence, pour écouter ce qui reste. Elle s'arrête d'elle-même si un réveil ou le
+ * minuteur sonne. */
+void platform_noise_test(bool on);
+/* Pendant cette recherche : tient éteint le module Bluetooth et Wi-Fi */
+void platform_noise_modem_off(bool off);
 
 #endif

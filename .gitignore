@@ -31,3 +31,6 @@ outputs/esp32_audiokit_sauvegarde_*.bin
 
 # Contenu d'origine d'une carte, lu avant de la flasher
 outputs/*_flash_avant_*.bin
+
+# Fichiers de mise à jour prêts à envoyer (reconstruits depuis les sources : docs/MISE_A_JOUR_*.md)
+outputs/maj-*/

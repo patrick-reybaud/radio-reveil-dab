@@ -61,3 +61,30 @@ void platform_click(void)
     if (sim_verbose)
         printf("[ui] clic\n");
 }
+
+void platform_noise_test(bool on)
+{
+    if (sim_verbose)
+        printf("[plateforme] recherche du bruit de fond : %s\n", on ? "ampli allumé, silence" : "terminée");
+}
+
+void platform_noise_modem_off(bool off)
+{
+    if (sim_verbose)
+        printf("[plateforme] module Bluetooth et Wi-Fi : %s\n", off ? "éteint pour l'essai" : "rallumé");
+}
+
+static bool cpu_fast;
+
+void platform_cpu_info(uint16_t *mhz, uint8_t *load)
+{
+    *mhz = cpu_fast ? 400 : 200;
+    *load = cpu_fast ? 17 : 34;
+}
+
+void platform_cpu_fast(bool fast)
+{
+    cpu_fast = fast;
+    if (sim_verbose)
+        printf("[plateforme] processeur : %s\n", fast ? "400 MHz" : "200 MHz tant que la charge le permet");
+}

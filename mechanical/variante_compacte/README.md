@@ -136,6 +136,10 @@ Le coffret perd un quart de son volume. Modèle idéal de `tools/acoustics.py`, 
 
 Chaque centimètre de profondeur en plus rendrait 0,22 L.
 
+Depuis la radio 0.6.0, l'égaliseur du poste corrige cette bosse et coupe sous l'accord, où la
+membrane n'est plus tenue : [`docs/EGALISEUR.md`](../../docs/EGALISEUR.md). Son calcul
+(`tools/egalisation.py`) reprend ce modèle avec les pertes du coffret et le moteur du haut-parleur.
+
 ## Pourquoi pas plus bas, ni plus étroit
 
 **Hauteur : 129 mm est le minimum de la façade telle qu'elle est dessinée.** Le cadre du haut-parleur (78 mm), centré sur l'écran, arrive à 0,9 mm sous le bois du dessus. Le dos, lui, tiendrait dans moins.

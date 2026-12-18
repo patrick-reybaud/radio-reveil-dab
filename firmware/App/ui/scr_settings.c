@@ -4,6 +4,7 @@
 
 #include "app.h"
 #include "clock.h"
+#include "eq.h"
 #include "platform.h"
 #include "settings.h"
 #include "stations.h"
@@ -21,7 +22,7 @@ static lv_obj_t *sw_auto, *lbl_sync, *roll_d, *roll_mo, *roll_y, *roll_hh, *roll
 /* Affichage */
 static lv_obj_t *sl_day, *sl_night, *lbl_day, *lbl_night, *lbl_nfrom, *lbl_nto, *btn_mode[2];
 /* Son */
-static lv_obj_t *sl_vmax, *lbl_vmax, *sw_click, *dd_ttone;
+static lv_obj_t *sl_vmax, *lbl_vmax, *sw_click, *dd_ttone, *lbl_eq;
 /* Stations */
 static lv_obj_t *lbl_count;
 /* Diagnostic */
@@ -271,23 +272,34 @@ static void ttone_listen_cb(lv_event_t *e)
     radio_overlay(s->timer_tone, 6000, s->volume < 50 ? 50 : s->volume);
 }
 
+static void eq_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_eq_open();
+}
+
 static void build_sound(lv_obj_t *tab)
 {
     sl_vmax = slider_row(tab, 0, &lbl_vmax, 10, 100, vmax_cb);
-    lv_obj_t *l = ui_label(tab, "Limite le volume d'écoute et protège les enceintes.\n"
-                                "Le volume de chaque réveil se règle dans Réveils.",
+    lv_obj_t *l = ui_label(tab, "Limite le volume d'écoute. Celui de chaque réveil se règle dans Réveils.",
                            &ui_font_16, UI_COL_FAINT);
-    lv_obj_set_pos(l, 0, 80);
+    lv_obj_set_pos(l, 0, 72);
+
+    /* Égaliseur : le bouton ouvre sa fenêtre et rappelle le préréglage en cours */
+    lv_obj_t *b = ui_btn(tab, "", &ui_font_20, eq_cb, NULL);
+    lv_obj_set_size(b, ROW_W, 56);
+    lv_obj_set_pos(b, 0, 108);
+    lbl_eq = lv_obj_get_child(b, 0);
 
     l = ui_label(tab, "Son des touches", &ui_font_20, UI_COL_TEXT);
-    lv_obj_set_pos(l, 0, 168);
+    lv_obj_set_pos(l, 0, 192);
     sw_click = lv_switch_create(tab);
     ui_style_switch(sw_click);
-    lv_obj_align(sw_click, LV_ALIGN_TOP_RIGHT, 0, 160);
+    lv_obj_align(sw_click, LV_ALIGN_TOP_RIGHT, 0, 184);
     lv_obj_add_event_cb(sw_click, click_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     l = ui_label(tab, "Sonnerie du minuteur", &ui_font_20, UI_COL_TEXT);
-    lv_obj_set_pos(l, 0, 236);
+    lv_obj_set_pos(l, 0, 260);
     static char opts[TONE_COUNT * 24];
     opts[0] = 0;
     for (int i = 0; i < TONE_COUNT; i++) {
@@ -298,11 +310,24 @@ static void build_sound(lv_obj_t *tab)
     ui_style_dropdown(dd_ttone);
     lv_dropdown_set_options(dd_ttone, opts);
     lv_obj_set_size(dd_ttone, 240, 52);
-    lv_obj_align(dd_ttone, LV_ALIGN_TOP_RIGHT, -66, 222);
+    lv_obj_align(dd_ttone, LV_ALIGN_TOP_RIGHT, -66, 246);
     lv_obj_add_event_cb(dd_ttone, ttone_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_t *b = ui_btn(tab, LV_SYMBOL_PLAY, &ui_font_20, ttone_listen_cb, NULL);
+    b = ui_btn(tab, LV_SYMBOL_PLAY, &ui_font_20, ttone_listen_cb, NULL);
     lv_obj_set_size(b, 56, 52);
-    lv_obj_align(b, LV_ALIGN_TOP_RIGHT, 0, 222);
+    lv_obj_align(b, LV_ALIGN_TOP_RIGHT, 0, 246);
+}
+
+/* Libellé du bouton de l'égaliseur : préréglage, et les réglages qui s'en écartent */
+static void eq_summary(void)
+{
+    const settings_t *s = settings_get();
+    char buf[96], extra[48] = "";
+    if (s->eq_bass)
+        snprintf(extra, sizeof extra, "  ·  graves %+d", s->eq_bass);
+    if (s->eq_treble)
+        snprintf(extra + strlen(extra), sizeof extra - strlen(extra), "  ·  aigus %+d", s->eq_treble);
+    snprintf(buf, sizeof buf, UI_SYM_MUSIC "  Égaliseur : %s%s", eq_preset_name(s->eq_preset), extra);
+    ui_set_text(lbl_eq, buf);
 }
 
 /* --- Stations ------------------------------------------------------------ */
@@ -345,20 +370,29 @@ static void maj_cb(lv_event_t *e)
     ui_maj_open();
 }
 
+static void bruit_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_bruit_open();
+}
+
 static void build_info(lv_obj_t *tab)
 {
     lbl_diag_k = ui_label(tab, "", &ui_font_16, UI_COL_DIM);
     lv_obj_set_pos(lbl_diag_k, 0, 0);
-    lv_obj_set_style_text_line_space(lbl_diag_k, 7, 0);
+    lv_obj_set_style_text_line_space(lbl_diag_k, 5, 0);
     lbl_diag_v = ui_label(tab, "", &ui_font_16, UI_COL_TEXT);
     lv_obj_set_pos(lbl_diag_v, 190, 0);
     lv_obj_set_width(lbl_diag_v, ROW_W - 190);
-    lv_obj_set_style_text_line_space(lbl_diag_v, 7, 0);
+    lv_obj_set_style_text_line_space(lbl_diag_v, 5, 0);
     lv_label_set_text(lbl_diag_k, "État\nStation\nFormat\nSignal\nAU décodées\nAU en erreur\n"
-                                  "Reed-Solomon\nPertes de synchro\nRécepteur\nLogiciel\nHeure");
+                                  "Reed-Solomon\nPertes de synchro\nRécepteur\nLogiciel\nProcesseur\nHeure");
     lv_obj_t *b = ui_btn(tab, LV_SYMBOL_REFRESH "  Mise à jour sans fil", &ui_font_20, maj_cb, NULL);
-    lv_obj_set_size(b, ROW_W, 52);
+    lv_obj_set_size(b, (ROW_W - 12) / 2, 52);
     lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    b = ui_btn(tab, LV_SYMBOL_VOLUME_MID "  Bruit de fond", &ui_font_20, bruit_cb, NULL);
+    lv_obj_set_size(b, (ROW_W - 12) / 2, 52);
+    lv_obj_align(b, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 }
 
 static void refresh_info(void)
@@ -374,14 +408,17 @@ static void refresh_info(void)
         snprintf(sync, sizeof(sync), "réglée à la main");
     }
     static char buf[512];       /* hors de la pile de la tâche principale */
+    uint16_t mhz;
+    uint8_t load;
+    platform_cpu_info(&mhz, &load);
     snprintf(buf, sizeof(buf),
              "%s\n%s%s%s\n%s%s%u kbit/s\n%u / 100\n%lu\n%lu\n%lu corrigés, %lu échecs\n%lu\n"
-             "C100 %s, firmware %u\n%s\n%s",
+             "C100 %s, firmware %u\n%s\n%u MHz, charge %u %%\n%s",
              ui_state_text(r->state), r->sid ? r->label : "—", r->sid ? "  ·  " : "", r->channel,
              r->format[0] ? r->format : "—", r->format[0] ? "  ·  " : "  ", r->bitrate,
              r->signal, (unsigned long)r->au_ok, (unsigned long)r->au_bad,
              (unsigned long)r->rs_fixed, (unsigned long)r->rs_failed, (unsigned long)r->sync_lost,
-             r->dongle_id[0] ? r->dongle_id : "?", r->dongle_fw, platform_version(), sync);
+             r->dongle_id[0] ? r->dongle_id : "?", r->dongle_fw, platform_version(), mhz, load, sync);
     ui_set_text(lbl_diag_v, buf);
 }
 
@@ -471,6 +508,7 @@ void scr_settings_enter(void)
     char buf[48];
     snprintf(buf, sizeof(buf), "Volume maximal  %d", s->volume_max);
     lv_label_set_text(lbl_vmax, buf);
+    eq_summary();
 
     int ens = 0;
     uint16_t seen[32];
@@ -499,6 +537,8 @@ void scr_settings_refresh(void)
         snprintf(buf, sizeof(buf), "Pas encore reçue du DAB (allumez la radio).");
     }
     ui_set_text(lbl_sync, buf);
+    if (lv_tabview_get_tab_active(tabview) == 2)
+        eq_summary();       /* la fenêtre de l'égaliseur vient peut-être de changer le préréglage */
     if (lv_tabview_get_tab_active(tabview) == 4)
         ui_bt_refresh_tab();
     if (lv_tabview_get_tab_active(tabview) == 5)

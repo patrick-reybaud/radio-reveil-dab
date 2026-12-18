@@ -14,12 +14,15 @@
 #include "audio_out.h"
 #include "btaudio.h"
 #include "btlink.h"
+#include "cpuclk.h"
 #include "fw_stage.h"
 #include "fwupdate.h"
 #include "input.h"
+#include "platform.h"
 #include "power.h"
 #include "radio.h"
 #include "rpplayer.h"
+#include "settings.h"
 #include "shell.h"
 #include "stations.h"
 #include "ui.h"
@@ -59,8 +62,8 @@ int main(void)
      * peut passer en veille. On ne le démarre pas. */
 
     log_init();
-    printf("\n\nRadio-réveil " FW_VERSION " (" __DATE__ " " __TIME__ "), SYSCLK %lu MHz\n",
-           (unsigned long)(HAL_RCC_GetSysClockFreq() / 1000000));
+    printf("\n\nRadio-réveil " FW_VERSION " (" __DATE__ " " __TIME__ "), cœur %lu MHz, bus %lu MHz\n",
+           (unsigned long)(SystemCoreClock / 1000000), (unsigned long)(HAL_RCC_GetHCLKFreq() / 1000000));
 
     /* 16 Ko : LVGL, toute l'interface, la console et l'entrée en veille passent par cette pile.
      * Mesuré le 18/12/2026 avec 8 Ko : 2,2 Ko de marge après quelques écrans et un arrêt complet,
@@ -91,6 +94,8 @@ static void main_task(void *arg)
 
     replay_init();   /* avant la radio, qui l'arrête quand elle change de station */
     app_init();      /* charge réglages et stations */
+    cpuclk_init();
+    platform_cpu_fast(settings_get()->cpu_fast != 0);
     radio_init();
     ui_init();
     input_init();
@@ -100,7 +105,7 @@ static void main_task(void *arg)
     btlink_init();
     LOG("main", "prêt, %d stations, tas libre %u", stations_count(), (unsigned)xPortGetFreeHeapSize());
 
-    TickType_t next_tick = xTaskGetTickCount(), next_input = next_tick, led = next_tick;
+    TickType_t next_tick = xTaskGetTickCount(), next_input = next_tick;
     TickType_t last_loop = xTaskGetTickCount();
     for (;;) {
         TickType_t t0 = xTaskGetTickCount();
@@ -126,10 +131,8 @@ static void main_task(void *arg)
             power_kick();
         }
         power_poll();
-        if (now - led > pdMS_TO_TICKS(1000)) {
-            led = now;
-            BSP_LED_Toggle(LED1);
-        }
+        /* Plus de voyant qui clignote chaque seconde : boîtier fermé, personne ne le voit, et c'est
+         * un courant de moins qui bat sur l'alimentation. LED1 reste éteinte. */
         vTaskDelay(pdMS_TO_TICKS(wait < 2 ? 2 : wait > 10 ? 10 : wait));
     }
 }
@@ -143,8 +146,56 @@ static void init_sections(void)
     memset(&_sdtcm_bss, 0, (size_t)((char *)&_edtcm_bss - (char *)&_sdtcm_bss));
 }
 
-/* 400 MHz : le maximum en alimentation SMPS directe (la carte Discovery est câblée ainsi,
- * le 480 MHz exige le mode VOS0 réservé à l'alimentation LDO). */
+/* PLL1 à 400 MHz : le maximum en alimentation SMPS directe (la carte Discovery est câblée ainsi,
+ * le 480 MHz exige le mode VOS0 réservé à l'alimentation LDO).
+ *
+ * Le cœur n'en prend que la moitié tant que la charge le permet (cpuclk.c). Les deux réglages
+ * donnent les mêmes horloges aux bus, donc à tous les périphériques :
+ *   cœur 200 MHz : PLL1 / 2 (D1CPRE) puis bus AHB / 1 (HPRE)  → AHB 200 MHz, APB 100 MHz ;
+ *   cœur 400 MHz : PLL1 / 1 (D1CPRE) puis bus AHB / 2 (HPRE)  → AHB 200 MHz, APB 100 MHz.
+ * SDRAM, QSPI, liaison SPI, console, I2C, temporisateurs : rien n'est à recalculer. */
+static uint32_t cpu_mhz = 200;
+
+uint32_t system_cpu_mhz(void)
+{
+    return cpu_mhz;
+}
+
+/* Attente entre deux écritures des diviseurs : chacune prend effet jusqu'à 16 périodes de l'horloge
+ * APB plus tard (0,32 µs à 50 MHz). 300 tours font plusieurs microsecondes aux deux vitesses. */
+static void prescaler_settle(void)
+{
+    for (volatile uint32_t i = 0; i < 300u; i++) {
+    }
+}
+
+/* Changement en marche, en deux temps, pour que le bus AHB ne dépasse jamais 200 MHz : il passe un
+ * instant par 100 MHz. Interruptions masquées une dizaine de microsecondes. */
+void system_cpu_mhz_set(uint32_t mhz)
+{
+    mhz = mhz >= 400 ? 400 : 200;
+    if (mhz == cpu_mhz)
+        return;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (mhz == 400) {
+        MODIFY_REG(RCC->D1CFGR, RCC_D1CFGR_HPRE, RCC_D1CFGR_HPRE_DIV2);        /* AHB 100 MHz */
+        prescaler_settle();
+        MODIFY_REG(RCC->D1CFGR, RCC_D1CFGR_D1CPRE, RCC_D1CFGR_D1CPRE_DIV1);    /* cœur 400, AHB 200 */
+    } else {
+        MODIFY_REG(RCC->D1CFGR, RCC_D1CFGR_D1CPRE, RCC_D1CFGR_D1CPRE_DIV2);    /* cœur 200, AHB 100 */
+        prescaler_settle();
+        MODIFY_REG(RCC->D1CFGR, RCC_D1CFGR_HPRE, RCC_D1CFGR_HPRE_DIV1);        /* AHB 200 MHz */
+    }
+    prescaler_settle();
+    cpu_mhz = mhz;
+    SystemCoreClock = mhz * 1000000u;
+    /* Le battement de FreeRTOS compte les cycles du cœur */
+    SysTick->LOAD = SystemCoreClock / configTICK_RATE_HZ - 1u;
+    SysTick->VAL = 0;
+    __set_PRIMASK(primask);
+}
+
 static void SystemClock_Config(void)
 {
     RCC_ClkInitTypeDef clk = {0};
@@ -179,8 +230,8 @@ static void SystemClock_Config(void)
     clk.ClockType = RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_D1PCLK1 | RCC_CLOCKTYPE_PCLK1 |
                     RCC_CLOCKTYPE_PCLK2 | RCC_CLOCKTYPE_D3PCLK1;
     clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
-    clk.SYSCLKDivider = RCC_SYSCLK_DIV1;
-    clk.AHBCLKDivider = RCC_HCLK_DIV2;
+    clk.SYSCLKDivider = cpu_mhz == 400 ? RCC_SYSCLK_DIV1 : RCC_SYSCLK_DIV2;
+    clk.AHBCLKDivider = cpu_mhz == 400 ? RCC_HCLK_DIV2 : RCC_HCLK_DIV1;
     clk.APB3CLKDivider = RCC_APB3_DIV2;
     clk.APB1CLKDivider = RCC_APB1_DIV2;
     clk.APB2CLKDivider = RCC_APB2_DIV2;

@@ -802,6 +802,7 @@ void radio_init(void)
     status.state = RADIO_OFF;
     volume = settings_get()->volume;
     status.volume = volume;
+    radio_eq_update();
     ts_init();
     slide_init();
     xTaskCreate(radio_task, "radio", 2048, NULL, 4, NULL);
@@ -845,6 +846,13 @@ void radio_stop(void)
     tone_on = false;
     replay_off();
     send(CMD_STOP, 0, false);
+}
+
+void radio_eq_update(void)
+{
+    const settings_t *s = settings_get();
+    eq_user_t u = {s->eq_preset, s->eq_bass, s->eq_treble, s->eq_loudness != 0};
+    audio_out_eq(&u);
 }
 
 void radio_set_volume(uint8_t v)

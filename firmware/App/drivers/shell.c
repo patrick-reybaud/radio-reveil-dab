@@ -10,6 +10,7 @@
 #include "btlink.h"
 #include "fwupdate.h"
 #include "clock.h"
+#include "cpuclk.h"
 #include "display.h"
 #include "log.h"
 #include "power.h"
@@ -82,6 +83,13 @@ static void print_status(void)
     printf("différé %s  retard %lu s  tampon %lu s  |  scan %u/%u trouvées %u  |  dongle fw %u %s  |  tas %u\n",
            r.paused ? "en pause" : "lecture", (unsigned long)r.delay_s, (unsigned long)r.buffer_s, r.scan_index,
            r.scan_total, r.scan_found, r.dongle_fw, r.dongle_id, (unsigned)xPortGetFreeHeapSize());
+    const settings_t *s = settings_get();
+    cpuclk_info_t ci;
+    cpuclk_get(&ci, false);
+    printf("égaliseur « %s »  graves %+d  aigus %+d  renfort à bas volume %s  limiteur %.1f dB  remises à zéro %lu  |  "
+           "cœur %u MHz, charge %u %%\n",
+           eq_preset_name(s->eq_preset), s->eq_bass, s->eq_treble, s->eq_loudness ? "oui" : "non", (double)a.limiter_db,
+           (unsigned long)a.eq_resets, ci.mhz, ci.load);
 }
 
 static void list_stations(void)
@@ -116,7 +124,7 @@ static void exec(char *line)
                "seek <s> | key up|down|left|right|enter | wake [long] | screen <nom> | tone <n>|+<n>|off | ring <n>\n"
                "timer <s> | settime AAAA-MM-JJ HH:MM | bright <0-100> | tasks | lp on|off | sleep | audio on|off\n"
                "bt [status] | bt test <s> [diviseur] | bt speed <diviseur> | bt send <commande> | bt reset\n"
-               "update [on|off|flash] | amp [on|off|auto]\n"
+               "update [on|off|flash] | amp [on|off|auto] | cpu [auto|400|200]\n"
                "replay [status] | list | play <n> | seek <s> | pause | resume | stop | key <clé>\n");
     } else if (!strcmp(cmd, "status")) {
         print_status();
@@ -207,6 +215,16 @@ static void exec(char *line)
         printf("RTC utc=%ld (%02ld:%02ld:%02ld) TR=%08lx DR=%08lx SSR=%lu BDCR=%08lx\n", (long)u, (long)(u / 3600 % 24),
                (long)(u / 60 % 60), (long)(u % 60), (unsigned long)RTC->TR, (unsigned long)RTC->DR,
                (unsigned long)RTC->SSR, (unsigned long)RCC->BDCR);
+    } else if (!strcmp(cmd, "cpu")) {
+        /* cpu : vitesse et charge ; cpu 400 | 200 : vitesse imposée (essais) ; cpu auto : selon la charge */
+        if (a)
+            cpuclk_mode(!strcmp(a, "400") ? CPUGOV_FAST : !strcmp(a, "200") ? CPUGOV_SLOW : CPUGOV_AUTO);
+        cpuclk_info_t ci;
+        cpuclk_get(&ci, true);
+        static const char *const modes_cpu[] = {"selon la charge", "400 MHz imposés", "200 MHz imposés"};
+        printf("cœur à %u MHz (%s), bus %lu MHz ; charge %u %%, maximum %u %% depuis la dernière lecture ; "
+               "%u passage(s) à 400 MHz demandés par la charge\n",
+               ci.mhz, modes_cpu[ci.mode], (unsigned long)(HAL_RCC_GetHCLKFreq() / 1000000), ci.load, ci.load_max, ci.boosts);
     } else if (!strcmp(cmd, "perf")) {
         extern volatile uint32_t perf_loop_max_ms, perf_lvgl_max_ms, perf_loops;
         printf("boucle UI : %lu tours, écart max %lu ms, rendu LVGL max %lu ms, rafraîchissements %lu\n",

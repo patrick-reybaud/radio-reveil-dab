@@ -16,7 +16,8 @@ Capture d'une séquence : `SIM_TAP="400,412" SIM_SHOTS=0,200,400,800 ./build/rad
 `f_0000.png`, `f_0200.png`… (`SIM_TOAST=<texte>` affiche une notification, `SIM_TIMER=<s>`
 lance le minuteur, `SIM_SID=F201` écoute cette station, `SIM_LIVE=1` laisse l'écran `radio` en
 direct au lieu de le mettre en pause). Écran `replay` ; `SIM_REPLAY=play`, `pause` ou `load` : une
-émission en écoute. Écrans Bluetooth : `settings_bt`, `bt_scan`. Mise à jour sans fil : `maj`
+émission en écoute. Écrans Bluetooth : `settings_bt`, `bt_scan`. Égaliseur : `eq`. Recherche du
+bruit de fond du haut-parleur : `bruit`. Mise à jour sans fil : `maj`
 (`SIM_MAJ=start`, `transfer`, `save`, `install`, `error`, `old`, `refused`, `essai` ou `module`
 fige un état).
 

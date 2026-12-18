@@ -456,6 +456,11 @@ void radio_mute(bool mute)
     rs.muted = mute;
 }
 
+/* Le simulateur n'a pas de son : l'égaliseur se règle et se dessine, rien de plus */
+void radio_eq_update(void)
+{
+}
+
 void radio_pause(void)
 {
     update();

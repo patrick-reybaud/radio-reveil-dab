@@ -70,6 +70,9 @@ void radio_set_volume(uint8_t volume);          /* 0..100, appliqué immédiatem
 /* Montée progressive de 0 au volume donné (réveil). */
 void radio_fade_in(uint8_t volume, uint16_t seconds);
 void radio_mute(bool mute);
+/* Égaliseur du haut-parleur : relit les réglages (eq_preset, eq_bass, eq_treble, eq_loudness) et les
+ * applique. À appeler après les avoir modifiés. */
+void radio_eq_update(void);
 
 /* Écoute différée */
 void radio_pause(void);

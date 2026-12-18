@@ -28,6 +28,8 @@ uint32_t power_slept_ms(void);
 void platform_amp_poll(void);
 void platform_amp_force(int mode);
 int platform_amp_forced(void);
+/* Recherche du bruit de fond (platform_noise_modem_off) : tient le modem éteint, poste éveillé */
+void power_modem_test(bool off);
 /* Recharge le chien de garde (boucle principale) */
 void power_kick(void);
 /* Vrai si la carte vient de sortir d'un arrêt profond (Standby) */

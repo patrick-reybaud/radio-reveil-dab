@@ -112,6 +112,7 @@ set(APP_SRC
   ${APP}/radio/slide.c
   ${APP}/audio/audio_out.c
   ${APP}/audio/amp.c
+  ${APP}/audio/eq.c
   ${APP}/audio/timeshift.c
   ${APP}/audio/faad_alloc.c
   ${APP}/audio/tones.c
@@ -129,6 +130,8 @@ set(APP_SRC
   ${APP}/clock/clock_rtc.c
   ${APP}/power/platform_board.c
   ${APP}/power/power.c
+  ${APP}/power/cpugov.c
+  ${APP}/power/cpuclk.c
   ${APP}/drivers/input.c
   ${APP}/drivers/shell.c
   ${APP}/bt/btlink.c

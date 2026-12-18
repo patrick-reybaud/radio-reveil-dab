@@ -11,6 +11,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "eq.h"
+
 bool audio_out_init(void);
 /* Change la fréquence d'échantillonnage (32000 ou 48000) ; vide le tampon. */
 void audio_out_set_rate(uint32_t rate);
@@ -46,6 +48,14 @@ void audio_out_tap(void (*fn)(const int16_t *frames, uint32_t n));
 /* Coupe le haut-parleur du poste (le son continue vers la recopie) */
 void audio_out_mute_internal(bool mute);
 
+/* Égaliseur du haut-parleur du poste (eq.h) : préréglage, graves, aigus, compensation à bas volume.
+ * Les deux voies y sont aussi additionnées, l'ampli étant mono. */
+void audio_out_eq(const eq_user_t *u);
+
+/* Recherche du bruit de fond : le haut-parleur ne reçoit plus que du silence, sans que rien d'autre
+ * ne change (l'ampli reste commandé par audio_out_amp_poll) */
+void audio_out_silence(bool on);
+
 /* Coupe le codec (veille) / le rallume */
 void audio_out_power(bool on);
 /* Ampli du haut-parleur, alimenté à travers le shield (amp.h). À appeler toutes les 50 ms : `want`
@@ -56,6 +66,8 @@ bool audio_out_amp_on(void);
 typedef struct {
     uint32_t underruns;
     int32_t ppm;            /* correction appliquée */
+    float limiter_db;       /* réduction du limiteur de l'égaliseur en ce moment (0 = aucune) */
+    uint32_t eq_resets;     /* remises à zéro des filtres : doit rester à 0 */
 } audio_out_stats_t;
 void audio_out_stats(audio_out_stats_t *st);
 

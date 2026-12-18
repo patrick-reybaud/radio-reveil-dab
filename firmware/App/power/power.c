@@ -40,6 +40,7 @@ static uint32_t awake_since;
 static bool audio_cut;       /* le codec a été coupé pour la veille et pas encore rallumé */
 static bool announced;
 static volatile uint32_t slept_ms;   /* temps passé en Stop, que le tick FreeRTOS ne compte pas */
+static bool modem_test_off;          /* recherche du bruit de fond : modem tenu éteint, poste éveillé */
 static uint32_t stop_once(bool button_only);
 
 /* Broches de réveil : joystick PK2..PK6 (actifs bas), tactile PK7 (INT actif bas), Wakeup PC13 */
@@ -100,6 +101,11 @@ void power_init(void)
     HAL_NVIC_EnableIRQ(RTC_WKUP_IRQn);
     HAL_NVIC_SetPriority(RTC_Alarm_IRQn, 6, 0);
     HAL_NVIC_EnableIRQ(RTC_Alarm_IRQn);
+}
+
+void power_modem_test(bool off)
+{
+    modem_test_off = off;
 }
 
 bool power_woke_from_standby(void)
@@ -407,7 +413,10 @@ void power_poll(void)
 {
     if (!request) {
         wake_done();
-        btlink_resume();     /* sans effet si le modem est déjà allumé */
+        if (modem_test_off)
+            btlink_suspend();    /* recherche du bruit de fond : le modem reste éteint, poste éveillé */
+        else
+            btlink_resume();     /* sans effet si le modem est déjà allumé */
         return;
     }
     /* Endormie ou arrêtée, la radio ne reçoit plus rien du modem. Fichier en cours de réception,

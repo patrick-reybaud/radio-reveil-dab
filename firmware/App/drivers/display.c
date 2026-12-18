@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "FreeRTOS.h"
+#include "cpuclk.h"
 #include "i2c_bus.h"
 #include "log.h"
 #include "lvgl.h"
@@ -354,6 +355,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
         i2c_bus_check();
     i2c_bus_unlock();
     if (err == BSP_ERROR_NONE && st.TouchDetected) {
+        cpuclk_touch();
         last_x = st.TouchX;
         last_y = st.TouchY;
         data->state = LV_INDEV_STATE_PRESSED;

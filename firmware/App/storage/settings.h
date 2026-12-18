@@ -38,13 +38,22 @@ typedef struct {
     uint8_t key_click_off;              /* 1 = pas de son au toucher (0 par défaut : son actif) */
     /* --- ajouts de la version 2 (les réglages v1 sont repris tels quels) --- */
     uint8_t timer_tone;                 /* sonnerie du minuteur de cuisine */
-    uint8_t reserved[15];               /* futurs réglages sans nouvelle migration */
+    /* --- ajouts de la version 0.6, pris sur la réserve : 0 est partout la valeur par défaut, celle
+     * que trouve un poste mis à jour --- */
+    uint8_t eq_preset;                  /* égaliseur (eq.h) : 0 = « Normal » */
+    int8_t eq_bass, eq_treble;          /* graves et aigus, -6 à +6 dB */
+    uint8_t eq_loudness;                /* 1 = graves et aigus relevés à bas volume */
+    uint8_t cpu_fast;                   /* 1 = processeur toujours à pleine vitesse (cpuclk.h) */
+    uint8_t reserved[10];               /* futurs réglages sans nouvelle migration */
 } settings_t;
 
 /* Taille de la version 1 du bloc : les champs v1 ne doivent jamais bouger */
 #define SETTINGS_V1_SIZE 76
 _Static_assert(sizeof(alarm_t) == 12, "alarm_t : taille modifiée");
 _Static_assert(__builtin_offsetof(settings_t, timer_tone) == SETTINGS_V1_SIZE, "settings_t : champs v1 déplacés");
+/* La version 2 du bloc garde sa taille : une version antérieure du micrologiciel, remise par un
+ * retour en arrière, doit pouvoir le relire */
+_Static_assert(sizeof(settings_t) == 92, "settings_t : taille du bloc v2 modifiée");
 
 void settings_init(void);           /* charge, ou valeurs par défaut */
 settings_t *settings_get(void);     /* modifiable en place, puis settings_save() */

@@ -30,7 +30,7 @@ void rtos_assert_failed(const char *file, int line);
 #define configSUPPORT_DYNAMIC_ALLOCATION        1
 #define configUSE_NEWLIB_REENTRANT              0
 
-#define configUSE_IDLE_HOOK                     0
+#define configUSE_IDLE_HOOK                     1   /* mesure de la charge : cpuclk.c */
 #define configUSE_TICK_HOOK                     0
 #define configCHECK_FOR_STACK_OVERFLOW          2
 #define configUSE_MALLOC_FAILED_HOOK            1

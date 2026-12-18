@@ -5,6 +5,7 @@
 
 #include "FreeRTOS.h"
 #include "amp.h"
+#include "eq.h"
 #include "i2c_bus.h"
 #include "log.h"
 #include "stm32h747i_discovery_audio.h"
@@ -56,6 +57,35 @@ static int32_t amp_gain;            /* Q15, lu et écrit dans l'interruption DMA
 #define CLICK_HOLD_MS 4000          /* ampli gardé allumé après un son de touche */
 static volatile int32_t tap_gain_target, tap_gain_cur;   /* Q15 */
 static int16_t tap_buf[DMA_FRAMES * 2];
+
+/* Égaliseur du haut-parleur (eq.h) : réglages de l'utilisateur et volume, dont dépend la compensation
+ * à bas volume. Les filtres sont recalculés quand l'un d'eux ou la fréquence de sortie change. */
+static eq_user_t eq_user;
+static uint8_t eq_volume;
+/* Recherche du bruit de fond (ui_bruit.c) : rien n'est envoyé au haut-parleur, ampli allumé */
+static volatile bool test_silence;
+
+static void eq_apply(void)
+{
+    /* Appelée par plusieurs tâches (radio pour le volume et la fréquence, interface pour les
+     * réglages) : une à la fois. L'ordonnanceur est suspendu le temps du calcul, une centaine de
+     * microsecondes ; les interruptions, elles, ne sont pas masquées (la liaison avec le modem
+     * tient à leur ponctualité), et celle du son ne lit que le jeu de filtres déjà complet. */
+    vTaskSuspendAll();
+    eq_set(&eq_user, eq_volume, rate);
+    xTaskResumeAll();
+}
+
+void audio_out_eq(const eq_user_t *u)
+{
+    eq_user = *u;
+    eq_apply();
+}
+
+void audio_out_silence(bool on)
+{
+    test_silence = on;
+}
 
 HAL_StatusTypeDef MX_SAI1_ClockConfig(SAI_HandleTypeDef *hsai, uint32_t SampleRate)
 {
@@ -169,7 +199,16 @@ static void fill(int16_t *dst)
     if (mute_internal || (ag == 0 && agt == 0)) {
         memset(dst, 0, DMA_FRAMES * 4);
         amp_gain = mute_internal ? 0 : ag;
-    } else if (ag != 32768 || agt != 32768) {
+        return;
+    }
+    /* Somme des deux voies (ampli mono) et égaliseur : tout ce que le haut-parleur joue y passe,
+     * radio, sonneries et son des touches. L'enceinte Bluetooth, servie plus haut, garde la stéréo
+     * et n'est pas corrigée : la correction est celle de ce coffret. */
+    if (test_silence)
+        memset(dst, 0, DMA_FRAMES * 4);
+    else
+        eq_process(dst, DMA_FRAMES);
+    if (ag != 32768 || agt != 32768) {
         for (uint32_t i = 0; i < DMA_FRAMES; i++) {
             dst[2 * i] = (int16_t)((dst[2 * i] * ag) >> 15);
             dst[2 * i + 1] = (int16_t)((dst[2 * i + 1] * ag) >> 15);
@@ -247,6 +286,12 @@ static bool start(void)
     init.Volume = 80;
     if (BSP_AUDIO_OUT_Init(0, &init) != BSP_ERROR_NONE)
         return false;
+    /* Le pilote de ST règle les quatre lignes du codec (horloge maître 12,3 MHz sur PG7 ; trame,
+     * horloge bit et données sur PE4, PE5, PE6) sur leurs fronts les plus raides, prévus pour
+     * 100 MHz et plus. Le cran « moyen » suffit largement et rayonne moins. */
+    MODIFY_REG(GPIOE->OSPEEDR, GPIO_OSPEEDR_OSPEED4 | GPIO_OSPEEDR_OSPEED5 | GPIO_OSPEEDR_OSPEED6,
+               GPIO_OSPEEDR_OSPEED4_0 | GPIO_OSPEEDR_OSPEED5_0 | GPIO_OSPEEDR_OSPEED6_0);
+    MODIFY_REG(GPIOG->OSPEEDR, GPIO_OSPEEDR_OSPEED7, GPIO_OSPEEDR_OSPEED7_0);
     memset(dma_buf, 0, sizeof dma_buf);
     if (BSP_AUDIO_OUT_Play(0, (uint8_t *)dma_buf, sizeof dma_buf) != BSP_ERROR_NONE)
         return false;
@@ -311,6 +356,7 @@ bool audio_out_init(void)
         click_wave[i] = (int16_t)(CLICK_AMPL * expf(-t * 400.0f) * sinf(2.0f * 3.14159265f * 2000.0f * t));
     }
     ring_rd = ring_wr = 0;
+    eq_apply();     /* préréglage « Normal » en attendant les réglages (radio_eq_update) */
     /* AMP_EN (D8, PJ5) : sortie à 0, ampli éteint. Avant cela, et pendant un reset, le chargeur ou
      * une mise à jour, R4 du shield le tient éteint. */
     __HAL_RCC_GPIOJ_CLK_ENABLE();
@@ -330,6 +376,7 @@ void audio_out_set_rate(uint32_t r)
     if (r == rate)
         return;
     rate = r;
+    eq_apply();     /* les filtres se calculent pour une fréquence d'échantillonnage */
     /* Codec coupé pour la veille : il prendra cette fréquence quand il sera rallumé. Le relancer ici
      * le laisserait « en marche » avec une PLL arrêtée par le Stop suivant. */
     if (!want_on)
@@ -391,6 +438,11 @@ void audio_out_volume(uint8_t volume)
     /* enceinte Bluetooth : -25 dB à 0 dB au lieu de -50 dB à 0 dB */
     if (volume > 100)
         volume = 100;
+    if (volume != eq_volume) {
+        eq_volume = volume;
+        if (eq_user.loudness)
+            eq_apply();     /* la compensation à bas volume suit le volume */
+    }
     tap_gain_target = volume ? (int32_t)(32767.0f * powf(10.0f, (float)(volume - 100) * 0.25f / 20.0f)) : 0;
 }
 
@@ -445,4 +497,6 @@ void audio_out_stats(audio_out_stats_t *st)
 {
     st->underruns = underruns;
     st->ppm = ppm_now;
+    st->limiter_db = eq_limiter_db();
+    st->eq_resets = eq_resets();
 }

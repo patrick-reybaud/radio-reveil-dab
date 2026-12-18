@@ -5,6 +5,7 @@
 #include "app.h"
 #include "audio_out.h"
 #include "btctl.h"
+#include "cpuclk.h"
 #include "display.h"
 #include "main.h"
 #include "power.h"
@@ -59,6 +60,30 @@ void platform_click(void)
     audio_out_click();
 }
 
+void platform_cpu_info(uint16_t *mhz, uint8_t *load)
+{
+    cpuclk_info_t i;
+    cpuclk_get(&i, false);
+    *mhz = i.mhz;
+    *load = i.load;
+}
+
+/* Vitesse du cœur : pleine vitesse si l'utilisateur l'a demandé ; sinon selon la charge, et tenue à
+ * 200 MHz pendant la recherche du bruit de fond, où chaque toucher l'accélérerait pour une minute
+ * et empêcherait de comparer les deux vitesses à l'oreille. */
+static bool cpu_fast, noise_test;
+
+static void cpu_apply(void)
+{
+    cpuclk_mode(cpu_fast ? CPUGOV_FAST : noise_test ? CPUGOV_SLOW : CPUGOV_AUTO);
+}
+
+void platform_cpu_fast(bool fast)
+{
+    cpu_fast = fast;
+    cpu_apply();
+}
+
 /* Ampli du haut-parleur : allumé quand le poste doit se faire entendre, éteint en veille. « Radio
  * allumée » ne suffit pas : en veille, un réveil ou le minuteur qui sonnent, l'essai d'une sonnerie
  * dans les réglages et le téléphone qui joue doivent s'entendre aussi. Pendant le pré-démarrage
@@ -75,10 +100,30 @@ int platform_amp_forced(void)
     return amp_forced;
 }
 
+/* Recherche du bruit de fond : ampli allumé, silence envoyé au haut-parleur */
+void platform_noise_modem_off(bool off)
+{
+    power_modem_test(noise_test && off);
+}
+
+void platform_noise_test(bool on)
+{
+    noise_test = on;
+    audio_out_silence(on);
+    if (!on)
+        power_modem_test(false);
+    cpu_apply();
+}
+
 void platform_amp_poll(void)
 {
     bool want;
-    if (amp_forced >= 0) {
+    /* Un réveil ou le minuteur doivent s'entendre quoi qu'il arrive : ils mettent fin à l'essai */
+    if (noise_test && (app_mode() == APP_RINGING || app_timer_ringing()))
+        platform_noise_test(false);
+    if (noise_test) {
+        want = true;
+    } else if (amp_forced >= 0) {
         want = amp_forced;
     } else {
         btctl_status_t bt;

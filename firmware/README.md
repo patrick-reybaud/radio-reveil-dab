@@ -52,6 +52,7 @@ Les commandes passent par le port série du ST-LINK (`../tools/cmd.sh "<commande
 | `update`, `update on`, `update off`, `update flash` | mise à jour sans fil : état (dernière réception, version à l'essai ou adoptée, chargeur capable ou non de revenir en arrière) ; lance le mode comme le bouton « Mise à jour sans fil » des réglages (le modem allume son Wi-Fi et sa page web, la clé s'affiche) ; l'arrête ; essai d'écriture et de relecture de la flash externe |
 | `replay`, `replay list`, `replay play <n>`, `replay seek <s>`, `replay pause`, `resume`, `stop`, `replay key <clé>` | replay de Radio France : état, liste affichée à l'écran, lecture ; `key` donne au modem la clé de l'API (ou `tools/replay_key.py`) |
 | `perf` | réactivité de l'interface : tours de boucle, écart maximal, durée maximale du rendu LVGL |
+| `cpu`, `cpu 400`, `cpu 200`, `cpu auto` | vitesse du cœur et charge mesurée (dernière fenêtre, maximum depuis la lecture précédente, accélérations demandées par la charge) ; vitesse imposée pour un essai ; retour au choix selon la charge |
 | `bt`, `bt test <s> [diviseur]`, `bt blind <s> [diviseur]`, `bt speed <diviseur>`, `bt send <commande>`, `bt probe`, `bt rate`, `bt reset`, `bt cs <µs> <µs>`, `bt dump [n]` | liaison SPI avec le modem Bluetooth (ESP32) : état et compteurs d'erreurs, essai de débit (`blind` : sans attendre PRÊT, résultat sur la console de l'ESP32), horloge = 100 MHz / diviseur, envoi d'une commande au modem (`BT ON`, `SCAN ON`…), mesure des broches par l'ESP32, débits réels vers l'enceinte sur 60 s (`rate`), reset de l'ESP32, délais de CS, affichage des paquets refusés |
 
 ## Organisation
@@ -64,12 +65,17 @@ App/usb/             hôte USB (OTG HS + PHY ULPI) et classe « C100 » (bulk 0x
 App/radio/           c100.c (protocole du dongle, portage de dab_test/c100.py), radio.c (moteur :
                      tâches radio et audio, API radio.h), slide.c (JPEG/PNG du diaporama)
 App/dab/             bibliothèque DAB portable : FIC, superframes, Reed-Solomon, PAD (DLS, DL+, MOT)
-App/audio/           audio_out.c (SAI1 → WM8994, volume numérique, dérive par PLL2), timeshift.c
+App/audio/           audio_out.c (SAI1 → WM8994, volume numérique, dérive par PLL2), timeshift.c,
+                     eq.c (égaliseur du haut-parleur : somme des deux voies, filtres, limiteur ;
+                     préréglages eq_presets.h générés par ../tools/egalisation.py ; étude : ../docs/EGALISEUR.md),
+                     amp.c (commande du 12 V de l'ampli)
 App/clock/           clock_rtc.c (RTC en UTC), tz_europe.c (heure de Paris)
 App/storage/         réglages et stations (blocs CRC), storage_flash.c (journal en flash)
 App/app/             logique applicative portable : modes, réveils, snooze, minuterie
 App/ui/              écrans LVGL et polices
-App/power/           veille Stop, arrêt profond Standby, chien de garde, services platform.h
+App/power/           veille Stop, arrêt profond Standby, chien de garde, services platform.h ;
+                     cpugov.c (vitesse du cœur selon la charge, logique seule) et cpuclk.c (mesure de la
+                     charge, changement d'horloge)
 App/bt/              btlink.c (liaison SPI5 avec le modem Bluetooth ESP32, tâche « btlink »), btlink_proto.h
                      (format des paquets, commun avec ../esp32), btaudio.c et resample.c (son du téléphone),
                      btspk.c (son vers une enceinte), btctl.c (état Bluetooth pour l'interface, API
@@ -93,6 +99,7 @@ Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H
 | `main` | 3 | LVGL (seule tâche à l'utiliser), `app_tick`, `ui_tick`, entrées, console, veille |
 | `btlink` | 4 | échanges SPI avec le modem Bluetooth : un paquet toutes les 100 ms au repos, en continu quand du son ou des données circulent |
 | `shell` | 2 | réception des lignes de commande |
+| temporisateurs | 6 | toutes les 250 ms, mesure de la charge et choix de la vitesse du cœur (`cpuclk.c`) |
 
 ### Mémoire
 
@@ -108,6 +115,17 @@ Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H
 ### Décisions et écarts par rapport au plan
 
 - **400 MHz** et non 480 : la Discovery est alimentée en SMPS directe, qui interdit le mode VOS0.
+- **Le cœur à 200 MHz tant que la charge le permet** (0.6.0). La PLL reste à 400 MHz ; seuls deux
+  diviseurs s'échangent (cœur / 2 et bus / 1, au lieu de cœur / 1 et bus / 2), si bien que les bus
+  gardent 200 et 100 MHz : aucun périphérique ne voit la différence. La charge est mesurée par le
+  temps laissé à la tâche de repos ; le cœur reprend 400 MHz dès qu'on touche l'écran ou que la
+  charge dépasse 90 % (75 % deux fois de suite), et revient à 200 après une minute sous 30 %.
+  La tâche de repos ne met pas le processeur en sommeil : son courant reste constant, sans
+  battement au rythme des interruptions, ce qui compte pour un ampli branché sur la même masse.
+  Essai de la logique : `make -C ../tests/horloge`. **Jamais mesuré sur la carte** : `cpu` donne la
+  charge réelle, à relever en écoute HE-AAC v2 avec diaporama.
+- **Égaliseur et somme des deux voies** (0.6.0) dans l'interruption de la sortie audio, en
+  flottants simple précision : `../docs/EGALISEUR.md`. Essai : `make -C ../tests/egaliseur`.
 - **FAAD2 reçoit l'AudioSpecificConfig** (`dab_sf_asc`) et non de l'ADTS : seul l'ASC signale
   les trames de 960 échantillons du DAB+.
 - **Volume numérique** dans l'interruption DMA : le codec reste à volume fixe, car son bus I2C4

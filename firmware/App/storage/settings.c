@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "blob.h"
+#include "eq.h"
 #include "platform.h"
 #include "tones.h"
 
@@ -50,6 +51,11 @@ static void sanitize(settings_t *s)
     if (s->bright_day < SETTINGS_BRIGHT_MIN) s->bright_day = SETTINGS_BRIGHT_MIN;
     if (s->bright_night < SETTINGS_BRIGHT_MIN) s->bright_night = SETTINGS_BRIGHT_MIN;
     if (s->timer_tone >= TONE_COUNT) s->timer_tone = TONE_CHIME;
+    if (s->eq_preset >= eq_preset_count()) s->eq_preset = 0;
+    if (s->eq_bass > EQ_TONE_MAX || s->eq_bass < -EQ_TONE_MAX) s->eq_bass = 0;
+    if (s->eq_treble > EQ_TONE_MAX || s->eq_treble < -EQ_TONE_MAX) s->eq_treble = 0;
+    if (s->eq_loudness > 1) s->eq_loudness = 0;
+    if (s->cpu_fast > 1) s->cpu_fast = 0;
     for (int i = 0; i < ALARMS_MAX; i++) {
         alarm_t *a = &s->alarms[i];
         if (a->hh > 23) a->hh = 7;

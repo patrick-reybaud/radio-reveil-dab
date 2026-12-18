@@ -78,6 +78,7 @@ void radio_stop(void) { fake_playing_sid = 0; }
 void radio_set_volume(uint8_t volume) { fake_volume = volume; }
 void radio_fade_in(uint8_t volume, uint16_t seconds) { (void)seconds; fake_volume = volume; fake_fade_calls++; }
 void radio_mute(bool mute) { fake_muted = mute; }
+void radio_eq_update(void) {}
 void radio_pause(void) {}
 void radio_resume(void) {}
 void radio_go_live(void) {}

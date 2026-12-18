@@ -28,6 +28,7 @@ file(GLOB UI_SRC CONFIGURE_DEPENDS ${APP}/ui/*.c)
 file(GLOB FONT_SRC CONFIGURE_DEPENDS ${APP}/ui/fonts/*.c)
 set(LOGIC_SRC
   ${APP}/audio/tones.c
+  ${APP}/audio/eq.c
   ${APP}/app/app.c
   ${APP}/clock/tz_europe.c
   ${APP}/storage/settings.c

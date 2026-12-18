@@ -154,6 +154,14 @@ void ui_bt_refresh_tab(void);
 void ui_bt_scan_open(void);
 bool ui_bt_scan_shown(void);
 void ui_bt_tick(void);
+/* Égaliseur du haut-parleur (ui_eq.c) : fenêtre ouverte depuis Réglages › Son */
+void ui_eq_open(void);
+bool ui_eq_shown(void);
+void ui_eq_tick(void);
+/* Recherche du bruit de fond du haut-parleur (ui_bruit.c) : fenêtre ouverte depuis Réglages › Infos */
+void ui_bruit_open(void);
+bool ui_bruit_shown(void);
+void ui_bruit_tick(void);
 /* Mise à jour sans fil (ui_maj.c) : fenêtre, suivi, annonce de la version adoptée ou refusée */
 void ui_maj_open(void);
 bool ui_maj_shown(void);
