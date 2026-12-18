@@ -1,5 +1,15 @@
 # Radio-réveil « Tuner 1975 »
 
+**État du 7 décembre 2026 : la version fabriquée est la version basse, dans
+[variante_compacte/](variante_compacte/)** (260,5 × 122 × 129 mm, façade et dos en circuit imprimé
+JLCPCB, que sa 3D montre tels quels). Les sorties de la version haute décrite plus bas (modèle
+FreeCAD, STEP, DXF, vues, rapports de contrôle et étude acoustique) ont été supprimées ; elles
+restent dans l'historique git (commit `2290423`). La macro [radio_reveil_tuner.py](radio_reveil_tuner.py)
+reste, car la version basse la réutilise. Le même jour, **les onglets à 45° entre le dessus et les
+côtés sont rétablis** à la demande de l'utilisateur. Les perçages des panneaux étant fabriqués, les
+deux vis de coin du haut de chaque panneau tombent dans le plan de l'onglet : voir « Joints et vis
+des panneaux ».
+
 État du 13 novembre 2026 : feuillures moins profondes, visserie d’assemblage à tête bombée,
 découpe d’écran arrondie, DAB nu et convertisseur 5 V au-dessus du 12 V.
 Dos et façade montés de la même façon. **Depuis le 7 décembre 2026 ce sont deux circuits imprimés FR4 de 1,6 mm** (l’épaisseur courante de JLCPCB ; le 2,0 mm coûtait 33,60 $ de plus par panneau), à la place du Dibond de 3 mm : feuillures de 3,6 mm de profondeur, cales d’écran de 2,0 mm, vis M3 × 5 dans les entretoises du dos, entretoises de l’ampli de 8 mm, vis des panneaux en prise sur 10,4 mm. Les mentions du Dibond plus bas décrivent l’état antérieur ; les fichiers de fabrication sont dans [facades_pcb/](facades_pcb/).
@@ -28,13 +38,11 @@ six pans creux, en M3**, y compris pour l’écran et le haut-parleur : voir « 
 
 | Fichier | Usage |
 |---|---|
-| [radio_reveil_tuner.FCStd](radio_reveil_tuner.FCStd) | Assemblage, feuille `Params`, pièces en bois et panneaux PartDesign. |
-| [radio_reveil_tuner.step](radio_reveil_tuner.step) | Assemblage exporté en coordonnées globales. |
-| [radio_reveil_tuner.py](radio_reveil_tuner.py), [radio_lib.py](radio_lib.py) | Génération du modèle. |
-| [dibond_tuner.dxf](dibond_tuner.dxf) | Deux calques CNC : façade et dos, en mm. Découpes provisoires tant que les composants ne sont pas mesurés. |
+| [variante_compacte/](variante_compacte/) | **Version fabriquée** : modèle FreeCAD avec les circuits JLCPCB, DXF, vues, contrôles et acoustique. |
+| [facades_pcb/](facades_pcb/) | Façade et dos en circuit imprimé : cartes KiCad et Gerber envoyés à JLCPCB. |
+| [bouton_poussoir/](bouton_poussoir/) | Bouton d’appui imprimé posé sur le bouton B1 de la carte. |
+| [radio_reveil_tuner.py](radio_reveil_tuner.py), [radio_lib.py](radio_lib.py) | Construction du modèle, réutilisée par la version basse. |
 | [STM32H747I-DISCO.step](STM32H747I-DISCO.step) | Source Discovery conservée, sans modification. |
-| [controle_mecanique.json](controle_mecanique.json), [validation.json](validation.json) | Rapport de construction et vérification indépendante du document sauvegardé. |
-| [etude_acoustique.json](etude_acoustique.json) | Étude acoustique préliminaire du FRS-8 8 Ω confirmé, exemples d’évents et accord de l’évent modélisé. |
 | [bom_radio_reveil.json](bom_radio_reveil.json) | Nomenclature et les onze liens Amazon fournis, source structurée. |
 | [BOM_radio_reveil.xlsx](../outputs/radio-reveil-20261112/BOM_radio_reveil.xlsx) | Nomenclature modifiable, coût des pièces utilisées et achat des lots complets. |
 
@@ -81,43 +89,57 @@ Par rapport à 272,5 × 122 × 151 mm : **12 mm de moins en largeur, 8 mm de plu
 Le volume extérieur change de moins de 1 %. La hauteur supplémentaire dégage les entretoises
 basses de l’ESP32 de l’IRM ; ce chevauchement a été détecté et corrigé lors du contrôle 3D.
 
-- Dessus : 260,5 × 122 × 18 mm, coupes d’équerre aux deux bouts ; il est **posé sur les deux
-  côtés**, sur toute la largeur.
-- Côtés : 2 × 141 × 122 × 18 mm, coupes d’équerre en haut et en bas, sous le dessus.
+- Dessus : 260,5 × 122 × 18 mm à la pointe, **onglets à 45° aux deux bouts** (rétablis le
+  7 décembre 2026).
+- Côtés : 2 × 159 × 122 × 18 mm à la pointe (129 mm dans la version basse), onglet à 45° en
+  haut, coupe d’équerre en bas.
 - Dessous : 224,5 × 112 × 12 mm, caché entre les côtés et les deux panneaux.
 - Feuillures **avant et arrière de 7 mm de large × 5 mm de profondeur** (au lieu de 7 mm de profondeur) ; bois apparent de 11 mm sur les côtés et en haut.
-- Arrondi R8 des deux arêtes supérieures, après collage ; il reste entièrement dans le dessus.
+- Arrondi R8 des deux arêtes supérieures, après collage, à cheval sur l’onglet.
 - Façade et dos : **237,5 × 147 × 3 mm**, retrait identique de **2 mm**, jeu périphérique de
   0,5 mm, six trous Ø3,4 aux mêmes coordonnées X/Z. Six vis à bois Ø3 × 12 par panneau.
 - Quatre pieds en caoutchouc Ø15 × 8 mm sous la planche du bas : hauteur hors tout 167 mm.
 
 ### Joints et vis des panneaux
 
-Les joints du bois sont des plans droits : horizontaux en Z 141 entre le dessus et les côtés,
-verticaux en X 18 et X 242,5 entre les côtés et la planche du bas. Avec les onglets, les deux vis
-de coin du haut tombaient exactement sur le joint à 45°.
+Depuis le 7 décembre 2026, le dessus et les côtés sont de nouveau **assemblés d’onglet à 45°**,
+à la demande de l’utilisateur ; ils avaient été remplacés le 6 décembre par des coupes droites.
+Chaque onglet va du coin extérieur au coin intérieur du U. Les côtés et la planche du bas se
+rejoignent toujours en X 18 et X 242,5.
+
+**Les deux vis de coin du haut de chaque panneau tombent dans l’onglet.** Elles sont à 3,5 mm
+du bois intérieur dans les deux directions, donc exactement sur la diagonale à 45° : leur axe est
+dans le plan du joint collé, moitié dans le dessus, moitié dans le côté. Les panneaux en circuit
+imprimé sont fabriqués, leurs perçages ne peuvent plus bouger. Coller l’onglet et laisser sécher
+avant de percer les avant-trous, puis serrer modérément : une vis forcée peut ouvrir le joint.
+
+Cotes de la version basse (Z 144,5 dans la version haute) :
 
 | Vis de chaque panneau | X | Z | Planche |
 |---|---:|---:|---|
-| Coins du haut | 14,5 et 246 | 144,5 | Dessus |
-| Milieu du haut | 130,25 | 144,5 | Dessus |
+| Coins du haut | 14,5 et 246 | 114,5 | Dessus et côté, dans le plan de l’onglet |
+| Milieu du haut | 130,25 | 114,5 | Dessus |
 | Coins du bas | 14,5 et 246 | 4 | Côtés |
 | Milieu du bas | 130,25 | 4 | Chant de la planche du bas |
 
-Chaque vis est entièrement dans une seule planche. Elles restent proches des joints et des faces :
-l’épaulement de feuillure ne fait que 7 mm de large, donc l’axe d’une vis est à 3,5 mm du joint
-ou de la face la plus proche, soit 2 mm de bois autour du fût.
+Les huit autres vis sont chacune dans une seule planche. Elles restent proches des joints et des
+faces : l’épaulement de feuillure ne fait que 7 mm de large, donc l’axe d’une vis est à 3,5 mm du
+joint ou de la face la plus proche, soit 2 mm de bois autour du fût.
 
-Le bois est du **chêne** (précisé par l’utilisateur le 6 décembre 2026). Les vis des panneaux font
-donc Ø3 × 12 au lieu de Ø3 × 16 : 9 mm de prise dans le bois, soit trois diamètres, suffisent dans
-un bois dur. **Percer des avant-trous Ø2,5, profonds de 11 mm**, diamètre à valider sur une chute
-avec les vis reçues, et cirer les vis : le chêne fend et une petite vis y casse facilement. Même
-précaution pour les vis inox des pieds.
+Le bois est du **teck de 18 mm** depuis le 14 décembre 2026 (planche approvisionnée par
+l’utilisateur ; du chêne auparavant). Toutes les pièces sont en 18 mm, planche du bas comprise :
+dans la version fabriquée (`variante_compacte/`), elle monte de 6 mm, son dessous reste à fleur
+des panneaux et trois saignées débouchantes la ramènent à 12 mm sous les pièces ; le boîtier
+garde 129 mm de haut. Les vis des panneaux font Ø3 × 12 : 9 mm de prise dans le bois, soit
+trois diamètres, suffisent dans un bois dur. **Percer des avant-trous Ø2,5, profonds de 11 mm**,
+diamètre à valider sur une chute avec les vis reçues, et cirer les vis. Même précaution pour les
+vis inox des pieds. Le teck est gras : dégraisser à l’acétone les faces à coller (onglets, planche
+du bas) juste avant l’encollage, sinon la colle tient mal.
 Pour ajouter des vis sur les grands côtés, compléter `LONG_X` dans le script.
 
-Un assemblage à coupes droites colle du bois de bout sur du bois de fil : la colle seule tient
-mal. Prévoir des tourillons ou des Domino entre le dessus et les côtés, comme pour la planche du
-bas, en les tenant à plus de 20 mm des chants avant et arrière pour ne pas croiser les vis.
+Un onglet colle deux bois de bout coupés à 45° : la colle seule tient mal. Prévoir des Domino
+ou des lamelles dans les onglets, et des tourillons ou des Domino pour la planche du bas, en les
+tenant à plus de 20 mm des chants avant et arrière pour ne pas croiser les vis.
 Ces renforts ne sont pas modélisés.
 
 ### Pieds
@@ -193,9 +215,11 @@ cadre du HP et la paroi gauche. Une baie de 82 mm donnerait 254,5 mm hors tout, 
 2 mm à cet endroit, avant tolérances, grille réelle et montage. Cette limite géométrique ne
 justifie pas une réduction supplémentaire tant que les composants ne sont pas relevés.
 
-![Vue avant](tuner_iso_face.png)
-![Vue arrière](tuner_dos.png)
-![Intérieur du dos, réception en haut et puissance en bas](tuner_dos_interieur.png)
+Vues de la version basse, avec les panneaux JLCPCB :
+
+![Vue avant](variante_compacte/compact_iso_face.png)
+![Vue arrière](variante_compacte/compact_dos.png)
+![Intérieur du dos](variante_compacte/compact_dos_interieur.png)
 
 ## Discovery : diagnostic de la régression apparente
 
@@ -499,11 +523,16 @@ plus faible. Il ne prédit ni le souffle de l’évent ni l’excursion du cône
   l’accessibilité des parties sous tension reste à vérifier avec la protection secteur.
 
 Les calculs reproductibles sont dans [tools/acoustics.py](tools/acoustics.py), qui lit le volume
-net dans [validation.json](validation.json). Leurs résultats sont dans
-[etude_acoustique.json](etude_acoustique.json) : `event_modelise` pour cet évent, et les
-comparaisons de novembre pour 0,8 / 1 / 2,5 L.
+net dans `validation.json`. Les résultats de la version haute (`event_modelise` et les
+comparaisons de novembre pour 0,8 / 1 / 2,5 L) étaient dans son `etude_acoustique.json`, supprimé
+le 7 décembre 2026 avec ses autres sorties ; ceux de la version basse sont dans
+[variante_compacte/etude_acoustique.json](variante_compacte/etude_acoustique.json).
 
 ## Régénération et contrôles
+
+**Ces commandes construisent la version haute**, dont les sorties ont été supprimées. Pour la
+version fabriquée, utiliser `variante_compacte/compact.py build | audit | render` (voir
+[variante_compacte/README.md](variante_compacte/README.md)).
 
 Depuis la racine du dépôt, sur ce Mac :
 
@@ -523,8 +552,8 @@ l’implantation, modifier les paramètres dans le script et régénérer** : le
 certains perçages et certains détails générés ne se mettent pas tous à jour par un simple Ctrl+R.
 
 Le contrôle porte sur la validité des six corps, l’intégrité de la source Discovery, l’affleurement
-du verre, les contours et fixations symétriques des panneaux, les coupes droites du bois, la
-présence de chaque vis de panneau dans une seule planche, les quatre pieds et leurs vis, le
+du verre, les contours et fixations symétriques des panneaux, les onglets du bois, la
+planche qui reçoit chaque vis de panneau, les quatre pieds et leurs vis, le
 perçage du bouton de façade, son appui sur le Dibond et l’espace libre derrière lui, la
 visserie noire à tête cylindrique et son diamètre unique, des marges
 explicites, ainsi que les coins de la découpe, les encoches du PCB DAB, l’absence de fixation et

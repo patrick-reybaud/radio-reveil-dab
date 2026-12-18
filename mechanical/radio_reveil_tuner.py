@@ -3,14 +3,20 @@
 Radio-réveil DAB+ : version « Tuner 1975 » (concept A), FreeCAD (Spreadsheet + Sketcher + PartDesign).
 
 Construction :
-  - U en chêne massif de 18 mm, coupes droites : le dessus est posé sur les deux côtés (joints
-    horizontaux, arêtes du dessus arrondies), planche du bas de 12 mm cachée entre les côtés ;
+  - U en bois massif de 18 mm (teck depuis le 14/12/2026, chêne auparavant) assemblé d'onglet à 45° : le dessus et les deux côtés se rejoignent
+    en coupe d'onglet aux deux angles du haut (onglets remis le 07/12/2026 à la demande de
+    l'utilisateur, après les coupes droites du 06/12), arêtes du haut arrondies à cheval sur
+    l'onglet ; planche du bas cachée entre les côtés, de t_b mm au-dessus du plan Z = 0 (bas des
+    panneaux) et de t_bs mm en dessous : avec t_bs > 0, le boîtier descend sous les panneaux ;
+    t_bh mm de surépaisseur au-dessus de t_b, que la variante entaille là où les pièces descendent ;
   - façade et dos en circuit imprimé FR4 de 1,6 mm (Dibond de 3 mm jusqu'au 06/12/2026), montés de la
     même façon : chacun repose dans une feuillure de 7 mm de large et 3,6 mm de profondeur, en retrait
     de 2 mm, descend jusqu'en bas
     et se visse par six vis noires à tête cylindrique six pans creux : quatre aux coins, une au
     milieu de chaque grand côté.
-    Aucune vis n'est dans un joint. Tous les composants se fixent aux panneaux ;
+    Les deux vis de coin du haut de chaque panneau ont leur axe dans le plan de l'onglet (perçages
+    des panneaux JLCPCB inchangés) ; les autres sont chacune dans une seule planche. Tous les
+    composants se fixent aux panneaux ;
   - quatre pieds en caoutchouc vissés sous la planche du bas ;
   - Discovery tenue par les 4 vis de son écran, avec des cales de 2,0 mm (1,6 + 2,0 = 3,6 mm =
     hauteur du verre : le verre affleure la façade) ; bouton marche/arrêt de panneau Ø12 dans la
@@ -54,15 +60,17 @@ DOC_NAME = "RadioReveilTuner"
 
 PARAMS = [
     ("# Bois et Dibond", None, ""),
-    ("t_w", "18", "planches du U (dessus et côtés), coupes droites : le dessus est posé sur les côtés"),
+    ("t_w", "18", "planches du U (dessus et côtés), assemblées d'onglet à 45° aux deux angles du haut"),
     ("Dw", "122", "profondeur du bois = profondeur hors tout (façade et dos en retrait dans des feuillures)"),
     ("rb", "7", "feuillures avant et arrière : largeur (la façade et le dos y reposent ; cadre bois visible = t_w - rb)"),
     ("rec", "2", "retrait des panneaux ; feuillure de 3,6 mm de profondeur avec les panneaux de 1,6 mm"),
-    ("r_top", "8", "arrondi des deux arêtes du dessus (défonceuse, après collage) ; inférieur à t_w : il reste dans la planche du dessus"),
-    ("t_b", "12", "planche du bas, entre les côtés, cachée derrière la façade et le dos"),
+    ("r_top", "8", "arrondi des deux arêtes du haut (défonceuse, après collage), à cheval sur l'onglet : chaque planche en porte la moitié"),
+    ("t_b", "12", "planche du bas, entre les côtés, cachée derrière la façade et le dos : son dessus est à t_b au-dessus du plan Z = 0 (bas des panneaux)"),
+    ("t_bs", "0", "surépaisseur de la planche du bas sous le plan Z = 0 : la planche fait t_b + t_bs, les côtés descendent d'autant, les pieds sont dessous ; 0 = boîtier de la base"),
+    ("t_bh", "0", "surépaisseur de la planche du bas au-dessus de t_b : la planche fait t_b + t_bs + t_bh ; les pièces restent cotées depuis t_b, la variante entaille la surépaisseur là où elles descendent ; 0 = boîtier de la base"),
     ("t_d", "1.6", "épaisseur des panneaux avant et arrière : circuits imprimés FR4 de 1,6 mm, l'épaisseur courante de JLCPCB (choix de "
                    "l'utilisateur du 07/12/2026 : le 2,0 mm coûtait 33,60 $ de plus par panneau ; Dibond de 3 mm auparavant)"),
-    ("panel_screw", "12", "vis à bois Ø3 des panneaux, longueur sous tête : 10,4 mm dans le chêne avec des panneaux de 1,6 mm (16 était trop long)"),
+    ("panel_screw", "12", "vis à bois Ø3 des panneaux, longueur sous tête : 10,4 mm dans le bois avec des panneaux de 1,6 mm (16 était trop long)"),
     ("gap", "0.5", "jeu des pièces Dibond dans le tube"),
     ("bay_spk", "88", "baie du HP ; variante compacte, largeur totale 260,5 mm"),
     ("mid", "3", "écart entre la baie du HP et celle de la carte"),
@@ -258,19 +266,23 @@ def round_corner(body, pl, name, p, side):
 
 
 def build_wood(doc, p):
-    """Trois planches à coupes droites (rectangles extrudés sur Dw) : le dessus, sur toute la
-    largeur, est posé sur les deux côtés ; les joints sont horizontaux, en Z = haut - t_w.
-    Feuillures avant et arrière pour la façade et le dos, arêtes du dessus arrondies (dans la
-    planche du dessus seule, r_top < t_w). Puis la planche du bas, entre les côtés."""
+    """Trois planches assemblées d'onglet à 45° (trapèzes extrudés sur Dw) : le dessus, de la
+    largeur hors tout à la pointe, et les deux côtés, de la hauteur hors tout ; chaque onglet va du
+    coin extérieur (0 ou larg, haut) au coin intérieur (t_w ou larg - t_w, haut - t_w).
+    Feuillures avant et arrière pour la façade et le dos ; arêtes du haut arrondies à cheval sur
+    l'onglet (chaque planche enlève sa part). Puis la planche du bas, entre les côtés."""
     t = p["t_w"]
     W, H = p["larg"], p["haut"]
+    # Bas des côtés et de la planche du bas : Z = 0, ou -t_bs si la planche descend sous les panneaux.
+    bs = p.get("t_bs", 0)
+    zb = "-Params.t_bs" if bs else None
     boards = {
-        "Dessus": ([(0, H), (W, H), (W, H - t), (0, H - t)],
-                   [(None, "Params.haut"), ("Params.larg", "Params.haut"), ("Params.larg", "Params.haut - Params.t_w"), (None, "Params.haut - Params.t_w")]),
-        "Cote_G": ([(0, 0), (0, H - t), (t, H - t), (t, 0)],
-                   [(None, None), (None, "Params.haut - Params.t_w"), ("Params.t_w", "Params.haut - Params.t_w"), ("Params.t_w", None)]),
-        "Cote_D": ([(W, 0), (W - t, 0), (W - t, H - t), (W, H - t)],
-                   [("Params.larg", None), ("Params.larg - Params.t_w", None), ("Params.larg - Params.t_w", "Params.haut - Params.t_w"), ("Params.larg", "Params.haut - Params.t_w")]),
+        "Dessus": ([(0, H), (W, H), (W - t, H - t), (t, H - t)],
+                   [(None, "Params.haut"), ("Params.larg", "Params.haut"), ("Params.larg - Params.t_w", "Params.haut - Params.t_w"), ("Params.t_w", "Params.haut - Params.t_w")]),
+        "Cote_G": ([(0, -bs), (0, H), (t, H - t), (t, -bs)],
+                   [(None, zb), (None, "Params.haut"), ("Params.t_w", "Params.haut - Params.t_w"), ("Params.t_w", zb)]),
+        "Cote_D": ([(W, -bs), (W - t, -bs), (W - t, H - t), (W, H)],
+                   [("Params.larg", zb), ("Params.larg - Params.t_w", zb), ("Params.larg - Params.t_w", "Params.haut - Params.t_w"), ("Params.larg", "Params.haut")]),
     }
     bodies = []
     for name, (pts, ex) in boards.items():
@@ -282,24 +294,26 @@ def build_wood(doc, p):
         # Feuillure avant : l'ouverture agrandie de rb, sur rec + t_d de profondeur.
         rb = p["rb"]
         s = Sk(body, "Esq_Feuillure_" + name, pl)
-        s.rect2(t - rb, -1, W - t + rb, H - t + rb, "Params.t_w - Params.rb", "-1",
+        s.rect2(t - rb, -bs - 1, W - t + rb, H - t + rb, "Params.t_w - Params.rb", "-Params.t_bs - 1",
                 "Params.larg - Params.t_w + Params.rb", "Params.haut - Params.t_w + Params.rb")
         pocket(body, "Feuillure_" + name, s.sk, p["rec"] + p["t_d"], "Params.rec + Params.t_d")
         # Feuillure arrière, identique : le dos s'y pose comme la façade.
         pl_ar = plane(body, "Plan_arriere_" + name, V(0, p["Dw"], 0), 90, {"Base.y": "Params.Dw"})
         s = Sk(body, "Esq_Feuillure_ar_" + name, pl_ar)
-        s.rect2(t - rb, -1, W - t + rb, H - t + rb, "Params.t_w - Params.rb", "-1",
+        s.rect2(t - rb, -bs - 1, W - t + rb, H - t + rb, "Params.t_w - Params.rb", "-Params.t_bs - 1",
                 "Params.larg - Params.t_w + Params.rb", "Params.haut - Params.t_w + Params.rb")
         pocket(body, "Feuillure_ar_" + name, s.sk, p["rec"] + p["t_d"], "Params.rec + Params.t_d", reversed_=True)
-        if name == "Dessus":      # coupes droites : les deux arrondis sont entièrement dans le dessus
+        if name in ("Dessus", "Cote_G"):      # onglets : chaque arrondi est à cheval sur le dessus et un côté
             round_corner(body, pl, "Arrondi_G_" + name, p, "G")
+        if name in ("Dessus", "Cote_D"):
             round_corner(body, pl, "Arrondi_D_" + name, p, "D")
         bodies.append(body)
     # Planche du bas : entre les côtés (bout à bout, Domino), entre le dos de la façade et l'intérieur du dos.
     body = doc.addObject("PartDesign::Body", "Dessous")
     pl = vplane(body, "Plan_dessous", p["rec"] + p["t_d"], "Params.rec + Params.t_d")
     s = Sk(body, "Esq_Dessous", pl)
-    s.rect2(t, 0, W - t, p["t_b"], "Params.t_w", None, "Params.larg - Params.t_w", "Params.t_b")
+    bh = p.get("t_bh", 0)      # surépaisseur au-dessus de t_b : la variante l'entaille là où les pièces descendent
+    s.rect2(t, -bs, W - t, p["t_b"] + bh, "Params.t_w", zb, "Params.larg - Params.t_w", "Params.t_b + Params.t_bh" if bh else "Params.t_b")
     pad(body, "Planche_Dessous", s.sk, p["Dw"] - 2 * (p["rec"] + p["t_d"]), "Params.Dw - 2 * (Params.rec + Params.t_d)", reversed_=True)
     bodies.append(body)
     return bodies
@@ -323,8 +337,8 @@ def holes(body, sup, name, pts, d, ex_d, off=None, off_ex=None):
 CORNER_X = ("Params.t_w - Params.rb / 2", "Params.larg - Params.t_w + Params.rb / 2")
 CORNER_Z = ("Params.gap + Params.rb / 2", "Params.haut - Params.t_w + Params.rb / 2")
 # Vis intermédiaires des deux grands côtés (haut et bas) de chaque panneau, à la hauteur des vis de
-# coin : celles du haut entrent dans la planche du dessus, celles du bas dans le chant de la planche
-# du bas. Une au milieu de chaque grand côté ; ajouter des abscisses ici pour en mettre davantage.
+# coin : celles du haut entrent dans la planche du dessus, loin des onglets, celles du bas dans le
+# chant de la planche du bas. Les vis de coin du haut sont, elles, dans le plan des onglets. Une au milieu de chaque grand côté ; ajouter des abscisses ici pour en mettre davantage.
 LONG_X = ("Params.larg / 2",)
 
 
@@ -737,11 +751,14 @@ def build_feet(doc, g, p):
     for i, (ex_x, ex_y) in enumerate(FOOT_XY):
         x, y = eval_expr(p, ex_x), eval_expr(p, ex_y)
         o = feat(doc, pieds, "Pied%d" % i, foot_shape(p), (0.07, 0.07, 0.07))
-        o.Placement = App.Placement(V(x, y, 0), App.Rotation())
-        v = add_screw(doc, pieds, "Vis_pied%d" % i, 3, p["foot_screw"], "bombee", V(x, y, -p["foot_seat"]), V(0, 0, 1), INOX)
+        bs = p.get("t_bs", 0)      # pieds sous la planche du bas, qui descend de t_bs sous Z = 0
+        o.Placement = App.Placement(V(x, y, -bs), App.Rotation())
+        v = add_screw(doc, pieds, "Vis_pied%d" % i, 3, p["foot_screw"], "bombee", V(x, y, -p["foot_seat"] - bs), V(0, 0, 1), INOX)
         for obj in (o, v):
             obj.setExpression(".Placement.Base.x", ex_x)
             obj.setExpression(".Placement.Base.y", ex_y)
+        if bs:
+            o.setExpression(".Placement.Base.z", "-Params.t_bs")
     pieds.addProperty('App::PropertyString', 'Fidelite').Fidelite = (
         'sourcing map 15 x 12 x 8 mm (Amazon B09NKV9DC9) : Ø15, Ø12 et hauteur 8 repris de l’annonce, page non ouverte ; '
         'logement de la tête et épaisseur sous la tête estimés, à mesurer')
@@ -813,8 +830,8 @@ def build_components(doc, p):
             ring = Part.makeCylinder(p["cale_d"] / 2, p["glass_h"] - p["t_d"]).cut(Part.makeCylinder(p["screw_hole"] / 2, 2, V(0, 0, -0.5)))
             o = feat(doc, cales, "Cale%d" % k, ring, (0.9, 0.9, 0.85))
             o.Placement = App.Placement(V(x, z, -p["glass_h"]), App.Rotation())
-    # 6 vis à bois Ø3 x panel_screw dans les épaulements de la feuillure : 4 aux coins (dans le dessus en haut,
-    # dans les côtés en bas), 1 au milieu de chaque grand côté (dessus et chant de la planche du bas).
+    # 6 vis à bois Ø3 x panel_screw dans les épaulements de la feuillure : 4 aux coins (dans le plan de l'onglet
+    # en haut, dans les côtés en bas), 1 au milieu de chaque grand côté (dessus et chant de la planche du bas).
     for i, ex_x in enumerate(CORNER_X):
         for j, ex_z in enumerate(CORNER_Z):
             add_screw(doc, vfa, "Vis_coin%d%d" % (i, j), 3, p["panel_screw"], HEAD, V(eval_expr(p, ex_x), eval_expr(p, ex_z), 0))
@@ -975,10 +992,10 @@ def debit(p):
     W, H, Dw, t, tb = p["larg"], p["haut"], p["Dw"], p["t_w"], p["t_b"]
     return [
         "Débit bois :",
-        "  dessus : 1 x %.1f mm (épaisseur %.0f, largeur %.0f), coupes d'équerre aux deux bouts, posé sur les côtés" % (W, t, Dw),
-        "  côtés : 2 x %.1f mm (épaisseur %.0f, largeur %.0f), coupes d'équerre en haut et en bas, sous le dessus" % (H - t, t, Dw),
-        "  dessous (caché) : 1 x %.1f mm (épaisseur %.0f, largeur %.0f), entre les côtés" % (W - 2 * t, tb, Dw - 2 * (p["rec"] + p["t_d"])),
-        "  feuillures avant et arrière %.0f x %.0f mm à l'intérieur des côtés et du dessus ; arrondi r %.0f sur les 2 arêtes du dessus"
+        "  dessus : 1 x %.1f mm à la pointe (épaisseur %.0f, largeur %.0f), onglets à 45° aux deux bouts" % (W, t, Dw),
+        "  côtés : 2 x %.1f mm à la pointe (épaisseur %.0f, largeur %.0f), onglet à 45° en haut, coupe d'équerre en bas" % (H + p.get("t_bs", 0), t, Dw),
+        "  dessous (caché) : 1 x %.1f mm (épaisseur %.0f, largeur %.0f), entre les côtés" % (W - 2 * t, tb + p.get("t_bs", 0) + p.get("t_bh", 0), Dw - 2 * (p["rec"] + p["t_d"])),
+        "  feuillures avant et arrière %g x %g mm à l'intérieur des côtés et du dessus ; arrondi r %.0f sur les 2 arêtes du haut, à cheval sur l'onglet"
         % (p["rb"], p["rec"] + p["t_d"], p["r_top"]),
     ]
 
@@ -1032,9 +1049,9 @@ def build():
         "(sur %.1f mm de long), planche du bas %.1f mm, ampli %.1f mm, alimentation %.1f mm"
         % ((p['port_hole'], p['port_x'], p['port_z'], p['port_tail_d'])
            + tuple(port_clearances(p)[k] for k in ('facade', 'aimant', 'recouvrement_aimant', 'planche_bas', 'ampli', 'alimentation'))),
-        "Panneaux : %d vis à bois Ø3 x %.0f chacun (%g mm dans le chêne), en X %s et Z %s ; joints du bois en Z %.1f (dessus / côtés) et en X %.1f et %.1f (côtés / planche du bas)"
+        "Panneaux : %d vis à bois Ø3 x %.0f chacun (%g mm dans le bois), en X %s et Z %s ; onglets à 45° du dessus et des côtés, du coin extérieur (Z %.1f) au coin intérieur (Z %.1f), vis de coin du haut dans leur plan ; joints en X %.1f et %.1f (côtés / planche du bas)"
         % (len(panel_screws(p)), p["panel_screw"], p["panel_screw"] - p["t_d"], " / ".join("%.2f" % x for x in sorted({x for x, _ in panel_screws(p)})),
-           " / ".join("%.1f" % z for z in sorted({z for _, z in panel_screws(p)})), p['haut'] - p['t_w'], p['t_w'], p['larg'] - p['t_w']),
+           " / ".join("%.1f" % z for z in sorted({z for _, z in panel_screws(p)})), p['haut'], p['haut'] - p['t_w'], p['t_w'], p['larg'] - p['t_w']),
         "Pieds Ø%.0f x %.0f sous la planche du bas, axes en X %s et Y %s ; vis Ø3 x %.0f, %.1f mm dans le bois de %.0f mm ; hauteur hors tout avec les pieds %.0f mm"
         % (p['foot_d'], p['foot_h'], " / ".join("%.1f" % x for x in sorted({x for x, _ in foot_positions(p)})),
            " / ".join("%.1f" % y for y in sorted({y for _, y in foot_positions(p)})), p['foot_screw'], p['foot_screw'] - p['foot_seat'], p['t_b'],

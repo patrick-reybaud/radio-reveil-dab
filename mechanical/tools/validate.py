@@ -63,13 +63,21 @@ def validate(doc, tuner):
     require(near(2*p['screw_dx'],116.5) and near(abs(p['vis_z1']-p['vis_z2']),37.5) and near(min(p['vis_z1'],p['vis_z2'])-glass_bottom,5) and near(p['screw_xc'],(p['win_x0']+p['win_x1'])/2), 'Écran : quatre vis aux entraxes 116,5 x 37,5 mm, vis du bas à 5 mm au-dessus du bas de l’écran, écran centré sur les perçages (relevé)')
     require(all(n in comps for i in range(4) for n in ('Vis_HP%d'%i,'Rondelle_HP%d'%i,'Ecrou_HP%d'%i)) and all(comps['Vis_HP%d'%i][0].BoundBox.YMax>comps['Ecrou_HP%d'%i][0].BoundBox.YMax for i in range(4)), 'Haut-parleur : quatre vis M3 x 16, rondelle et écrou derrière le cadre, vis plus longue que l’empilement')
     require(not [o for o in doc.Objects if o.Name.startswith('Fraisage_HP')], 'Haut-parleur : fraisages supprimés')
-    # Demande de l'utilisateur du 06/12/2026 : coupes droites à la place des onglets, pour qu'aucune vis
-    # de panneau ne tombe dans un joint ; vis ajoutées sur les deux grands côtés de chaque panneau.
+    # Onglets à 45° entre le dessus et les côtés : remis le 07/12/2026 à la demande de l'utilisateur (coupes droites
+    # du 06/12 au 07/12). Les perçages des panneaux, fabriqués par JLCPCB, ne bougent pas : les deux vis de coin
+    # du haut de chaque panneau ont donc leur axe dans le plan de l'onglet (avertissement plus bas).
     wood={n:doc.getObject(n).Shape for n in ('Dessus','Dessous','Cote_G','Cote_D')}
-    top,z_joint=wood['Dessus'].BoundBox,p['haut']-p['t_w']
-    require(near(top.XMin,0) and near(top.XMax,p['larg']) and near(top.ZMin,z_joint) and all(near(wood[n].BoundBox.ZMax,z_joint) for n in ('Cote_G','Cote_D')), 'Bois : coupes droites, dessus sur toute la largeur, posé sur les côtés (joints horizontaux en Z %.0f)'%z_joint)
-    side_volume=p['t_w']*z_joint*p['Dw']-2*p['rb']*(p['rec']+p['t_d'])*z_joint
-    require(all(abs(wood[n].Volume-side_volume)<1 for n in ('Cote_G','Cote_D')), 'Bois : côtés rectangulaires, sans onglet ni arrondi (les arrondis sont dans le dessus)')
+    W,H,t=p['larg'],p['haut'],p['t_w']
+    top=wood['Dessus'].BoundBox
+    c=p['r_top']*(1-1/math.sqrt(2))      # l'arrondi coupe l'onglet à c du coin extérieur, en X comme en Z
+    require(near(top.XMin,c) and near(top.XMax,W-c) and near(top.ZMin,H-t) and near(top.ZMax,H) and all(near(wood[n].BoundBox.ZMin,-p.get('t_bs',0)) and near(wood[n].BoundBox.ZMax,H-c) for n in ('Cote_G','Cote_D')), 'Bois : dessus de %g mm et côtés de %g mm à la pointe des onglets, arrondis R%g à cheval sur l’onglet'%(W,H,p['r_top']))
+    def owner(x,z):
+        pt=App.Vector(x,p['Dw']/2,z)
+        return [n for n,w in wood.items() if w.isInside(pt,1e-6,False)]
+    s=1/math.sqrt(2)      # sondes à 1 mm de part et d'autre du plan de l'onglet, à mi-profondeur, le long de l'onglet
+    probes=[(owner(x,z),n) for u in (t/2,3*t/4) for (x,z,n) in ((u+s,H-u+s,'Dessus'),(u-s,H-u-s,'Cote_G'),(W-u-s,H-u+s,'Dessus'),(W-u+s,H-u-s,'Cote_D'))]
+    require(all(found==[n] for found,n in probes) and wood['Dessus'].common(wood['Cote_G']).Volume<.001 and wood['Dessus'].common(wood['Cote_D']).Volume<.001
+            and abs(wood['Cote_G'].Volume-wood['Cote_D'].Volume)<1, 'Bois : onglets à 45° entre le dessus et chaque côté, du coin extérieur au coin intérieur, sans recouvrement')
     ps=tuner.panel_screws(p)
     require(len(ps)==6 and len({round(x,3) for x,z in ps})==3 and len({round(z,3) for x,z in ps})==2, 'Panneaux : six vis chacun, quatre aux coins et une au milieu de chaque grand côté')
     for x,z in ps:
@@ -77,19 +85,28 @@ def validate(doc, tuner):
             probe = Part.makeCylinder(1.6, 5, App.Vector(x, panel.Shape.BoundBox.YMin-1, z), App.Vector(0,1,0))
             require(probe.common(panel.Shape).Volume < .001, panel.Name + ' : trou de vis traversant %.1f/%.1f' % (x,z))
     panel_screw_names=sorted(n for n in comps if n.startswith(('Vis_coin','Vis_long')))
-    in_boards={n:[b for b,w in wood.items() if comps[n][0].common(w).Volume>.001] for n in panel_screw_names}
-    require(len(panel_screw_names)==12 and all(len(v)==1 for v in in_boards.values()), 'Panneaux : chacune des douze vis est entièrement dans une seule planche, aucune dans un joint')
-    hosts={n:v[0] for n,v in in_boards.items() if len(v)==1}
-    require(len(hosts)==12 and all(hosts[n]==('Dessus' if comps[n][0].BoundBox.ZMin>z_joint else ('Dessous' if n.startswith('Vis_long') else ('Cote_G' if comps[n][0].BoundBox.XMax<p['larg']/2 else 'Cote_D'))) for n in hosts), 'Panneaux : vis du haut dans le dessus, vis de coin du bas dans les côtés, vis du milieu du bas dans le chant de la planche du bas')
+    in_boards={n:sorted(b for b,w in wood.items() if comps[n][0].common(w).Volume>.001) for n in panel_screw_names}
+    def expected(n):
+        bb=comps[n][0].BoundBox
+        high,side=bb.Center.z>H/2,('Cote_G' if bb.Center.x<W/2 else 'Cote_D')
+        if n.startswith('Vis_long'):
+            return ['Dessus'] if high else ['Dessous']
+        return sorted([side,'Dessus']) if high else [side]
+    require(len(panel_screw_names)==12 and all(in_boards[n]==expected(n) for n in panel_screw_names), 'Panneaux : vis de coin du haut à cheval sur le dessus et un côté (plan de l’onglet), vis de coin du bas dans les côtés, vis du milieu dans le dessus et dans le chant de la planche du bas')
+    hosts={n:' + '.join(v) for n,v in in_boards.items()}
     grip=p['panel_screw']-p['t_d']
     tips=[abs((s.BoundBox.YMax if s.BoundBox.YMin<p['Dw']/2 else p['Dw']-s.BoundBox.YMin)-(p['rec']+p['t_d']+grip))<.01 for s in (comps[n][0] for n in panel_screw_names)]
-    require(6<=grip<=10.5 and len(tips)==12 and all(tips), 'Panneaux : vis de %g mm, prise de %g mm dans le chêne (2 à 3,5 diamètres), pour les douze vis'%(p['panel_screw'],grip))
-    joint_gap=min(min(abs(z-z_joint) for x,z in ps), min(min(abs(x-p['t_w']),abs(x-p['larg']+p['t_w'])) for x,z in ps))-1.5
-    require(joint_gap>=1.5, 'Panneaux : au moins 1,5 mm de bois entre le fût Ø3 d’une vis et le joint le plus proche')
+    require(6<=grip<=10.5 and len(tips)==12 and all(tips), 'Panneaux : vis de %g mm, prise de %g mm dans le bois (2 à 3,5 diamètres), pour les douze vis'%(p['panel_screw'],grip))
+    mitre=lambda x,z: abs(x+z-H)/math.sqrt(2) if x<W/2 else abs(z-x-H+W)/math.sqrt(2)      # axe de vis -> plan de l'onglet le plus proche
+    high_corners=[(x,z) for x,z in ps if z>H/2 and min(x,W-x)<t]
+    mitre_axis=max(mitre(x,z) for x,z in high_corners)
+    others=[(x,z) for x,z in ps if (x,z) not in high_corners]
+    joint_gap=min(min(min(abs(x-t),abs(x-W+t)) for x,z in others), min(mitre(x,z) for x,z in others if z>H/2))-1.5
+    require(len(high_corners)==2 and joint_gap>=1.5, 'Panneaux : hors coins du haut, au moins 1,5 mm de bois entre le fût Ø3 d’une vis et le joint le plus proche')
     # Pieds sourcing map 15 x 8 mm vissés sous la planche du bas (demande de l'utilisateur du 06/12/2026).
     feet=[comps['Pied%d'%i][0] for i in range(4) if 'Pied%d'%i in comps]
     bottom=wood['Dessous'].BoundBox
-    require(len(feet)==4 and all(near(s.BoundBox.ZMax,0) and near(s.BoundBox.ZMin,-p['foot_h']) and near(s.BoundBox.XLength,p['foot_d']) for s in feet), 'Pieds : quatre pieds Ø%g x %g mm, appuyés sous le bois'%(p['foot_d'],p['foot_h']))
+    require(len(feet)==4 and all(near(s.BoundBox.ZMax,-p.get('t_bs',0)) and near(s.BoundBox.ZMin,-p.get('t_bs',0)-p['foot_h']) and near(s.BoundBox.XLength,p['foot_d']) for s in feet), 'Pieds : quatre pieds Ø%g x %g mm, appuyés sous le bois'%(p['foot_d'],p['foot_h']))
     require(len(feet)==4 and all(s.BoundBox.XMin>=bottom.XMin and s.BoundBox.XMax<=bottom.XMax and s.BoundBox.YMin>=bottom.YMin and s.BoundBox.YMax<=bottom.YMax for s in feet), 'Pieds : entièrement sous la planche du bas')
     require(len(feet)==4 and all(s.common(b.Shape).Volume<.001 for s in feet for b in bodies), 'Pieds : aucune interférence du caoutchouc avec le boîtier')
     # Bouton marche/arrêt de façade (choix de l'utilisateur du 06/12/2026) : Gebildet 12 mm momentané,
@@ -118,7 +135,7 @@ def validate(doc, tuner):
     b1=[c for c in (s.common(cap) for s in boards.values()) if c.Volume>.01]
     b1_gap=min(c.BoundBox.YMin for c in b1)-y_back if b1 else None
     foot_screws=[comps['Vis_pied%d'%i][0] for i in range(4) if 'Vis_pied%d'%i in comps]
-    require(len(foot_screws)==4 and all(s.BoundBox.ZMin>-p['foot_h'] and 3<=s.BoundBox.ZMax<=p['t_b']-2 and s.common(wood['Dessous']).Volume>1 for s in foot_screws), 'Pieds : vis en retrait du sol, au moins 3 mm dans la planche du bas et 2 mm de bois au-dessus de la pointe')
+    require(len(foot_screws)==4 and all(s.BoundBox.ZMin>-p.get('t_bs',0)-p['foot_h'] and 3-p.get('t_bs',0)<=s.BoundBox.ZMax<=p['t_b']-2 and s.common(wood['Dessous']).Volume>1 for s in foot_screws), 'Pieds : vis en retrait du sol, au moins 3 mm dans la planche du bas et 2 mm de bois au-dessus de la pointe')
     require(len(foot_screws)==4 and all(a.distToShape(comps[n][0])[0]>5 for a in foot_screws for n in panel_screw_names), 'Pieds : vis à plus de 5 mm des vis des panneaux')
     # Demande de l'utilisateur du 06/12/2026 : pas de plaque intermédiaire ni de montage protégé côté
     # alimentation ; tout est fixé directement au dos, sans qu'un module en recouvre un autre.
@@ -189,6 +206,8 @@ def validate(doc, tuner):
     require(dc.XMax<eb.XMin and usb_over_dcdc>=5, 'ESP32 : convertisseur à gauche de la carte, prises micro-USB au moins 5 mm plus hautes que lui (fiche branchable par-dessus)')
     require(near(usb.XMin,eb.XMin-.5) and near(jack.XMax,eb.XMax+2.5) and keys.ZMax<eb.ZMin+8 and gpio.YMax<=eb.YMin+.01, 'ESP32 : composants vers la façade, micro-USB à gauche, jacks à droite, boutons en bas')
     warnings=[]
+    if mitre_axis<1.5:
+        warnings.append('Onglets : les deux vis de coin du haut de chaque panneau, quatre en tout, ont leur axe à %.2f mm du plan de l’onglet : elles entrent dans le joint collé, moitié dans le dessus, moitié dans le côté. Les perçages des panneaux JLCPCB sont figés. Coller et laisser sécher avant de percer les avant-trous, et serrer modérément : une vis forcée peut ouvrir l’onglet.'%mitre_axis)
     if b1_gap is not None and b1_gap<1:
         warnings.append('Bouton bleu B1 de la carte : l’enveloppe de son capuchon arrive à %.2f mm du dos de la façade, qui n’est plus percée devant lui. Retirer le capuchon bleu, sinon un écart de calage peut le maintenir appuyé ; le bouton de façade est câblé en parallèle.'%b1_gap)
     jack_gap=tuner.esp_jack_clearance(p)
@@ -287,6 +306,8 @@ def validate(doc, tuner):
     occupied={}
     for n,(s,_,k) in comps.items():
         occupied[k]=occupied.get(k,0.)+inside(s)
+    if p.get('t_bh',0):      # surépaisseur de la planche du bas au-dessus de t_b (moins ses saignées)
+        occupied['Dessous']=inside(doc.Dessous.Shape)
     v_net=(inner.Volume-sum(occupied.values())-math.pi*bore**2/4*(p['y_din']-p['port_tip']))/1e6
     accord=port_tuning(v_net,bore,p['port_len'])
     require(2<v_net<inner.Volume/1e6, 'Évent : volume de charge net estimé entre 2 L et le volume brut')
@@ -294,7 +315,7 @@ def validate(doc, tuner):
         warnings.append('Évent : le tube passe à %.1f mm de l’aimant du HP sur ses %.1f derniers mm. Si la queue dépasse Ø%g ou si le HP est décentré dans sa découpe, recouper le tube de %.0f mm : il s’arrête alors derrière l’aimant.'%(jeux['aimant_hp'],p['mag_back']-p['port_tip'],p['port_tail_d'],math.ceil(p['mag_back']-p['port_tip']+1.5)))
     warnings.append('Évent : Ø intérieur de %g mm estimé, absent de l’annonce. Accord calculé %.0f Hz pour %.2f L nets ; il irait de %.0f Hz (Ø27) à %.0f Hz (Ø31). Mesurer la pièce avant de la recouper.'%(bore,accord,v_net,port_tuning(v_net,27,p['port_len']),port_tuning(v_net,31,p['port_len'])))
     errors.extend(tuner.check(bodies, comps))
-    metrics={'largeur_mm':p['larg'], 'profondeur_mm':p['Dw'], 'hauteur_mm':p['haut'],
+    metrics={'largeur_mm':p['larg'], 'profondeur_mm':p['Dw'], 'hauteur_mm':p['haut']+p.get('t_bs',0),
              'volume_interieur_brut_l':(p['larg']-2*p['t_w'])*(p['haut']-p['t_w']-p['t_b'])*(p['Dw']-2*(p['rec']+p['t_d']))/1e6,
              'ecart_ESP_IRM_en_hauteur_mm':eb.ZMin-irm.ZMax, 'entretoises_ESP32_mm':p['esp_standoff'],
              'ecart_convertisseur_ESP32_mm':eb.XMin-dc.XMax, 'prises_USB_ESP32_au_dessus_du_convertisseur_mm':usb_over_dcdc,
@@ -313,12 +334,12 @@ def validate(doc, tuner):
              'entraxe_convertisseur_mm':e_dc,'marge_trou_ampli_bord_pcb_mm':amp_edge,
              'degagement_jacks_ESP32_joue_droite_mm':jack_gap,
              'vis_panneaux_xz_mm':[[round(x,3),round(z,3)] for x,z in ps],
-             'vis_panneaux_planche':hosts, 'vis_panneaux_longueur_mm':p['panel_screw'], 'vis_panneaux_prise_dans_le_bois_mm':grip, 'bois_entre_vis_de_panneau_et_joint_mm':round(joint_gap,2),
+             'vis_panneaux_planche':hosts, 'vis_panneaux_longueur_mm':p['panel_screw'], 'vis_panneaux_prise_dans_le_bois_mm':grip, 'bois_entre_vis_de_panneau_et_joint_mm':round(joint_gap,2), 'axe_des_vis_de_coin_du_haut_au_plan_de_l_onglet_mm':round(mitre_axis,3),
              'bouton_facade':{'percage_mm':{'x':round(bx,3),'z':round(bz,3),'diametre':p['pb_hole']},'tete_au_verre_mm':round(head_gap,2),
                               'profondeur_derriere_la_facade_mm':button_len,'libre_derriere_les_broches_mm':round(button_free,1),
                               'capuchon_B1_au_dos_de_la_facade_mm':None if b1_gap is None else round(b1_gap,2)},
              'pieds_xy_mm':[[round(x,3),round(y,3)] for x,y in tuner.foot_positions(p)],
-             'vis_pied_dans_le_bois_mm':p['foot_screw']-p['foot_seat'], 'hauteur_avec_pieds_mm':p['haut']+p['foot_h'],
+             'vis_pied_dans_le_bois_mm':p['foot_screw']-p['foot_seat'], 'hauteur_avec_pieds_mm':p['haut']+p.get('t_bs',0)+p['foot_h'],
              'event':{'percage_dos_mm':{'x':px,'z':pz,'diametre':p['port_hole']},
                       'longueur_tube_mm':p['port_len'],'bout_interieur_y_mm':p['port_tip'],'longueur_dans_le_coffret_mm':p['y_din']-p['port_tip'],
                       'jeux_mm':{k:round(v,2) for k,v in jeux.items()},

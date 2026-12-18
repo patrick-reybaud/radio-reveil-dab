@@ -2,7 +2,7 @@
 """Façade et dos du radio-réveil Tuner 1975 en circuit imprimé, pour JLCPCB.
 
 Version basse (129 mm) : deux panneaux de 237,5 x 117 mm en FR4 de 1,6 mm, vernis noir, sérigraphie
-blanche. Façade « sillons et cadran » d'après mechanical/maquettes/maquette_facade_pcb.py, finition
+blanche. Façade « sillons et cadran » (maquette d'origine : commit git 2290423), finition
 ENIG ; dos sobre, sans cuivre. Tous les textes des panneaux sont en anglais.
 
 Les cotes viennent de la CAO : variante_compacte/controle_mecanique.json (paramètres) et

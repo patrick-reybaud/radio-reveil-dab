@@ -2,7 +2,7 @@
 
 Version basse du boîtier (129 mm) : deux panneaux de 237,5 × 117 mm en FR4 de 1,6 mm, vernis noir, sérigraphie blanche. Tous les textes des panneaux sont en anglais.
 
-- **Façade** : proposition « sillons et cadran » de `../maquettes/maquette_facade_pcb.py`, finition ENIG.
+- **Façade** : dessin « sillons et cadran », finition ENIG. Les maquettes des autres propositions ont été supprimées le 15/12/2026 ; elles restent dans l'historique git (commit `2290423`, `mechanical/maquettes/`).
 - **Dos** : sobre, sérigraphie seule, sans cuivre.
 
 Tout est produit par `facades_pcb.py` à partir de la CAO (`../variante_compacte/controle_mecanique.json` et `validation.json`). Chaque perçage calculé par le script est recoupé avec celui de la CAO ; le script s'arrête au moindre écart.

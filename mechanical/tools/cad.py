@@ -72,6 +72,11 @@ else:
             for child in o.Group:
                 if child.ViewObject:
                     child.Visibility = child == o.Tip
+    # Panneaux JLCPCB (version basse) : les circuits importés remplacent à l'écran les panneaux simples.
+    pcb = [n for n in ('Facade_JLCPCB', 'Dos_JLCPCB') if doc.getObject(n)]
+    shown = {'Facade': 'Facade_JLCPCB' if pcb else 'Facade', 'Dos': 'Dos_JLCPCB' if pcb else 'Dos'}
+    for n in pcb:
+        doc.getObject(n[:-len('_JLCPCB')]).Visibility = False
     doc.recompute()
     from radio_lib import style_document
     style_document(doc)
@@ -94,17 +99,34 @@ else:
     for name in ('Dessus', 'Cote_D'):
         doc.getObject(name).Visibility = False
     shot('tuner_ecorche.png', camera((1, 2, 1.2)))
+    # Version basse (14/12/2026) : câblage vu de derrière, dos masqué ; saignées de la planche du bas vues de gauche.
+    if doc.getObject('Cablage'):
+        doc.getObject(shown['Dos']).Visibility = False
+        shot('tuner_cablage.png', camera((0.7, 1.6, 1.4)))
+        doc.getObject(shown['Dos']).Visibility = True
+        for name in ('Dessus', 'Cote_D'):
+            doc.getObject(name).Visibility = True
+        doc.getObject('Cote_G').Visibility = False
+        shot('tuner_saignee.png', camera((-1, -0.3, 0.35)))
+        doc.getObject('Cote_G').Visibility = True
     for o in doc.RootObjects:
         if hasattr(o, 'Visibility'):
             o.Visibility = False
     doc.getObject('Composants').Visibility = True
     for name in ('Repere_facade', 'Embase_C8', 'SMA_antenne', 'Cable_SMB', 'Antenne_telescopique', 'Visserie'):
         doc.getObject(name).Visibility = False
-    doc.getObject('Dos').Visibility = True
+    doc.getObject(shown['Dos']).Visibility = True
     doc.getObject('Repere_dos').Visibility = True
     shot('tuner_dos_interieur.png', camera((0, -1, 0)))
+    # Version basse : la planche du bas seule, vue de dessus, avec ses saignées à couper.
+    if doc.getObject('Cablage'):
+        for o in doc.RootObjects:
+            if hasattr(o, 'Visibility'):
+                o.Visibility = False
+        doc.getObject('Dessous').Visibility = True
+        shot('tuner_planche_bas.png', camera((0.5, -1, 1.5)))
     # Restore the assembled document.
-    for name in ('Dessus', 'Dessous', 'Cote_D', 'Cote_G', 'Facade', 'Dos', 'Composants', 'Repere_facade', 'Repere_dos', 'Embase_C8', 'SMA_antenne', 'Cable_SMB', 'Antenne_telescopique', 'Visserie'):
+    for name in ('Dessus', 'Dessous', 'Cote_D', 'Cote_G', shown['Facade'], shown['Dos'], 'Composants', 'Repere_facade', 'Repere_dos', 'Embase_C8', 'SMA_antenne', 'Cable_SMB', 'Antenne_telescopique', 'Visserie'):
         doc.getObject(name).Visibility = True
     shot('tuner_iso_face.png', camera((1, -2, 1)))
     doc.save()
