@@ -1,0 +1,621 @@
+#include "replay.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "cJSON.h"
+#include "chan.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "link.h"
+#include "net.h"
+#include "nvs.h"
+#include "rpapi.h"
+
+static const char *TAG = "replay";
+
+#define API_URL "https://openapi.radiofrance.fr/v1/graphql"
+#define API_TIMEOUT_MS 45000     /* une tranche de grille demande de 3 à 30 s à l'API */
+#define API_MAX (256 * 1024)     /* réponse la plus longue acceptée */
+#define AUDIO_RING 65536u        /* 4 s à 128 kbit/s ; la radio garde l'avance, bien plus longue */
+#define LIST_RING 16384u
+#define WIFI_IDLE_MS 120000      /* Wi-Fi coupé après ce temps sans demande ni écoute */
+#define URL_MAX 320
+#define STORE 1024               /* émissions dont on garde l'adresse : une dizaine de journées */
+
+/* Adresses des émissions annoncées à la radio, qui ne connaît que leur numéro */
+typedef struct {
+    uint32_t id, duration;
+    char url[URL_MAX], show_url[160];
+} entry_t;
+static entry_t *store;
+static uint32_t next_id;
+static SemaphoreHandle_t store_lock;
+
+typedef struct {
+    bool show;                   /* épisodes d'une émission, sinon tranche de grille */
+    char station[32];
+    int64_t start, end;
+    uint32_t id;
+    char cursor[24];
+    uint8_t gen;
+} job_t;
+
+typedef struct {
+    uint32_t id, sec;
+    uint8_t gen;
+} play_t;
+
+static QueueHandle_t job_q, play_q;      /* une place : la dernière demande remplace la précédente */
+static volatile uint8_t list_gen, play_gen;   /* flux voulus par la radio, 0 = aucun */
+static volatile bool listing, playing;
+static volatile TickType_t last_use;
+static char api_key[64];
+static uint32_t api_calls;
+static volatile bool key_changed;        /* la connexion ouverte porte encore l'ancienne clé */
+static bool started;
+
+static void *ext_malloc(size_t n)
+{
+    return heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+}
+
+/* ---------------------------------------------------------------- clé de l'API */
+
+static bool key_load(void)
+{
+    nvs_handle_t h;
+    size_t n = sizeof api_key;
+    if (api_key[0])
+        return true;
+    if (nvs_open("wifi", NVS_READONLY, &h) != ESP_OK)
+        return false;
+    if (nvs_get_str(h, "rfkey", api_key, &n) != ESP_OK)
+        api_key[0] = 0;
+    nvs_close(h);
+    return api_key[0] != 0;
+}
+
+static bool key_save(const char *k)
+{
+    nvs_handle_t h;
+    if (nvs_open("wifi", NVS_READWRITE, &h) != ESP_OK)
+        return false;
+    bool ok = nvs_set_str(h, "rfkey", k) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    strlcpy(api_key, ok ? k : "", sizeof api_key);
+    key_changed = true;
+    return ok;
+}
+
+/* ---------------------------------------------------------------- listes */
+
+static const char *net_error(net_result_t r)
+{
+    return r == NET_NO_CREDS ? "NOWIFI" : "WIFI";
+}
+
+/* Écrit dans le canal des listes ; false si la radio a demandé autre chose */
+static bool out(uint8_t gen, const char *s)
+{
+    size_t len = strlen(s);
+    while (len) {
+        int n = list_gen == gen ? chan_write(BL_CH_LIST, gen, (const uint8_t *)s, len) : -1;
+        if (n < 0)
+            return false;
+        s += n;
+        len -= (size_t)n;
+        if (len)
+            vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return true;
+}
+
+typedef struct {
+    uint8_t gen;
+    int dropped;
+} emit_t;
+
+static void emit(void *ctx, const rpapi_item_t *it)
+{
+    emit_t *e = ctx;
+    if (strlen(it->url) >= URL_MAX) {
+        e->dropped++;
+        return;
+    }
+    xSemaphoreTake(store_lock, portMAX_DELAY);
+    uint32_t id = next_id++;
+    entry_t *s = &store[id % STORE];
+    s->id = id;
+    s->duration = it->duration;
+    strlcpy(s->url, it->url, sizeof s->url);
+    strlcpy(s->show_url, strlen(it->show_url) < sizeof s->show_url ? it->show_url : "", sizeof s->show_url);
+    xSemaphoreGive(store_lock);
+    char show[64], title[160], line[300];
+    rpapi_clean(show, sizeof show, it->show);
+    rpapi_clean(title, sizeof title, it->title);
+    snprintf(line, sizeof line, "I\t%" PRIu32 "\t%" PRId64 "\t%" PRIu32 "\t%d\t%s\t%s\n", id, it->start, it->duration,
+             s->show_url[0] != 0, show, title);
+    out(e->gen, line);
+}
+
+static esp_http_client_handle_t api;
+
+static void api_close(void)
+{
+    if (api)
+        esp_http_client_cleanup(api);
+    api = NULL;
+}
+
+/* Envoie la demande et lit la réponse (à libérer). NULL : *err dit pourquoi. La connexion reste
+ * ouverte d'une demande à la suivante : pas de nouvelle négociation TLS pour chaque tranche. */
+static char *api_post(const char *body, uint8_t gen, const char **err)
+{
+    char *buf = NULL;
+    TickType_t t0 = xTaskGetTickCount();
+    int64_t h = -1;
+    *err = "API";
+    if (key_changed) {
+        key_changed = false;
+        api_close();
+    }
+    for (int attempt = 0; attempt < 2 && h < 0; attempt++) {
+        bool reused = api != NULL;
+        if (!api) {
+            esp_http_client_config_t cfg = {
+                .url = API_URL,
+                .method = HTTP_METHOD_POST,
+                .crt_bundle_attach = esp_crt_bundle_attach,
+                .buffer_size = 2048,
+                .buffer_size_tx = 1024,
+                .keep_alive_enable = true,
+            };
+            api = esp_http_client_init(&cfg);
+            if (!api)
+                return NULL;
+            esp_http_client_set_header(api, "Content-Type", "application/json");
+            esp_http_client_set_header(api, "x-token", api_key);
+        }
+        esp_http_client_set_timeout_ms(api, 15000);
+        int len = (int)strlen(body);
+        if (esp_http_client_open(api, len) == ESP_OK && esp_http_client_write(api, body, len) == len) {
+            /* Attente par petits pas : changer de journée n'attend pas la fin de la demande en cours */
+            esp_http_client_set_timeout_ms(api, 500);
+            t0 = xTaskGetTickCount();
+            while ((h = esp_http_client_fetch_headers(api)) == -ESP_ERR_HTTP_EAGAIN)
+                if (list_gen != gen || xTaskGetTickCount() - t0 > pdMS_TO_TICKS(API_TIMEOUT_MS))
+                    break;
+            if (h >= 0)
+                break;
+        }
+        api_close();
+        /* un second essai seulement si la connexion, gardée ouverte, avait été fermée entre-temps
+         * par le serveur */
+        if (!reused || h == -ESP_ERR_HTTP_EAGAIN)
+            return NULL;
+    }
+    if (h < 0)
+        return NULL;
+    api_calls++;
+    int status = esp_http_client_get_status_code(api);
+    size_t cap = 32768, got = 0;
+    buf = ext_malloc(cap + 1);
+    bool done = false;
+    while (buf && !done) {
+        if (got == cap) {
+            char *p = cap < API_MAX ? heap_caps_realloc(buf, cap * 2 + 1, MALLOC_CAP_SPIRAM) : NULL;
+            if (!p)
+                break;
+            buf = p;
+            cap *= 2;
+        }
+        int n = esp_http_client_read(api, buf + got, (int)(cap - got));
+        if (n == -ESP_ERR_HTTP_EAGAIN) {
+            if (list_gen != gen || xTaskGetTickCount() - t0 > pdMS_TO_TICKS(API_TIMEOUT_MS))
+                break;
+            continue;
+        }
+        if (n < 0)
+            break;
+        got += (size_t)n;
+        done = n == 0 || esp_http_client_is_complete_data_received(api);
+    }
+    if (buf)
+        buf[got] = 0;
+    if (!done || status != 200) {
+        ESP_LOGW(TAG, "API : statut %d, %u octets%s", status, (unsigned)got, done ? "" : ", réponse incomplète");
+        *err = status == 401 || status == 403 ? "KEY" : status == 429 ? "QUOTA" : "API";
+        free(buf);
+        api_close();
+        return NULL;
+    }
+    ESP_LOGI(TAG, "API : %u octets en %" PRIu32 " ms, demande n° %" PRIu32, (unsigned)got,
+             (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount() - t0), api_calls);
+    return buf;
+}
+
+static void run_job(const job_t *j)
+{
+    const char *err = NULL;
+    char body[512], line[64], show_url[160] = "", *json = NULL;
+    bool ok = false;
+    emit_t e = {.gen = j->gen};
+    rpapi_result_t res = {0};
+    if (!store) {
+        err = "MEM";
+    } else if (!key_load()) {
+        err = "NOKEY";
+    } else if (j->show) {
+        xSemaphoreTake(store_lock, portMAX_DELAY);
+        if (store[j->id % STORE].id == j->id)
+            strlcpy(show_url, store[j->id % STORE].show_url, sizeof show_url);
+        xSemaphoreGive(store_lock);
+        if (!rpapi_show_query(body, sizeof body, show_url, j->cursor))
+            err = "GONE";
+    } else if (!rpapi_day_query(body, sizeof body, j->station, j->start, j->end)) {
+        err = "API";
+    }
+    if (!err) {
+        net_result_t r = net_up(20000);
+        if (r != NET_OK)
+            err = net_error(r);
+        else
+            json = api_post(body, j->gen, &err);
+    }
+    if (json) {
+        ok = j->show ? rpapi_show_parse(json, emit, &e, &res) : rpapi_day_parse(json, j->start, j->end, emit, &e, &res);
+        if (!ok) {
+            err = "API";
+            ESP_LOGW(TAG, "réponse inattendue : %.160s", json);
+        }
+        free(json);
+    }
+    if (list_gen != j->gen)
+        return;                  /* la radio a demandé autre chose entre-temps */
+    if (ok)
+        snprintf(line, sizeof line, "N\t%d\t%s\n", res.hidden + e.dropped, res.cursor);
+    else
+        snprintf(line, sizeof line, "E\t%s\n", err ? err : "API");
+    if (out(j->gen, line))
+        chan_finish(BL_CH_LIST, j->gen);
+}
+
+static void list_task(void *arg)
+{
+    job_t j;
+    for (;;) {
+        if (xQueueReceive(job_q, &j, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            if (j.gen != list_gen)
+                continue;
+            listing = true;
+            run_job(&j);
+            last_use = xTaskGetTickCount();
+            listing = false;
+        } else if (!playing && xTaskGetTickCount() - last_use > pdMS_TO_TICKS(WIFI_IDLE_MS)) {
+            api_close();
+            net_down();
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- écoute */
+
+static esp_http_client_handle_t http;
+static uint32_t range_total;             /* taille du fichier, lue dans la réponse */
+
+/* Émission en cours : gardé d'un déplacement à l'autre, qui ne coûte alors qu'une demande */
+static struct {
+    uint32_t id;
+    bool direct;                         /* `url` est l'adresse finale, après les redirections */
+    char url[1200], origin[URL_MAX];
+    uint32_t head, total, rate;          /* en-tête ID3, taille, octets par seconde */
+} src;
+
+static esp_err_t on_http(esp_http_client_event_t *ev)
+{
+    if (ev->event_id == HTTP_EVENT_ON_HEADER && !strcasecmp(ev->header_key, "Content-Range")) {
+        const char *s = strchr(ev->header_value, '/');
+        range_total = s ? (uint32_t)strtoul(s + 1, NULL, 10) : 0;
+    }
+    return ESP_OK;
+}
+
+/* Ouvre le fichier à l'octet `from` (jusqu'à `to`, ou la fin si to = 0), en suivant les redirections */
+static bool open_range(uint32_t from, uint32_t to)
+{
+    char range[40];
+    if (net_up(20000) != NET_OK)
+        return false;
+    if (!http) {
+        esp_http_client_config_t cfg = {
+            .url = src.url,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .event_handler = on_http,
+            .buffer_size = 2048,
+            .buffer_size_tx = 2048,
+            .keep_alive_enable = true,
+            .disable_auto_redirect = true,
+        };
+        http = esp_http_client_init(&cfg);
+        if (!http)
+            return false;
+    } else {
+        esp_http_client_set_url(http, src.url);
+    }
+    if (to)
+        snprintf(range, sizeof range, "bytes=%" PRIu32 "-%" PRIu32, from, to);
+    else
+        snprintf(range, sizeof range, "bytes=%" PRIu32 "-", from);
+    esp_http_client_set_header(http, "Range", range);
+    esp_http_client_set_timeout_ms(http, 10000);
+    bool retried = false;
+    for (int hop = 0; hop < 8; hop++) {
+        if (esp_http_client_open(http, 0) != ESP_OK || esp_http_client_fetch_headers(http) < 0) {
+            esp_http_client_close(http);
+            if (retried)
+                return false;
+            retried = true;              /* connexion gardée, fermée par le serveur */
+            continue;
+        }
+        int status = esp_http_client_get_status_code(http);
+        if (status >= 301 && status <= 308 && status != 304) {
+            esp_err_t e = esp_http_client_set_redirection(http);
+            esp_http_client_close(http);
+            if (e != ESP_OK)
+                return false;
+            continue;
+        }
+        if (status == 206) {
+            if (!src.direct && esp_http_client_get_url(http, src.url, sizeof src.url) == ESP_OK)
+                src.direct = true;
+            return true;
+        }
+        esp_http_client_close(http);
+        ESP_LOGW(TAG, "fichier : statut %d", status);
+        if (!src.direct)
+            return false;
+        /* adresse finale périmée : repartir de celle de l'API */
+        src.direct = false;
+        strlcpy(src.url, src.origin, sizeof src.url);
+        esp_http_client_set_url(http, src.url);
+    }
+    return false;
+}
+
+static bool read_exact(uint8_t *buf, int n)
+{
+    int got = 0;
+    while (got < n) {
+        int r = esp_http_client_read(http, (char *)buf + got, n - got);
+        if (r <= 0)
+            return false;
+        got += r;
+    }
+    return true;
+}
+
+/* Première écoute d'une émission : où commence le son, et à quel débit */
+static bool probe(uint32_t duration)
+{
+    uint8_t h[10];
+    if (!open_range(0, 9) || !read_exact(h, 10) || !range_total)
+        return false;
+    src.total = range_total;
+    src.head = rpapi_id3_size(h);
+    if (src.head + 4 >= src.total)
+        src.head = 0;
+    if (!open_range(src.head, src.head + 3) || !read_exact(h, 4))
+        return false;
+    src.rate = rpapi_mp3_rate(h);
+    if (!src.rate)
+        src.rate = duration ? (src.total - src.head) / duration : 16000;
+    ESP_LOGI(TAG, "fichier : %" PRIu32 " octets dont %" PRIu32 " d'en-tête, %" PRIu32 " octets/s", src.total, src.head,
+             src.rate);
+    return src.rate >= 1000;
+}
+
+static bool wanted(const play_t *p)
+{
+    return play_gen == p->gen;
+}
+
+/* Attend `ms`, moins si la radio demande autre chose */
+static void wait_wanted(const play_t *p, uint32_t ms)
+{
+    for (uint32_t t = 0; t < ms && wanted(p); t += 50)
+        vTaskDelay(pdMS_TO_TICKS(50));
+}
+
+static void play(const play_t *p, uint8_t *buf, size_t size)
+{
+    entry_t e = {0};
+    if (store) {
+        xSemaphoreTake(store_lock, portMAX_DELAY);
+        if (store[p->id % STORE].id == p->id)
+            e = store[p->id % STORE];
+        xSemaphoreGive(store_lock);
+    }
+    if (!e.url[0]) {
+        link_event("RP ERR %u GONE", p->gen);
+        return;
+    }
+    net_result_t r = net_up(20000);
+    if (r != NET_OK) {
+        link_event("RP ERR %u %s", p->gen, net_error(r));
+        return;
+    }
+    if (src.id != p->id || !src.rate) {
+        memset(&src, 0, sizeof src);
+        src.id = p->id;
+        strlcpy(src.origin, e.url, sizeof src.origin);
+        strlcpy(src.url, e.url, sizeof src.url);
+        bool ok = false;
+        for (int i = 0; i < 3 && !ok && wanted(p); i++)
+            ok = probe(e.duration);
+        if (!ok) {
+            src.id = 0;
+            if (wanted(p))
+                link_event("RP ERR %u FILE", p->gen);
+            return;
+        }
+    }
+    link_event("RP INFO %u %" PRIu32 " %" PRIu32, p->gen, src.total - src.head, src.rate);
+    uint64_t skip = (uint64_t)p->sec * src.rate;
+    uint32_t pos = skip < src.total - src.head ? src.head + (uint32_t)skip : src.total;
+    int fails = 0;
+    while (wanted(p) && pos < src.total) {
+        if (!open_range(pos, 0)) {
+            if (++fails > 6) {
+                link_event("RP ERR %u FILE", p->gen);
+                return;
+            }
+            ESP_LOGW(TAG, "reprise n° %d à l'octet %" PRIu32, fails, pos);
+            wait_wanted(p, 500u << fails);
+            continue;
+        }
+        /* Jusqu'à la fin du fichier, ou jusqu'à une coupure : après une longue pause, le serveur
+         * a raccroché, et on rouvre au même endroit. La radio a une minute d'avance. */
+        bool progress = false;
+        for (int n; wanted(p) && (n = esp_http_client_read(http, (char *)buf, (int)size)) > 0;) {
+            for (int off = 0; off < n;) {
+                int w = wanted(p) ? chan_write(BL_CH_AUDIO, p->gen, buf + off, (size_t)(n - off)) : -1;
+                if (w < 0)
+                    break;
+                off += w;
+                if (!w)
+                    vTaskDelay(pdMS_TO_TICKS(20));
+            }
+            pos += (uint32_t)n;
+            progress = true;
+        }
+        esp_http_client_close(http);
+        if (progress) {
+            fails = 0;
+        } else if (wanted(p)) {
+            if (++fails > 6) {
+                link_event("RP ERR %u FILE", p->gen);
+                return;
+            }
+            wait_wanted(p, 500u << fails);
+        }
+    }
+    if (wanted(p))
+        chan_finish(BL_CH_AUDIO, p->gen);
+}
+
+static void play_task(void *arg)
+{
+    const size_t size = 4096;
+    uint8_t *buf = malloc(size);
+    play_t p;
+    for (;;) {
+        xQueueReceive(play_q, &p, portMAX_DELAY);
+        if (!buf || !wanted(&p))
+            continue;
+        playing = true;
+        play(&p, buf, size);
+        if (http)
+            esp_http_client_close(http);
+        last_use = xTaskGetTickCount();
+        playing = false;
+    }
+}
+
+/* ---------------------------------------------------------------- commandes */
+
+/* Première commande : mémoire et tâches. Un poste qui n'utilise pas le replay n'y perd rien. */
+static void start(void)
+{
+    if (started)
+        return;
+    started = true;
+    /* chaque attente de l'API écrirait un avertissement */
+    esp_log_level_set("HTTP_CLIENT", ESP_LOG_ERROR);
+    store_lock = xSemaphoreCreateMutex();
+    job_q = xQueueCreate(1, sizeof(job_t));
+    play_q = xQueueCreate(1, sizeof(play_t));
+    uint8_t *a = ext_malloc(AUDIO_RING), *l = ext_malloc(LIST_RING);
+    store = heap_caps_calloc(STORE, sizeof(entry_t), MALLOC_CAP_SPIRAM);
+    if (!a || !l || !store) {
+        ESP_LOGE(TAG, "mémoire externe absente : replay impossible");
+        store = NULL;
+    }
+    if (!l)
+        l = malloc(1024);        /* de quoi répondre « E MEM » */
+    chan_init(BL_CH_AUDIO, a, AUDIO_RING);
+    chan_init(BL_CH_LIST, l, store ? LIST_RING : 1024);
+    cJSON_InitHooks(&(cJSON_Hooks){.malloc_fn = ext_malloc, .free_fn = free});
+    /* Départ au hasard : les numéros d'avant un redémarrage du modem ne désignent plus rien */
+    next_id = (esp_random() & 0x3FFFFF) * STORE + 1;
+    last_use = xTaskGetTickCount();
+    xTaskCreatePinnedToCore(list_task, "rp_list", 8192, NULL, 4, NULL, 1);
+    xTaskCreatePinnedToCore(play_task, "rp_play", 8192, NULL, 5, NULL, 1);
+}
+
+void replay_init(void)
+{
+    net_setup();
+}
+
+bool replay_command(const char *cmd)
+{
+    job_t j = {0};
+    play_t p = {0};
+    unsigned gen, hours;
+    if (strncmp(cmd, "RP ", 3))
+        return false;
+    if (!strncmp(cmd, "RP KEY ", 7)) {
+        link_event(key_save(strcmp(cmd + 7, "-") ? cmd + 7 : "") ? "RP KEY OK" : "ERR RP KEY");
+        return true;
+    }
+    if (!strcmp(cmd, "RP STAT")) {
+        link_event("RP STAT cle=%d api=%" PRIu32 " ram=%u ext=%u", key_load(), api_calls,
+                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        return true;
+    }
+    if (!strcmp(cmd, "RP STOP") || !strcmp(cmd, "RP OFF")) {
+        if (!started)
+            return true;
+        play_gen = 0;
+        chan_close(BL_CH_AUDIO);
+        if (!strcmp(cmd, "RP OFF")) {     /* veille : plus besoin du Wi-Fi */
+            list_gen = 0;
+            chan_close(BL_CH_LIST);
+            net_down();
+        }
+        return true;
+    }
+    start();
+    if (sscanf(cmd, "RP DAY %31s %" SCNd64 " %u %u", j.station, &j.start, &hours, &gen) == 4) {
+        j.end = j.start + (int64_t)hours * 3600;
+        j.gen = (uint8_t)gen;
+    } else if (sscanf(cmd, "RP SHOW %" SCNu32 " %23s %u", &j.id, j.cursor, &gen) == 3) {
+        j.show = true;
+        j.gen = (uint8_t)gen;
+        if (!strcmp(j.cursor, "-"))
+            j.cursor[0] = 0;
+    } else if (sscanf(cmd, "RP PLAY %" SCNu32 " %" SCNu32 " %u", &p.id, &p.sec, &gen) == 3) {
+        p.gen = (uint8_t)gen;
+        play_gen = p.gen;
+        chan_open(BL_CH_AUDIO, p.gen);
+        xQueueOverwrite(play_q, &p);
+        return true;
+    } else {
+        return false;
+    }
+    list_gen = j.gen;
+    chan_open(BL_CH_LIST, j.gen);
+    xQueueOverwrite(job_q, &j);
+    return true;
+}

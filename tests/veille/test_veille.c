@@ -1,0 +1,362 @@
+/* Veille de la radio (firmware/App/power/power.c) sur le poste : le vrai power_poll() et le vrai
+ * arrêt complet, face à un mode Stop simulé. Chaque passage en Stop se termine par l'événement que
+ * l'essai a choisi : temporisateur RTC (15 s), alarme RTC, toucher ou bouton.
+ *
+ * Ce que l'essai surveille surtout : le codec audio est rallumé à toute sortie de veille (un réveil
+ * muet est le pire défaut d'un réveil), et un réveil imminent n'est jamais manqué par l'arrêt complet.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "task.h"
+#include "app.h"
+#include "audio_out.h"
+#include "btctl.h"
+#include "btlink.h"
+#include "clock.h"
+#include "display.h"
+#include "fwupdate.h"
+#include "i2c_bus.h"
+#include "input.h"
+#include "lvgl.h"
+#include "main.h"
+#include "platform.h"
+#include "power.h"
+#include "radio.h"
+#include "stm32h747i_discovery_sdram.h"
+
+int verbose;
+static int fails, checks;
+#define CHECK(c) do { checks++; if (!(c)) { fails++; printf("ÉCHEC ligne %d : %s\n", __LINE__, #c); } } while (0)
+
+/* ---------------------------------------------------------------- matériel et reste du poste */
+
+PWR_TypeDef pwr; EXTI_TypeDef exti; DBGMCU_TypeDef dbgmcu; RCC_TypeDef rcc; RTC_TypeDef rtc;
+SysTick_TypeDef systick; GPIO_TypeDef gpio_c, gpio_k; IWDG_TypeDef iwdg1;
+RTC_HandleTypeDef hrtc; SDRAM_HandleTypeDef hsdram[1];
+uint32_t exti_pending;
+
+static uint32_t tick;                /* tick FreeRTOS : figé en Stop */
+static int64_t utc = 1793000000;     /* horloge RTC : elle, continue */
+static uint32_t since_kick;          /* secondes réelles depuis le dernier rechargement du chien de garde */
+static int stops;                    /* passages en Stop */
+static bool wut_ok = true, button, apb4_cut;
+static uint32_t button_until, modem_slow_until;   /* bouton tenu, modem lent à s'éteindre : jusqu'à ce tick */
+enum { EV_RTC, EV_ALARM, EV_TOUCH, EV_BUTTON };
+static int next_event = EV_RTC, pending_event = -1;
+static int event_after = 15;         /* secondes de Stop avant l'événement */
+
+static bool audio = true, screen = true, modem = true, lp_wanted, bt_playing, upd_busy;
+static char upd_key[12];
+static int activities, audio_on_calls, mode_off_calls;
+static radio_state_t radio = RADIO_OFF;
+static int64_t alarm_utc;            /* prochain réveil, 0 = aucun */
+
+static void real_time(uint32_t s)
+{
+    utc += s;
+    since_kick += s;
+    /* Le chien de garde mord à 32 s. Avec le temps d'allumage et d'extinction de l'écran, que l'essai
+     * ne compte pas, on exige un rechargement toutes les 26 s au plus. */
+    if (since_kick > 26) {
+        printf("ÉCHEC : chien de garde non rechargé depuis %u s\n", since_kick);
+        fails++;
+        since_kick = 0;
+    }
+}
+
+TickType_t xTaskGetTickCount(void) { return tick; }
+void vTaskDelay(TickType_t n) { tick += n; static uint32_t ms; ms += n; real_time(ms / 1000); ms %= 1000; }
+void HAL_Delay(uint32_t ms) { vTaskDelay(ms); }
+HAL_StatusTypeDef HAL_IWDG_Refresh(IWDG_HandleTypeDef *h) { since_kick = 0; return HAL_OK; }
+HAL_StatusTypeDef HAL_RTCEx_SetWakeUpTimer_IT(RTC_HandleTypeDef *h, uint32_t n, uint32_t clk) { return wut_ok ? HAL_OK : HAL_ERROR; }
+GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *g, uint32_t pin)
+{
+    return g == GPIOC && (button || tick < button_until) ? GPIO_PIN_SET : GPIO_PIN_RESET;
+}
+void system_clock_restore(void) { if (apb4_cut) rcc.APB4ENR = 2; }
+
+void EXTI9_5_IRQHandler(void);
+void EXTI15_10_IRQHandler(void);
+void RTC_WKUP_IRQHandler(void);
+void RTC_Alarm_IRQHandler(void);
+
+void HAL_PWREx_EnterSTOPMode(uint32_t r, uint32_t e, uint32_t d)
+{
+    stops++;
+    CHECK(!audio);                   /* on ne dort pas codec allumé : sa PLL s'arrête */
+    CHECK(!modem || tick < modem_slow_until);   /* ni modem allumé, sauf s'il a dépassé son délai */
+    int ev = next_event, after = event_after;
+    /* l'alarme RTC tombe d'elle-même si son heure arrive pendant ce Stop */
+    if (alarm_utc && alarm_utc - 90 > utc && alarm_utc - 90 <= utc + after) {
+        after = (int)(alarm_utc - 90 - utc);
+        ev = EV_ALARM;
+    }
+    real_time((uint32_t)after);
+    next_event = EV_RTC;
+    event_after = 15;
+    pending_event = ev;              /* l'interruption attend que le programme les rétablisse */
+}
+
+void host_enable_irq(void)
+{
+    int ev = pending_event;
+    pending_event = -1;
+    if (ev == EV_RTC) {
+        RTC_WKUP_IRQHandler();
+    } else if (ev == EV_ALARM) {
+        /* sans l'horloge APB du RTC, le gestionnaire ne voit pas le drapeau : l'alarme est perdue */
+        if (rcc.APB4ENR & RCC_APB4ENR_RTCAPBEN)
+            RTC_Alarm_IRQHandler();
+    } else if (ev == EV_TOUCH) {
+        exti_pending |= GPIO_PIN_7;
+        EXTI9_5_IRQHandler();
+    } else if (ev == EV_BUTTON) {
+        button = true;
+        exti_pending |= GPIO_PIN_13;
+        EXTI15_10_IRQHandler();
+    }
+}
+
+bool app_low_power_wanted(void) { return lp_wanted; }
+void app_user_activity(void) { activities++; lp_wanted = false; }
+bool app_next_alarm(int64_t *u, int *i) { if (alarm_utc && u) *u = alarm_utc; return alarm_utc != 0; }
+void app_display_restored(void) {}
+void audio_out_power(bool on) { audio_on_calls += on && !audio; audio = on; }
+void btctl_get(btctl_status_t *s) { memset(s, 0, sizeof *s); s->phone = s->phone_playing = bt_playing; }
+bool btlink_suspend(void)
+{
+    if (tick < modem_slow_until)
+        return false;
+    modem = false;
+    return true;
+}
+void btlink_resume(void) { modem = true; }
+int64_t clock_utc(void) { return utc; }
+bool clock_is_set(void) { return true; }
+void display_suspend(void) {}
+void display_resume(void) {}
+void display_off(void) { screen = false; }
+void display_on(void) { screen = true; }
+bool fwupdate_busy(void) { return upd_busy; }
+bool fwupdate_hold(void) { return upd_busy || upd_key[0]; }
+const char *fwupdate_key(void) { return upd_key; }
+void fwupdate_mode(bool on) { if (!on) { upd_key[0] = 0; mode_off_calls++; } }
+void i2c_bus_check(void) { rcc.APB4ENR |= RCC_APB4ENR_RTCAPBEN | RCC_APB4ENR_I2C4EN; }
+void input_ignore_press(void) {}
+lv_obj_t *lv_screen_active(void) { return NULL; }
+void lv_obj_invalidate(lv_obj_t *o) {}
+void platform_backlight(uint8_t p) {}
+static uint32_t radio_busy_until;
+void radio_get_status(radio_status_t *s) { s->state = tick < radio_busy_until ? RADIO_PLAYING : radio; }
+
+/* ---------------------------------------------------------------- la boucle principale */
+
+/* `n` tours de la boucle principale (10 ms chacun), comme main.c : le chien de garde y est rechargé */
+static void loop(int n)
+{
+    for (int i = 0; i < n; i++) {
+        power_kick();
+        power_poll();
+        vTaskDelay(10);
+    }
+}
+
+static void reset(void)
+{
+    loop(3);                          /* laisse retomber une demande restée de l'essai précédent */
+    power_enable(false);
+    power_enable(true);
+    lp_wanted = bt_playing = upd_busy = button = apb4_cut = false;
+    wut_ok = true;
+    upd_key[0] = 0;
+    radio = RADIO_OFF;
+    alarm_utc = 0;
+    next_event = EV_RTC;
+    event_after = 15;
+    rcc.APB4ENR = 0x10082;
+    loop(3);
+    CHECK(audio && modem);
+    stops = activities = mode_off_calls = 0;
+}
+
+/* L'application demande la veille, comme app.c après 20 s sans activité */
+static void ask_sleep(void)
+{
+    lp_wanted = true;
+    power_request(false);
+}
+
+static void title(const char *t) { printf("— %s\n", t); }
+
+int main(int argc, char **argv)
+{
+    verbose = argc > 1;
+    rcc.APB4ENR = 0x10082;
+
+    title("veille ordinaire : le poste dort par tranches de 15 s, un toucher le réveille avec le son");
+    reset();
+    ask_sleep();
+    loop(60);                          /* 12 tours d'attente après chaque réveil, puis Stop */
+    CHECK(stops >= 3 && !audio && !modem);
+    uint32_t before = power_slept_ms();
+    next_event = EV_TOUCH;
+    event_after = 4;
+    loop(30);
+    CHECK(audio && modem && activities == 1);
+    CHECK(power_slept_ms() - before >= 4000);   /* le temps dormi est compté pour l'interface */
+    int n = stops;
+    loop(50);
+    CHECK(stops == n);                 /* et il ne se rendort pas tout seul */
+
+    title("réveil préparé entre deux Stop (pré-démarrage 90 s avant) : le son est rallumé");
+    reset();
+    ask_sleep();
+    loop(40);
+    CHECK(stops >= 1 && !audio);
+    lp_wanted = false;                 /* app.c : pré-démarrage, plus de veille voulue */
+    radio = RADIO_PLAYING;
+    loop(5);
+    CHECK(audio && modem);             /* le défaut d'origine : le codec restait coupé, réveil muet */
+
+    title("toucher vu par la scrutation pendant un réveil bref du RTC : le son est rallumé");
+    reset();
+    ask_sleep();
+    loop(40);
+    CHECK(!audio);
+    app_user_activity();               /* ui.c, sans passer par l'interruption de réveil */
+    loop(3);
+    CHECK(audio && modem);
+
+    title("remise à l'heure nocturne, puis réveil : le son est rallumé");
+    reset();
+    ask_sleep();
+    loop(40);
+    radio = RADIO_TUNING;              /* 03:30 : la radio cherche l'heure, codec coupé */
+    n = stops;
+    loop(100);
+    CHECK(stops == n && !audio);       /* pas de Stop pendant qu'elle travaille, pas de son non plus */
+    lp_wanted = false;                 /* l'heure du réveil approche */
+    loop(3);
+    CHECK(audio);
+
+    title("alarme RTC pendant le Stop : réveil immédiat, son rallumé, sans allumer l'écran");
+    reset();
+    ask_sleep();
+    alarm_utc = utc + 90 + 40;         /* l'alarme RTC tombera dans 40 s */
+    loop(200);
+    CHECK(audio && modem && activities == 0);
+    CHECK(utc <= alarm_utc - 80);      /* réveillé à l'heure de l'alarme, pas 15 s plus tard */
+
+    title("le téléphone joue : pas de veille");
+    reset();
+    bt_playing = true;
+    ask_sleep();
+    loop(100);
+    CHECK(stops == 0 && audio && modem);
+    bt_playing = false;
+    loop(40);
+    CHECK(stops >= 1);
+
+    title("mise à jour : ni veille ni arrêt pendant un transfert ; mode lancé, pas de veille");
+    reset();
+    upd_busy = true;
+    ask_sleep();
+    loop(100);
+    CHECK(stops == 0 && audio && modem);
+    upd_busy = false;
+    snprintf(upd_key, sizeof upd_key, "12345678");
+    loop(100);
+    CHECK(stops == 0 && modem);
+    upd_key[0] = 0;
+    loop(40);
+    CHECK(stops >= 1);
+
+    title("arrêt complet retardé par un transfert : annulé si l'on retouche l'écran");
+    reset();
+    upd_busy = true;
+    lp_wanted = true;
+    power_request(true);
+    loop(20);
+    app_user_activity();
+    loop(5);
+    upd_busy = false;
+    loop(50);
+    CHECK(stops == 0 && screen && audio);
+
+    title("temporisateur RTC refusé : pas de Stop sans réveil possible, et le chien de garde tient");
+    reset();
+    wut_ok = false;
+    ask_sleep();
+    loop(100);
+    CHECK(stops == 0);
+    wut_ok = true;
+    loop(40);
+    CHECK(stops >= 1);
+
+    title("horloges APB4 coupées à la sortie du Stop : rétablies avant de servir l'alarme");
+    reset();
+    apb4_cut = true;
+    ask_sleep();
+    alarm_utc = utc + 90 + 40;
+    loop(200);
+    CHECK(audio && modem);             /* réveillé par l'alarme, malgré les horloges coupées */
+    CHECK(utc <= alarm_utc - 80);
+    apb4_cut = false;
+
+    title("arrêt complet : le bouton le relance, écran et son rallumés");
+    reset();
+    lp_wanted = true;
+    power_request(true);
+    next_event = EV_BUTTON;
+    event_after = 7;
+    loop(1);                           /* tout l'arrêt se passe dans cet appel */
+    CHECK(stops == 1 && screen && audio);
+    button = false;
+
+    title("arrêt complet, mode mise à jour lancé : le mode s'arrête avec le poste");
+    reset();
+    snprintf(upd_key, sizeof upd_key, "12345678");
+    lp_wanted = true;
+    power_request(true);
+    next_event = EV_BUTTON;
+    loop(1);
+    CHECK(mode_off_calls == 1 && stops == 1);
+    button = false;
+
+    title("arrêt complet : l'alarme RTC le relance 90 s avant le réveil");
+    reset();
+    alarm_utc = utc + 3600;
+    lp_wanted = true;
+    power_request(true);
+    loop(1);
+    CHECK(stops > 100 && screen && audio);
+    CHECK(alarm_utc - utc <= 110 && alarm_utc - utc >= 60);   /* à temps pour le pré-démarrage */
+
+    title("arrêt complet demandé moins de 90 s avant un réveil : il ne s'endort pas");
+    reset();
+    alarm_utc = utc + 70;              /* l'alarme RTC est déjà tombée, poste éveillé */
+    lp_wanted = true;
+    power_request(true);
+    loop(1);
+    CHECK(stops == 0 && screen && audio);
+    CHECK(utc < alarm_utc);
+
+    title("arrêt complet au pire : radio et modem lents à s'arrêter, bouton tenu 12 s");
+    reset();
+    radio_busy_until = tick + 60000;   /* la radio ne s'arrête pas : attente bornée à 2 s */
+    modem_slow_until = tick + 60000;   /* le modem non plus : 3 s */
+    button_until = tick + 12000;       /* et le doigt reste sur le bouton : 10 s */
+    lp_wanted = true;
+    power_request(true);
+    next_event = EV_BUTTON;
+    event_after = 15;
+    loop(1);                           /* aucun « chien de garde non rechargé » ne doit s'afficher */
+    CHECK(stops == 1 && screen && audio);
+    button = false;
+    radio_busy_until = modem_slow_until = 0;
+
+    printf(fails ? "\n%d échec(s) sur %d contrôles\n" : "\ntout est bon (%d contrôles)\n", fails ? fails : checks, checks);
+    return fails != 0;
+}

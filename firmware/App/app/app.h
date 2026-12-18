@@ -59,4 +59,15 @@ int64_t app_alarm_next_utc(const alarm_t *alarm, int64_t after);
 /* Activité utilisateur (toucher, joystick) : réveille l'éclairage en veille. */
 void app_user_activity(void);
 
+/* La basse consommation demandée (platform_low_power) est-elle toujours voulue ? Non dès qu'on
+ * touche l'écran ou qu'un réveil se prépare. */
+bool app_low_power_wanted(void);
+/* L'interface montre autre chose que l'horloge (menu, fenêtre) : pas de basse consommation tant
+ * qu'elle le répète, sans relever l'éclairage comme le fait une activité. */
+void app_hold_low_power(void);
+/* Aperçu d'un réglage de luminosité : appliqué 2 s après le dernier appel, puis l'éclairage normal */
+void app_backlight_preview(uint8_t percent);
+/* L'écran vient d'être rallumé hors de app (sortie d'un arrêt complet) : réappliquer l'éclairage */
+void app_display_restored(void);
+
 #endif

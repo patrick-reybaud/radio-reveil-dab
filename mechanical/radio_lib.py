@@ -245,6 +245,9 @@ def feat(doc, part, name, shape, color):
     return o
 
 
+WOOD_COLOR = (.66, .46, .26)      # teck huilé (chêne jusqu'au 13/12/2026 : .80, .62, .38)
+
+
 def style_document(doc):
     """Shared GUI styling; distinguish PCB, glass and component envelopes in the source STEP.
     The source is monochrome. These colours are display aids, not extra mechanical detail.
@@ -258,10 +261,13 @@ def style_document(doc):
             o.ViewObject.DisplayMode = 'Flat Lines'
             if hasattr(o.ViewObject, 'LineWidth'):
                 o.ViewObject.LineWidth = 1.0
+        if '_JLCPCB_' in o.Name and not o.Name.endswith('_FR4'):
+            # Cuivre, vernis et sérigraphie des circuits JLCPCB : sans arêtes, sinon le décor se noie dans les traits.
+            o.ViewObject.DisplayMode = 'Shaded'
         if o.TypeId in ('Sketcher::SketchObject', 'PartDesign::Plane'):
             o.Visibility = False
         if o.TypeId == 'PartDesign::Body':
-            o.ViewObject.ShapeColor = (.80, .62, .38) if o.Name in ('Dessus', 'Dessous', 'Cote_G', 'Cote_D') else (.13, .13, .14)
+            o.ViewObject.ShapeColor = WOOD_COLOR if o.Name in ('Dessus', 'Dessous', 'Cote_G', 'Cote_D') else (.13, .13, .14)
         if o.TypeId == 'Part::Feature' and o.Label.startswith(('MB1248', 'MB1166')):
             colors = []
             for f in o.Shape.Faces:

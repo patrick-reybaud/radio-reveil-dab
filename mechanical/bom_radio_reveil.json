@@ -414,19 +414,19 @@
       "prix_lot_eur": null,
       "reference": "",
       "statut_dimensions": "CAO",
-      "note": "Coupes d’équerre aux deux bouts ; posé sur les deux côtés (joints horizontaux). Arrondi R8 des deux arêtes supérieures."
+      "note": "Longueur à la pointe ; onglets à 45° aux deux bouts (07/12/2026, à la place des coupes droites). Arrondi R8 des deux arêtes du haut, à cheval sur l’onglet."
     },
     {
       "id": "M02",
       "famille": "Bois",
-      "designation": "Côtés en chêne massif 141 x 122 x 18 mm",
+      "designation": "Côtés en chêne massif 129 x 122 x 18 mm",
       "quantite": 2,
       "unite": "pièce",
       "unites_par_lot": 1,
       "prix_lot_eur": null,
       "reference": "",
       "statut_dimensions": "CAO",
-      "note": "Coupes d’équerre en haut et en bas, sous le dessus ; feuillures avant et arrière 7 x 5 mm."
+      "note": "Version basse ; longueur à la pointe ; onglet à 45° en haut, coupe d’équerre en bas ; feuillures avant et arrière 7 x 3,6 mm."
     },
     {
       "id": "M03",

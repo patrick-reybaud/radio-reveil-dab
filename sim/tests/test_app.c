@@ -19,6 +19,10 @@ static void setup(int64_t utc)
     fake_playing_sid = 0;
     fake_tone = fake_muted = false;
     fake_fade_calls = fake_play_calls = 0;
+    fake_alarm_mark = 0;
+    fake_clock_set = true;
+    fake_dab_sync = 0;
+    fake_sync_calls = 0;
     app_init();
     station_t st = { .sid = 0xF204, .eid = 0xF001, .khz = 176640, .ascty = 63, .bitrate = 88 };
     strcpy(st.label, "FIP");
@@ -139,8 +143,123 @@ static void test_low_power(void)
     CHECK(fake_low_power_calls == 2);
 }
 
+/* Redémarrage du poste : app repart de zéro, la plateforme garde l'heure du dernier réveil déclenché */
+static void reboot(int64_t utc)
+{
+    int64_t mark = fake_alarm_mark;
+    settings_t saved = *settings_get();
+    setup(utc);
+    fake_alarm_mark = mark;
+    *settings_get() = saved;
+}
+
+static void test_reboot_around_alarm(void)
+{
+    const int64_t T = 1793079900;      /* mardi 27/10/2026 06:45 */
+    const alarm_t daily = { true, 6, 45, 0x7F, ALARM_SRC_STATION, 0, 40, 30, 9, TONE_BELL };
+
+    /* Redémarrage à cheval sur l'heure du réveil (installation d'une mise à jour, chien de garde) :
+     * il sonne en retard au lieu de sauter au lendemain */
+    setup(T - 600);
+    settings_get()->alarms[0] = daily;
+    fake_advance(30);
+    CHECK(app_mode() == APP_STANDBY);
+    reboot(T + 25);
+    fake_advance(1);
+    CHECK(app_mode() == APP_RINGING);
+    CHECK(fake_alarm_mark == T);
+
+    /* Il sonne, on l'arrête, le poste redémarre : il ne resonne pas */
+    app_alarm_stop();
+    CHECK(app_mode() == APP_STANDBY);
+    reboot(T + 120);
+    fake_advance(5);
+    CHECK(app_mode() == APP_STANDBY);
+    CHECK(fake_wakeup == T + 86400 + 3600 - 3600 - 90 || fake_wakeup > T);   /* armé pour le lendemain */
+
+    /* Redémarrage plus d'une demi-heure après : trop tard, il attend le lendemain */
+    setup(T - 600);
+    settings_get()->alarms[0] = daily;
+    fake_advance(5);
+    reboot(T + 1800 + 60);
+    fake_advance(5);
+    CHECK(app_mode() == APP_STANDBY);
+
+    /* Redémarrage sans réveil échu : rien ne sonne */
+    setup(T - 600);
+    settings_get()->alarms[0] = daily;
+    fake_advance(5);
+    reboot(T - 300);
+    fake_advance(5);
+    CHECK(app_mode() == APP_STANDBY && fake_wakeup == T - 90);
+}
+
+static void test_time_lost(void)
+{
+    const int64_t T = 1793079900;
+    const alarm_t daily = { true, 6, 45, 0x7F, ALARM_SRC_STATION, 0, 40, 30, 9, TONE_BELL };
+
+    /* Courant revenu : le RTC est reparti de zéro. Le poste demande l'heure au DAB tout de suite,
+     * puis toutes les 10 minutes, même si l'heure automatique est désactivée */
+    setup(946684800);                   /* 1er janvier 2000 */
+    fake_clock_set = false;
+    settings_get()->alarms[0] = daily;
+    settings_get()->auto_time = false;
+    fake_radio_state = RADIO_OFF;
+    fake_advance(2);
+    CHECK(fake_sync_calls == 1);
+    CHECK(fake_wakeup == 0);            /* sans heure, aucun réveil armé */
+    fake_low_power_calls = 0;
+    fake_advance(60);
+    CHECK(fake_low_power_calls == 0);   /* la recherche de l'heure n'est pas interrompue par la veille */
+    fake_advance(540);
+    CHECK(fake_sync_calls == 2);
+
+    /* Le DAB donne l'heure quatre minutes après celle du réveil : il sonne quand même */
+    fake_utc = T + 240;
+    fake_clock_set = true;
+    fake_dab_sync = T + 240;
+    fake_advance(1);
+    CHECK(app_mode() == APP_RINGING);
+
+    /* Heure réglée à la main juste après l'heure d'un réveil : il ne sonne pas, on est devant le poste */
+    setup(946684800);
+    fake_clock_set = false;
+    settings_get()->alarms[0] = daily;
+    fake_radio_state = RADIO_OFF;
+    fake_advance(2);
+    fake_utc = T + 240;
+    fake_clock_set = true;              /* fake_dab_sync reste à 0 : réglage manuel */
+    fake_advance(2);
+    CHECK(app_mode() == APP_STANDBY && fake_wakeup > T);
+}
+
+static void test_ui_hold(void)
+{
+    /* Un menu ou une fenêtre à l'écran retient la veille, sans compter comme une activité */
+    setup(1793079900);
+    fake_low_power_calls = 0;
+    for (int i = 0; i < 60; i++) {
+        app_hold_low_power();
+        fake_advance(1);
+    }
+    CHECK(fake_low_power_calls == 0);
+    fake_advance(25);
+    CHECK(fake_low_power_calls == 1 && app_low_power_wanted());
+    /* une veille déjà demandée est annulée quand l'interface a de nouveau quelque chose à montrer */
+    app_hold_low_power();
+    CHECK(!app_low_power_wanted());
+    /* un arrêt complet demandé au bouton ne l'est pas */
+    app_deep_off();
+    app_hold_low_power();
+    CHECK(app_low_power_wanted());
+}
+
 int main(void)
 {
+    test_reboot_around_alarm();
+    test_time_lost();
+    test_ui_hold();
     test_next_occurrence();
     test_ring_with_preroll();
     test_tone_fallback();

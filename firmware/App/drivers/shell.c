@@ -7,12 +7,15 @@
 #include "FreeRTOS.h"
 #include "app.h"
 #include "audio_out.h"
+#include "btlink.h"
+#include "fwupdate.h"
 #include "clock.h"
 #include "display.h"
 #include "log.h"
 #include "power.h"
 #include "queue.h"
 #include "radio.h"
+#include "rpplayer.h"
 #include "settings.h"
 #include "stations.h"
 #include "stm32h7xx_hal.h"
@@ -111,7 +114,10 @@ static void exec(char *line)
     if (!strcmp(cmd, "help")) {
         printf("status | list | play <n|sid> | stop | scan [reset] | cancel | vol <0-100> | pause | resume | live\n"
                "seek <s> | key up|down|left|right|enter | wake [long] | screen <nom> | tone <n>|+<n>|off | ring <n>\n"
-               "timer <s> | settime AAAA-MM-JJ HH:MM | bright <0-100> | tasks | lp on|off | sleep | audio on|off\n");
+               "timer <s> | settime AAAA-MM-JJ HH:MM | bright <0-100> | tasks | lp on|off | sleep | audio on|off\n"
+               "bt [status] | bt test <s> [diviseur] | bt speed <diviseur> | bt send <commande> | bt reset\n"
+               "update [on|off|flash] | amp [on|off|auto]\n"
+               "replay [status] | list | play <n> | seek <s> | pause | resume | stop | key <clé>\n");
     } else if (!strcmp(cmd, "status")) {
         print_status();
     } else if (!strcmp(cmd, "list")) {
@@ -181,6 +187,15 @@ static void exec(char *line)
         printf("cause : %lu\n", (unsigned long)power_test_wut());
     } else if (!strcmp(cmd, "audio") && a) {
         audio_out_power(!strcmp(a, "on"));
+    } else if (!strcmp(cmd, "amp")) {
+        /* amp : état ; amp on | off : forcé (essais du shield) ; amp auto : retour à la normale */
+        if (a) {
+            platform_amp_force(!strcmp(a, "on") ? 1 : !strcmp(a, "off") ? 0 : -1);
+            platform_amp_poll();
+        }
+        printf("ampli : %s, commande D8 à %d%s\n", audio_out_amp_on() ? "alimenté" : "éteint",
+               HAL_GPIO_ReadPin(GPIOJ, GPIO_PIN_5) == GPIO_PIN_SET,
+               platform_amp_forced() >= 0 ? " (forcé par la console)" : "");
     } else if (!strcmp(cmd, "timer") && a) {
         app_timer_start((uint32_t)atoi(a));
     } else if (!strcmp(cmd, "deepoff") && a) {
@@ -198,6 +213,20 @@ static void exec(char *line)
                (unsigned long)perf_loops, (unsigned long)perf_loop_max_ms, (unsigned long)perf_lvgl_max_ms,
                (unsigned long)display_refresh_count());
         perf_loops = perf_loop_max_ms = perf_lvgl_max_ms = 0;
+    } else if (!strcmp(cmd, "update")) {
+        /* update on | off : mode mise à jour sans fil (Wi-Fi du modem) ; sans argument : état */
+        if (a && !strcmp(a, "flash"))
+            fwupdate_flash_test();
+        else if (a)
+            fwupdate_mode(!strcmp(a, "on"));
+        char line[240];
+        fwupdate_status(line, sizeof line);
+        printf("mise à jour : mode %s%s%s, dernière réception : %s\n", fwupdate_key()[0] ? "lancé, clé " : "arrêté",
+               fwupdate_key(), "", line);
+    } else if (!strcmp(cmd, "bt")) {
+        btlink_shell(a, b, strtok(NULL, ""));
+    } else if (!strcmp(cmd, "replay")) {
+        replay_shell(a, b, strtok(NULL, ""));
     } else if (!strcmp(cmd, "tasks")) {
         static char buf[1024];
         vTaskList(buf);
@@ -211,7 +240,8 @@ void shell_poll(void)
 {
     char line[LINE_MAX];
     while (xQueueReceive(lines, line, 0) == pdTRUE) {
-        printf("> %s\n", line);
+        /* la clé de l'Open API ne s'affiche pas */
+        printf("> %s\n", strncmp(line, "replay key ", 11) ? line : "replay key ...");
         exec(line);
     }
 }

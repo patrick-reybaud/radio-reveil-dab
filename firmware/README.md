@@ -12,13 +12,18 @@ OpenOCD (flash), STM32CubeIDE (pour `STM32_Programmer_CLI` : options de la puce,
 ```sh
 cmake -B build -G Ninja && ninja -C build    # build/radio_reveil.elf (~950 Ko de flash)
 ../scripts/flash/flash.sh                    # recompile, vérifie sonde + UID, programme le M7 et redémarre
+../scripts/flash/flash.sh --boot             # idem, et programme aussi le chargeur de démarrage (une fois)
 ../scripts/flash/flash.sh --check            # vérifie seulement la sonde et l'UID (probes.tsv)
 ../tools/console.py                          # traces série (115200 bauds), Ctrl-C pour quitter
 ../tools/cmd.sh status                       # envoie une commande de la console et affiche la réponse
 ../tools/fbdump.sh ecran.png                 # copie d'écran : lit le framebuffer par SWD
 ```
 
-**Options de la puce**, réglées une fois avec `STM32_Programmer_CLI -c port=SWD -ob ...` :
+**Options de la puce**, réglées une fois par carte avec
+`STM32_Programmer_CLI -c port=SWD mode=UR reset=HWrst -ob BCM4=0 FZ_IWDG_SDBY=0`. Sans la connexion
+sous reset (`mode=UR`), le micrologiciel d'origine de la carte fait échouer l'écriture. L'outil est
+dans STM32CubeIDE ou dans `~/Library/Application Support/stm32cube/bundles/programmer/` (extension
+STM32Cube de VS Code). Une carte neuve s'enregistre ensuite dans `scripts/flash/probes.tsv`.
 
 | Option | Valeur | Pourquoi |
 |---|---|---|
@@ -43,7 +48,11 @@ Les commandes passent par le port série du ST-LINK (`../tools/cmd.sh "<commande
 | `tone <n>`, `tone +<n>`, `tone off`, `ring <n>` | sonnerie n seule, sonnerie n superposée à la radio (8 s), arrêt ; déclencher le réveil n |
 | `settime AAAA-MM-JJ HH:MM`, `bright <0-100>`, `tasks` | réglage manuel de l'heure, éclairage, tâches FreeRTOS |
 | `lp on\|off`, `sleep`, `wut`, `ulpm on\|off`, `audio on\|off`, `deepoff <s>` | essais de la basse consommation (`deepoff` : arrêt complet avec réveil RTC après s secondes ; `rtc` : lecture du RTC) |
+| `amp`, `amp on`, `amp off`, `amp auto` | ampli du haut-parleur : état et niveau de sa commande D8 ; forcé allumé ou éteint pour les essais du shield ; retour au pilotage normal |
+| `update`, `update on`, `update off`, `update flash` | mise à jour sans fil : état (dernière réception, version à l'essai ou adoptée, chargeur capable ou non de revenir en arrière) ; lance le mode comme le bouton « Mise à jour sans fil » des réglages (le modem allume son Wi-Fi et sa page web, la clé s'affiche) ; l'arrête ; essai d'écriture et de relecture de la flash externe |
+| `replay`, `replay list`, `replay play <n>`, `replay seek <s>`, `replay pause`, `resume`, `stop`, `replay key <clé>` | replay de Radio France : état, liste affichée à l'écran, lecture ; `key` donne au modem la clé de l'API (ou `tools/replay_key.py`) |
 | `perf` | réactivité de l'interface : tours de boucle, écart maximal, durée maximale du rendu LVGL |
+| `bt`, `bt test <s> [diviseur]`, `bt blind <s> [diviseur]`, `bt speed <diviseur>`, `bt send <commande>`, `bt probe`, `bt rate`, `bt reset`, `bt cs <µs> <µs>`, `bt dump [n]` | liaison SPI avec le modem Bluetooth (ESP32) : état et compteurs d'erreurs, essai de débit (`blind` : sans attendre PRÊT, résultat sur la console de l'ESP32), horloge = 100 MHz / diviseur, envoi d'une commande au modem (`BT ON`, `SCAN ON`…), mesure des broches par l'ESP32, débits réels vers l'enceinte sur 60 s (`rate`), reset de l'ESP32, délais de CS, affichage des paquets refusés |
 
 ## Organisation
 
@@ -61,7 +70,17 @@ App/storage/         réglages et stations (blocs CRC), storage_flash.c (journal
 App/app/             logique applicative portable : modes, réveils, snooze, minuterie
 App/ui/              écrans LVGL et polices
 App/power/           veille Stop, arrêt profond Standby, chien de garde, services platform.h
-Middlewares/         FreeRTOS, ST USB Host, LVGL 9.2.2, FAAD2 2.11.2
+App/bt/              btlink.c (liaison SPI5 avec le modem Bluetooth ESP32, tâche « btlink »), btlink_proto.h
+                     (format des paquets, commun avec ../esp32), btaudio.c et resample.c (son du téléphone),
+                     btspk.c (son vers une enceinte), btctl.c (état Bluetooth pour l'interface, API
+                     btctl.h, simulée par ../sim/bt_sim.c), fwupdate.c et fw_stage.h (mise à jour sans fil : sauvegarde de la
+                     version en place, réception, mise à l'essai ; API fwupdate.h, simulée par ../sim/maj_sim.c) ;
+                     étude : ../docs/BLUETOOTH_ESP32.md
+App/replay/          émissions en replay : rpcat.c (catalogue, partagé avec le simulateur), rpplayer.c (MP3,
+                     minimp3), rpchan.c (réception des données du modem) ; API replay.h ; étude : ../docs/REPLAY_WIFI.md
+boot/                chargeur de démarrage : premier secteur de la flash, installe l'image reçue sans fil et
+                     remet la précédente si elle ne se confirme pas
+Middlewares/         FreeRTOS, ST USB Host, LVGL 9.2.2, FAAD2 2.11.2, minimp3 (domaine public)
 Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H7 1.13)
 ```
 
@@ -72,17 +91,19 @@ Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H
 | `audio` | 5 | tampon différé → FAAD2 → PCM ; PAD (DLS, DL+, diaporama) au moment de l'écoute ; sonnerie ; régulation de dérive. Pile de 96 Ko en DTCM : FAAD2 met ~60 Ko de tableaux sur la pile en SBR + PS. |
 | `radio` | 4 | USB et dongle, FIC (services, heure), MSC → superframes → AU → tampon différé, scan |
 | `main` | 3 | LVGL (seule tâche à l'utiliser), `app_tick`, `ui_tick`, entrées, console, veille |
+| `btlink` | 4 | échanges SPI avec le modem Bluetooth : un paquet toutes les 100 ms au repos, en continu quand du son ou des données circulent |
 | `shell` | 2 | réception des lignes de commande |
 
 ### Mémoire
 
 | Zone | Contenu |
 |---|---|
-| Flash (1,75 Mo, banque 1 + début de banque 2) | code et polices ; les deux derniers secteurs (0x081C0000, 256 Ko) gardent réglages et stations |
+| Flash (2 Mo) | chargeur de démarrage (0x08000000, 128 Ko) ; application, code et polices (0x08020000, 1 664 Ko) ; réglages et stations dans les deux derniers secteurs (0x081C0000, 256 Ko) |
+| Flash externe QSPI (128 Mo) | image de la dernière mise à jour reçue et sauvegarde de la version qu'elle a remplacée (`App/bt/fw_stage.h`) |
 | DTCM (128 Ko) | pile principale, pile de la tâche audio (96 Ko) |
 | AXI SRAM (512 Ko) | tas FreeRTOS 208 Ko (FAAD2 en prend ~125 Ko), tampons de rendu LVGL (2 × 38 Ko), données |
 | SRAM D2 (non cachable) | tampon DMA du SAI |
-| SDRAM (32 Mo) | framebuffer RGB565, tas LVGL (3 Mo), tampon différé (16 Mo ≈ 24 min), PCM (2 s), diaporama |
+| SDRAM (32 Mo) | framebuffer RGB565, tas LVGL (3 Mo), tampon différé (16 Mo ≈ 24 min), tampon du replay (4 Mo), PCM (2 s), diaporama |
 
 ### Décisions et écarts par rapport au plan
 
@@ -116,6 +137,27 @@ Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H
   utilisé : le M4 étant arrêté, seul le domaine D1 y entre, et la sortie par la broche WKUP4
   n'était pas fiable. Le RTC est lu sans registres ombre (périmés après un Stop). Attention :
   les horodatages de la console comptent les ticks FreeRTOS, figés pendant le Stop.
+- **Mise à jour sans fil, boîtier fermé** : lancée à l'écran (Réglages → Infos), transportée par le
+  Wi-Fi du modem. La version en place est sauvegardée en flash externe avant d'être remplacée ; la
+  nouvelle est à l'essai jusqu'à ce que l'interface tourne et que le modem réponde, sinon le chargeur
+  remet la sauvegarde (trois démarrages, ou B1 tenu 5 s à la mise sous tension). Le chargeur se
+  flashe par câble (`scripts/flash/flash.sh --boot`) et ne se met pas à jour sans fil. Essai sur Mac,
+  coupures de courant comprises : `make -C tests/btmaj`. Veille de la radio et réveils :
+  `make -C tests/veille`. Revue complète du 18/12/2026, corrections et points ouverts :
+  ../docs/REVUE_2026-12-18.md. Détails, limites et vérifications à faire
+  sur les cartes : ../docs/BLUETOOTH_ESP32.md, §10.
+- **Ampli du haut-parleur** : son 12 V passe par un interrupteur du shield, commandé par D8 (PJ5,
+  actif à 3,3 V, éteint tant que la broche n'est pas pilotée). `App/audio/amp.c` l'allume quand le
+  poste doit se faire entendre (radio allumée, réveil, minuteur, essai d'une sonnerie, téléphone en
+  lecture) : son retenu 0,3 s le temps qu'il démarre, puis fondu. Il l'éteint 3 s après le dernier
+  besoin, après un fondu ; toujours avant le mode Stop et quand le son part vers une enceinte
+  Bluetooth. En veille, la première touche le rallume sans s'entendre. Essai sur Mac :
+  `make -C tests/ampli`.
+- **Modem Bluetooth en veille** : éteint avant chaque entrée en Stop (`BT OFF`, puis RST à la masse)
+  et rallumé au réveil par l'utilisateur ou l'alarme, pas aux réveils brefs du RTC ; en mode mise à
+  jour, ni lui ni la radio ne dorment. `power_poll()` rappelle `btlink_suspend()` jusqu'à ce qu'il dorme, sans
+  bloquer l'interface. Essai sur Mac : `make -C tests/btveille`. Détails et vérifications à faire sur
+  la carte : ../docs/BLUETOOTH_ESP32.md, « Veille ».
 - **Bus I2C4** (tactile + codec) : verrouillé autour de chaque usage (`App/drivers/i2c_bus.c`),
   délai de transaction ramené de 1 s à 20 ms. Une panne vue une fois — horloges I2C4 et APB du
   RTC coupées dans `RCC->APB4ENR` (0x00000002), cause inconnue — figeait la boucle principale

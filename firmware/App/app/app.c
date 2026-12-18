@@ -21,6 +21,8 @@
 #define GRACE_WARM_MS 20000                 /* pré-démarré, ou réception perdue en cours */
 #define MISSED_MAX_S 1800                   /* au-delà, un réveil manqué n'est plus joué */
 #define IDLE_LOW_POWER_MS 20000             /* inactivité en veille avant basse consommation */
+#define UNSET_SYNC_PERIOD_MS 600000         /* heure inconnue : une demande au DAB toutes les 10 min */
+#define PREVIEW_MS 2000                     /* durée d'un aperçu de luminosité après le dernier geste */
 #define ACTIVITY_BOOST_MS 20000             /* éclairage relevé après un toucher en veille */
 #define TIMER_RING_MAX_MS (5u * 60 * 1000)   /* le minuteur sonne au plus 5 min */
 
@@ -44,11 +46,17 @@ static struct {
     uint32_t timer_end_ms;      /* minuteur de cuisine, 0 = arrêté */
     uint32_t timer_ring_ms;     /* début de la sonnerie du minuteur, 0 = ne sonne pas */
     uint32_t activity_ms;
+    uint32_t hold_ms;           /* dernier instant où l'interface a retenu la basse consommation */
     bool lp_requested;
     bool deep_off;
     int backlight;
+    int preview_level;          /* aperçu de luminosité en cours (réglages), -1 sinon */
+    uint32_t preview_ms;
     int64_t wakeup_set;
     int sync_yday;              /* jour de la dernière remise à l'heure nocturne */
+    bool started;               /* le premier passage de app_tick est fait */
+    bool clock_was_set;
+    uint32_t unset_sync_ms;     /* dernière demande d'heure au DAB, heure inconnue */
 } st;
 
 static int64_t max64(int64_t a, int64_t b)
@@ -158,10 +166,10 @@ void app_ring_now(int index)
         fire(index);
 }
 
-static void rearm(int64_t now)
+/* Arme le prochain déclenchement strictement après `after` */
+static void rearm_after(int64_t after)
 {
     settings_t *s = settings_get();
-    int64_t after = max64(now - 1, st.last_fired);
     st.armed_utc = 0;
     st.armed_snooze = false;
     if (!clock_is_set())
@@ -180,13 +188,37 @@ static void rearm(int64_t now)
     }
 }
 
+/* En marche : seuls comptent les réveils à venir */
+static void rearm(int64_t now)
+{
+    rearm_after(max64(now - 1, st.last_fired));
+}
+
+/* L'heure vient d'être connue : au démarrage (redémarrage pour une mise à jour, chien de garde,
+ * courant revenu avec un RTC resté à l'heure), ou par le DAB après une coupure de courant. Un réveil
+ * dont l'heure est passée depuis moins de MISSED_MAX_S sonne en retard plutôt que pas du tout. Celui
+ * qui a déjà sonné est connu de la plateforme, qui s'en souvient d'un redémarrage à l'autre. */
+static void catch_up(int64_t now)
+{
+    st.last_fired = max64(st.last_fired, platform_alarm_mark());
+    rearm_after(max64(now - MISSED_MAX_S, st.last_fired));
+}
+
 static void tick_alarms(int64_t now)
 {
     settings_t *s = settings_get();
+    bool set = clock_is_set();
+    /* Pas après un réglage manuel de l'heure : l'utilisateur est devant le poste */
+    if (set && (!st.started || (!st.clock_was_set && clock_last_dab_sync())))
+        catch_up(now);
+    st.started = true;
+    st.clock_was_set = set;
+
     if (st.armed_utc && now >= st.armed_utc) {
         if (now - st.armed_utc < MISSED_MAX_S)
             fire(st.armed_idx);
         st.last_fired = st.armed_utc;
+        platform_set_alarm_mark(st.armed_utc);
         if (st.armed_snooze) {
             st.snooze_utc = 0;
         } else if (s->alarms[st.armed_idx].days == 0) {
@@ -282,8 +314,12 @@ static void tick_backlight(uint32_t now_ms)
     int idle = night ? s->bright_night : s->bright_day;
     int active = night ? (s->bright_night > 40 ? s->bright_night : 40) : 100;
     int level;
+    if (st.preview_level >= 0 && now_ms - st.preview_ms >= PREVIEW_MS)
+        st.preview_level = -1;
     if (st.deep_off)
         level = 0;
+    else if (st.preview_level >= 0)
+        level = st.preview_level;
     else if (st.mode != APP_STANDBY || now_ms - st.activity_ms < ACTIVITY_BOOST_MS)
         level = active > idle ? active : idle;
     else
@@ -295,10 +331,22 @@ static void tick_backlight(uint32_t now_ms)
 }
 
 /* Remise à l'heure par le DAB chaque nuit à 03:30 si la radio reste éteinte (le RTC dérive de
- * quelques secondes par jour). */
-static void tick_time_sync(void)
+ * quelques secondes par jour). Heure inconnue (le RTC n'a pas de pile : c'est l'état qui suit toute
+ * coupure de courant), la demande part dès le démarrage, puis toutes les 10 minutes : sans heure,
+ * aucun réveil ne sonne. Le réglage « heure automatique » ne joue pas dans ce cas (radio.c). */
+static void tick_time_sync(uint32_t now_ms)
 {
-    if (st.mode != APP_STANDBY || st.preroll_active || !settings_get()->auto_time)
+    if (st.mode != APP_STANDBY || st.preroll_active)
+        return;
+    if (!clock_is_set()) {
+        if (!st.unset_sync_ms || now_ms - st.unset_sync_ms >= UNSET_SYNC_PERIOD_MS) {
+            st.unset_sync_ms = now_ms ? now_ms : 1;
+            if (stations_count())
+                radio_sync_time();
+        }
+        return;
+    }
+    if (!settings_get()->auto_time)
         return;
     struct tm l;
     clock_now(&l);
@@ -312,8 +360,10 @@ static void tick_low_power(uint32_t now_ms, int64_t now)
 {
     if (st.mode != APP_STANDBY || st.lp_requested || st.preroll_active || st.timer_end_ms || st.timer_ring_ms)
         return;
-    if (now_ms - st.activity_ms < IDLE_LOW_POWER_MS)
+    if (now_ms - st.activity_ms < IDLE_LOW_POWER_MS || now_ms - st.hold_ms < IDLE_LOW_POWER_MS)
         return;
+    if (!clock_is_set() && stations_count() && now_ms - st.unset_sync_ms < 100000u)
+        return;     /* la recherche de l'heure est en cours : la radio travaille */
     if (st.armed_utc && st.armed_utc - now <= PREROLL_S + 30)
         return;     /* le pré-démarrage est imminent */
     st.lp_requested = true;
@@ -330,8 +380,10 @@ void app_init(void)
     st.backlight = -1;
     st.wakeup_set = -1;
     st.sync_yday = -1;
+    st.preview_level = -1;
     st.activity_ms = platform_millis();
-    rearm(clock_utc());
+    st.hold_ms = st.activity_ms - IDLE_LOW_POWER_MS;
+    /* les réveils sont armés au premier app_tick, rattrapage compris (tick_alarms) */
 }
 
 void app_tick(void)
@@ -343,7 +395,7 @@ void app_tick(void)
     tick_ringing(now_ms);
     tick_kitchen_timer(now_ms);
     tick_backlight(now_ms);
-    tick_time_sync();
+    tick_time_sync(now_ms);
     tick_low_power(now_ms, now);
 }
 
@@ -558,4 +610,28 @@ void app_user_activity(void)
     st.activity_ms = platform_millis();
     st.lp_requested = false;
     st.deep_off = false;
+}
+
+bool app_low_power_wanted(void)
+{
+    return st.mode == APP_STANDBY && st.lp_requested && !st.preroll_active;
+}
+
+void app_hold_low_power(void)
+{
+    st.hold_ms = platform_millis();
+    /* Une veille déjà demandée est annulée ; un arrêt complet demandé au bouton ne l'est pas */
+    if (!st.deep_off)
+        st.lp_requested = false;
+}
+
+void app_backlight_preview(uint8_t percent)
+{
+    st.preview_level = percent;
+    st.preview_ms = platform_millis();
+}
+
+void app_display_restored(void)
+{
+    st.backlight = -1;
 }

@@ -14,6 +14,7 @@
 #include "clock.h"
 #include "platform.h"
 #include "radio.h"
+#include "replay.h"
 #include "settings.h"
 #include "sim.h"
 #include "stations.h"
@@ -389,6 +390,7 @@ void radio_get_status(radio_status_t *st)
 void radio_play(uint16_t sid)
 {
     const station_t *st = stations_find(sid);
+    replay_stop();
     if (!st)
         return;
     update();
@@ -417,6 +419,7 @@ void radio_play(uint16_t sid)
 
 void radio_stop(void)
 {
+    replay_off();
     if (rs.state != RADIO_OFF && sim_verbose)
         printf("[radio] arrêt\n");
     rs.state = RADIO_OFF;

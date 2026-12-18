@@ -1,0 +1,7 @@
+build/
+*-backups/
+*.kicad_prl
+fp-info-cache
+*.lck
+__pycache__/
+fab/jlcpcb/gerber/

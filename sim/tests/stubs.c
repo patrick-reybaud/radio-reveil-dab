@@ -15,6 +15,10 @@ bool fake_muted, fake_tone;
 int fake_fade_calls, fake_play_calls, fake_low_power_calls;
 uint8_t fake_volume;
 int64_t fake_wakeup;
+int64_t fake_alarm_mark;
+bool fake_clock_set = true;
+int64_t fake_dab_sync;
+int fake_sync_calls;
 
 void fake_advance(uint32_t seconds)
 {
@@ -29,14 +33,16 @@ void fake_advance(uint32_t seconds)
 /* Horloge */
 int64_t clock_utc(void) { return fake_utc; }
 void clock_set_utc(int64_t utc, uint16_t ms, bool from_dab) { (void)ms; (void)from_dab; fake_utc = utc; }
-bool clock_is_set(void) { return true; }
-int64_t clock_last_dab_sync(void) { return 0; }
+bool clock_is_set(void) { return fake_clock_set; }
+int64_t clock_last_dab_sync(void) { return fake_dab_sync; }
 
 /* Plateforme */
 uint32_t platform_millis(void) { return fake_ms; }
 void platform_backlight(uint8_t percent) { (void)percent; }
 void platform_low_power(bool deep) { (void)deep; fake_low_power_calls++; }
 void platform_set_wakeup(int64_t utc) { fake_wakeup = utc; }
+int64_t platform_alarm_mark(void) { return fake_alarm_mark; }
+void platform_set_alarm_mark(int64_t utc) { fake_alarm_mark = utc; }
 const char *platform_version(void) { return "test"; }
 void platform_click(void) {}
 
@@ -82,5 +88,5 @@ uint8_t fake_tone_id;
 bool fake_overlay;
 void radio_tone(bool on, uint8_t tone) { fake_tone = on; fake_tone_id = tone; }
 void radio_overlay(uint8_t tone, uint32_t ms, uint8_t volume) { (void)tone; (void)volume; fake_overlay = ms != 0; }
-void radio_sync_time(void) {}
+void radio_sync_time(void) { fake_sync_calls++; }
 bool radio_get_slide(const uint16_t **p, uint16_t *w, uint16_t *h) { (void)p; (void)w; (void)h; return false; }

@@ -15,12 +15,15 @@
 
 #include "FreeRTOS.h"
 #include "audio_out.h"
+#include "btaudio.h"
 #include "c100.h"
 #include "clock.h"
 #include "dab.h"
 #include "log.h"
 #include "neaacdec.h"
 #include "queue.h"
+#include "replay.h"
+#include "rpplayer.h"
 #include "semphr.h"
 #include "settings.h"
 #include "slide.h"
@@ -176,7 +179,9 @@ static void check_time(void)
     last_time_seq = ens.time_seq;
     bool exact = ens.utc_long || (last_utc && ens.utc != last_utc);
     last_utc = ens.utc;
-    if (exact && settings_get()->auto_time) {
+    /* Heure inconnue (après une coupure de courant) : le DAB la donne même si l'heure automatique
+     * est désactivée, ce réglage ne protège qu'une heure réglée à la main */
+    if (exact && (settings_get()->auto_time || !clock_is_set())) {
         int64_t now = clock_utc();
         clock_set_utc(ens.utc, ens.utc_ms, true);
         if (now < ens.utc - 2 || now > ens.utc + 2)
@@ -253,9 +258,10 @@ static scan_ens_t scan_found[SCAN_MAX_ENS] __attribute__((section(".sdram")));
 
 static void do_scan(bool reset)
 {
+    /* scan_cancel est remis à faux par send() en déposant la demande, pas ici : le récepteur met
+     * plusieurs secondes à démarrer, et une annulation faite pendant ce temps ne doit pas se perdre */
     if (!dongle_on())
         return;
-    scan_cancel = false;
     int n_ens = 0, total = 0;
     LOCK();
     status.state = RADIO_SCANNING;
@@ -269,8 +275,12 @@ static void do_scan(bool reset)
         status.scan_index = (uint8_t)i;
         UNLOCK();
         cmd_t c;
-        if (xQueuePeek(cmdq, &c, 0) == pdTRUE && c.type != CMD_SCAN_CANCEL)
-            break;  /* une autre commande arrive : on abandonne le scan */
+        if (xQueuePeek(cmdq, &c, 0) == pdTRUE && c.type != CMD_SCAN_CANCEL) {
+            /* Une autre commande arrive : on abandonne, sans rien enregistrer. Une recherche
+             * interrompue après « repartir de zéro » vidait sinon la liste des stations. */
+            scan_cancel = true;
+            break;
+        }
         if (!c100_tune(dab_channels[i].khz, 5)) {
             LOG("scan", "%4s -", dab_channels[i].name);
             continue;
@@ -605,6 +615,7 @@ static void audio_task(void *arg)
     int cur_fmt = -1;
     uint32_t frames_per_au = 1920, out_rate = 48000;
     bool prebuffer = true, was_tone = false, was_paused = false;
+    enum { SRC_RADIO, SRC_PHONE, SRC_REPLAY } src = SRC_RADIO;
     uint32_t last_reg = 0;
     dab_pad_init(&pad, &(dab_pad_callbacks_t){on_dls, on_slide, NULL});
 
@@ -628,6 +639,36 @@ static void audio_task(void *arg)
             ts_seek_back(0);
             was_tone = false;
             prebuffer = true;
+        }
+
+        /* Son du téléphone (Bluetooth) ou émission en replay : ils prennent la place de la radio
+         * tant qu'ils durent. La réception DAB continue et remplit le tampon différé. Un téléphone
+         * qui joue pendant un replay passe devant ; le replay attend et reprend où il en était. */
+        int want = btaudio_active() ? SRC_PHONE : replay_audio_active() ? SRC_REPLAY : SRC_RADIO;
+        if (want != SRC_RADIO) {
+            if (src != want) {
+                audio_out_flush();
+                audio_out_regulate(0, 0);
+                audio_out_set_rate(48000);
+                src = want;
+                LOG("audio", "source : %s", src == SRC_PHONE ? "Bluetooth" : "replay");
+            }
+            if (src == SRC_PHONE)
+                btaudio_pump();
+            else
+                replay_audio_pump();
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+        if (src != SRC_RADIO) {
+            /* fin du flux : la radio reprend en direct */
+            audio_out_flush();
+            audio_out_regulate(0, 0);
+            audio_out_set_rate(out_rate);
+            ts_seek_back(0);
+            src = SRC_RADIO;
+            prebuffer = true;
+            LOG("audio", "source : radio");
         }
 
         if (new_station) {
@@ -786,19 +827,23 @@ static void send(cmd_type_t t, uint16_t sid, bool reset)
     cmd_t c = {t, sid, reset};
     if (t == CMD_SCAN_CANCEL)
         scan_cancel = true;
-    if (t != CMD_SCAN_CANCEL && status.state == RADIO_SCANNING)
-        scan_cancel = true;
+    else if (status.state == RADIO_SCANNING)
+        scan_cancel = true;      /* toute autre commande interrompt la recherche en cours */
+    else if (t == CMD_SCAN)
+        scan_cancel = false;
     xQueueSend(cmdq, &c, pdMS_TO_TICKS(100));
 }
 
 void radio_play(uint16_t sid)
 {
+    replay_stop();
     send(CMD_PLAY, sid, false);
 }
 
 void radio_stop(void)
 {
     tone_on = false;
+    replay_off();
     send(CMD_STOP, 0, false);
 }
 
@@ -890,6 +935,11 @@ void radio_overlay(uint8_t tone, uint32_t ms, uint8_t volume)
     ov_until = ms == RADIO_OVERLAY_FOREVER ? 0 : (xTaskGetTickCount() + pdMS_TO_TICKS(ms)) | 1;
     ov_restart = true;
     ov_on = true;
+}
+
+bool radio_tone_active(void)
+{
+    return ov_on || tone_on;
 }
 
 bool radio_get_slide(const uint16_t **pixels, uint16_t *w, uint16_t *h)

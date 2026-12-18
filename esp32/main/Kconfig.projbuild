@@ -1,0 +1,34 @@
+menu "Liaison avec le radio-réveil"
+
+    choice BTLINK_BUS
+        prompt "Bus SPI relié à la Discovery"
+        default BTLINK_BUS_AUTO
+        help
+            Les deux câblages de docs/cablage_essai_bluetooth.html. En détection
+            automatique, le modem regarde sur quelle broche CS la radio lance un échange,
+            puis n'arme que ce bus.
+
+        config BTLINK_BUS_AUTO
+            bool "Détection automatique"
+        config BTLINK_BUS_A
+            bool "A : barrette 2x7 (SCK IO18, MOSI IO23, MISO IO22, CS IO5, PRET IO19)"
+        config BTLINK_BUS_B
+            bool "B : connecteur P1 (SCK IO14, MOSI IO13, MISO IO12, CS IO15)"
+    endchoice
+
+    config BTLINK_BT_AUTOSTART
+        bool "Allumer le Bluetooth au démarrage"
+        default y
+        help
+            Le modem est visible et accepte un téléphone dès sa mise sous tension. Sinon, la
+            radio l'allume par la commande « BT ON ».
+
+    config BTLINK_DEVICE_NAME
+        string "Nom Bluetooth du radio-réveil"
+        default "Tuner 1975"
+
+    config BTLINK_UPDATE_SSID
+        string "Nom du point d'accès Wi-Fi en mode mise à jour"
+        default "Tuner-1975"
+
+endmenu

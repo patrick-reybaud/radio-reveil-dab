@@ -4,7 +4,10 @@ set -e
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ADDR=$(arm-none-eabi-nm "$DIR/firmware/build/radio_reveil.elf" 2>/dev/null | awk '/ framebuffer$/{print "0x"$1}')
 [ -n "$ADDR" ] || ADDR=$(/usr/local/arm-gnu-toolchain/bin/arm-none-eabi-nm "$DIR/firmware/build/radio_reveil.elf" | awk '/ framebuffer$/{print "0x"$1}')
-CLI=$(ls -d /Applications/STM32CubeIDE.app/Contents/Eclipse/plugins/com.st.stm32cube.ide.mcu.externaltools.cubeprogrammer.macos64_*/tools/bin/STM32_Programmer_CLI | sort | tail -1)
+# STM32_Programmer_CLI : celui de STM32CubeIDE, sinon celui de l'extension STM32Cube de VS Code
+CLI=$(ls -d /Applications/STM32CubeIDE.app/Contents/Eclipse/plugins/com.st.stm32cube.ide.mcu.externaltools.cubeprogrammer.macos64_*/tools/bin/STM32_Programmer_CLI \
+        "$HOME/Library/Application Support/stm32cube/bundles/programmer"/*/bin/STM32_Programmer_CLI 2>/dev/null | sort | tail -1)
+[ -n "$CLI" ] || { echo "STM32_Programmer_CLI introuvable" >&2; exit 1; }
 TMP=$(mktemp -d)
 # Sonde de la carte par numéro de série : une autre ST-LINK peut être branchée
 SN=$(awk '/^RadioReveil/{print $2}' "$DIR/scripts/flash/probes.tsv")

@@ -12,6 +12,7 @@
 
 #define MENU_TIMEOUT_STANDBY_MS 30000   /* retour à l'horloge depuis un menu en veille */
 #define MENU_TIMEOUT_RADIO_MS 90000
+#define MODAL_TIMEOUT_SCAN_MS 120000    /* recherche d'enceintes Bluetooth laissée ouverte */
 
 radio_status_t ui_rs;
 
@@ -280,10 +281,18 @@ void ui_header_notif_width(lv_obj_t *title, int32_t max_w)
                   LV_ALIGN_LEFT_MID, UI_HEADER_TITLE_X, 0, max_w);
 }
 
+static bool modal_user_close;
+
 static void close_modal_cb(lv_event_t *e)
 {
     (void)e;
+    modal_user_close = true;
     ui_modal_close();
+}
+
+bool ui_modal_closed_by_user(void)
+{
+    return modal_user_close;
 }
 
 /* --- Fenêtre plein écran -------------------------------------------------- */
@@ -291,6 +300,7 @@ static void close_modal_cb(lv_event_t *e)
 lv_obj_t *ui_modal_open(const char *title)
 {
     ui_modal_close();
+    modal_user_close = false;
     /* Couche supérieure : couvre l'écran en cours, quel qu'il soit, et absorbe ses touchers */
     modal = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(modal);
@@ -323,7 +333,7 @@ void ui_modal_close(void)
  * titre (menus) ou s'insèrent entre l'heure et la date (veille), sans recouvrir l'écran. */
 #define NOTIF_SHOW_MS 2800
 #define NOTIF_FADE_MS 220
-#define NOTIF_SLOTS 12
+#define NOTIF_SLOTS 14
 
 typedef struct {
     lv_obj_t *scr, *parent, *hide;
@@ -511,7 +521,11 @@ ui_scr_t ui_current(void)
 void ui_show(ui_scr_t scr)
 {
     ui_modal_close();
-    lv_display_trigger_activity(NULL);     /* naviguer compte comme une activité */
+    /* Le délai de retour des menus repart. Ce n'est pas pour autant une activité de l'utilisateur :
+     * un toucher ou le joystick l'ont déjà signalée, et un changement d'écran automatique (retour à
+     * l'horloge, réveil qui se prépare) ne doit ni relever l'éclairage ni annuler la veille. */
+    lv_display_trigger_activity(NULL);
+    last_inactive = 0;
     /* Une notification en cours suit l'écran affiché (« Réveil enregistré » après Enregistrer) */
     bool moved = notif && scr != current;
     if (moved)
@@ -525,6 +539,8 @@ void ui_show(ui_scr_t scr)
     case UI_SCR_ALARMS: scr_alarms_enter(); break;
     case UI_SCR_SETTINGS: scr_settings_enter(); break;
     case UI_SCR_SCAN: scr_scan_enter(); break;
+    case UI_SCR_REPLAY: scr_replay_enter(); break;
+    case UI_SCR_REPLAY_SHOW: scr_replay_show_enter(); break;
     default: break;
     }
     lv_screen_load(screens[scr]);
@@ -599,6 +615,8 @@ void ui_init(void)
     screens[UI_SCR_ALARM_EDIT] = scr_alarm_edit_create();
     screens[UI_SCR_SETTINGS] = scr_settings_create();
     screens[UI_SCR_SCAN] = scr_scan_create();
+    screens[UI_SCR_REPLAY] = scr_replay_create();
+    screens[UI_SCR_REPLAY_SHOW] = scr_replay_show_create();
     radio_get_status(&ui_rs);
     last_mode = app_mode();
     ui_home();
@@ -607,6 +625,9 @@ void ui_init(void)
 void ui_tick(void)
 {
     radio_get_status(&ui_rs);
+    ui_bt_tick();
+    ui_replay_tick();
+    ui_maj_tick();
 
     uint32_t inactive = lv_display_get_inactive_time(NULL);
     if (inactive < last_inactive)
@@ -619,12 +640,33 @@ void ui_tick(void)
         ui_home();
         return;
     }
+    /* Fin d'une recherche de stations, que son écran soit encore affiché ou non : l'écoute reprend,
+     * ou le récepteur est éteint si le poste est en veille */
+    static radio_state_t prev_state;
+    if (prev_state == RADIO_SCANNING && ui_rs.state != RADIO_SCANNING) {
+        if (mode == APP_RADIO)
+            app_radio_on();
+        else if (mode == APP_STANDBY)
+            radio_stop();
+    }
+    prev_state = ui_rs.state;
+
+    uint32_t limit = mode == APP_STANDBY ? MENU_TIMEOUT_STANDBY_MS : MENU_TIMEOUT_RADIO_MS;
+    /* Une fenêtre laissée ouverte se referme comme un menu. Sauf la mise à jour, qui a son propre
+     * délai ; la recherche d'enceintes attend plus longtemps, l'appareil met du temps à paraître. */
+    if (modal && !ui_maj_shown() && inactive > (ui_bt_scan_shown() ? MODAL_TIMEOUT_SCAN_MS : limit))
+        ui_modal_close();
     bool menu = current != UI_SCR_RADIO && current != UI_SCR_STANDBY && current != UI_SCR_RINGING;
-    if (menu && current != UI_SCR_SCAN
-        && inactive > (mode == APP_STANDBY ? MENU_TIMEOUT_STANDBY_MS : MENU_TIMEOUT_RADIO_MS)) {
+    bool scanning = current == UI_SCR_SCAN && (ui_rs.state == RADIO_SCANNING || ui_rs.state == RADIO_STARTING);
+    if (menu && !scanning && !ui_maj_shown() && inactive > limit) {
         ui_home();
         return;
     }
+    /* En veille, la carte ne s'endort que sur l'horloge nue : un menu, une fenêtre ou une
+     * notification restent à l'écran et vivants (recherche Bluetooth, par exemple) jusqu'à leur
+     * retour à l'horloge. */
+    if (mode == APP_STANDBY && (current != UI_SCR_STANDBY || modal || notif))
+        app_hold_low_power();
 
     ui_timer_tick();
 
@@ -635,6 +677,8 @@ void ui_tick(void)
     case UI_SCR_STATIONS: scr_stations_refresh(); break;
     case UI_SCR_SETTINGS: scr_settings_refresh(); break;
     case UI_SCR_SCAN: scr_scan_refresh(); break;
+    case UI_SCR_REPLAY:
+    case UI_SCR_REPLAY_SHOW: scr_replay_refresh(); break;
     default: break;
     }
 }
@@ -657,10 +701,20 @@ void ui_key(int key)
     switch (key) {
     case UI_KEY_UP: app_volume_step(5); break;
     case UI_KEY_DOWN: app_volume_step(-5); break;
-    case UI_KEY_LEFT: app_preset_step(-1); break;
-    case UI_KEY_RIGHT: app_preset_step(1); break;
+    case UI_KEY_LEFT:
+    case UI_KEY_RIGHT: {
+        /* pendant un replay, le joystick recule ou avance de 30 s */
+        bool fwd = key == UI_KEY_RIGHT;
+        if (replay_active())
+            replay_seek(fwd ? ui_rp.pos_s + 30 : ui_rp.pos_s > 30 ? ui_rp.pos_s - 30 : 0);
+        else
+            app_preset_step(fwd ? 1 : -1);
+        break;
+    }
     case UI_KEY_ENTER:
-        if (ui_rs.paused)
+        if (replay_active())
+            replay_pause(ui_rp.state != REPLAY_PAUSED);
+        else if (ui_rs.paused)
             radio_resume();
         else
             radio_pause();
@@ -676,7 +730,8 @@ bool ui_show_by_name(const char *name)
         { "alarms", UI_SCR_ALARMS, -1 }, { "alarm_edit", UI_SCR_ALARM_EDIT, -1 },
         { "settings", UI_SCR_SETTINGS, 0 }, { "settings_display", UI_SCR_SETTINGS, 1 },
         { "settings_sound", UI_SCR_SETTINGS, 2 }, { "settings_stations", UI_SCR_SETTINGS, 3 },
-        { "settings_info", UI_SCR_SETTINGS, 4 }, { "scan", UI_SCR_SCAN, -1 },
+        { "settings_bt", UI_SCR_SETTINGS, 4 }, { "settings_info", UI_SCR_SETTINGS, 5 },
+        { "scan", UI_SCR_SCAN, -1 }, { "replay", UI_SCR_REPLAY, -1 },
     };
     if (!strcmp(name, "presets")) {
         ui_show(UI_SCR_RADIO);
@@ -686,6 +741,18 @@ bool ui_show_by_name(const char *name)
     if (!strcmp(name, "timer")) {
         ui_show(UI_SCR_RADIO);
         ui_timer_popup();
+        return true;
+    }
+    if (!strcmp(name, "bt_scan")) {        /* recherche d'enceintes Bluetooth */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(4);
+        ui_bt_scan_open();
+        return true;
+    }
+    if (!strcmp(name, "maj")) {            /* mise à jour sans fil */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(5);
+        ui_maj_open();
         return true;
     }
     if (!strcmp(name, "timer_done")) {     /* le minuteur sonne dans une seconde */

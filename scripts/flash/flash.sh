@@ -4,12 +4,17 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Usage: scripts/flash/flash.sh
+       scripts/flash/flash.sh --boot
        scripts/flash/flash.sh --check
        scripts/flash/flash.sh --probes
        scripts/flash/flash.sh --help
 
   (sans option)  Recompile ce qui a changé, puis flashe firmware/build/radio_reveil.elf
                  sur le M7 et redémarre la carte.
+  --boot         Flashe aussi le chargeur de démarrage (firmware/build/boot.elf, premier
+                 secteur de la flash). Il installe ensuite les mises à jour reçues sans fil
+                 et n'est jamais réécrit par elles : à refaire quand boot/boot.c change, et
+                 une dernière fois avant de fermer le boîtier.
   --check        Vérifie la sonde et l'UID de la carte sans flasher.
   --probes       Affiche les associations et les sondes actuellement visibles.
   --help         Affiche cette aide.
@@ -19,8 +24,8 @@ flash (RADIO_CLEAN=1 pour tout recompiler).
 Le flash exige la sonde ST-LINK de la STM32H747I-DISCO et l'UID STM32 enregistrés
 dans scripts/flash/probes.tsv. Le contrôle UID et le flash utilisent la même session
 OpenOCD pour éviter de sélectionner une autre carte entre les deux opérations.
-Le firmware laisse le débogage actif en mode Stop : la connexion marche aussi
-quand la radio est en veille.
+Le flash se connecte sous reset : il marche aussi quand la radio dort en mode Stop
+(veille), où la sonde ne peut plus s'attacher.
 Prérequis : OpenOCD, CMake, Ninja et la chaîne arm-none-eabi pour compiler.
 EOF
 }
@@ -31,8 +36,10 @@ if [[ $# -gt 1 ]]; then
 fi
 
 check_only=false
+with_boot=false
 case "${1:-}" in
     '') ;;
+    --boot) with_boot=true ;;
     --help)
         usage
         exit 0
@@ -122,7 +129,18 @@ if [[ "$check_only" == true ]]; then
         -f target/stm32h7x_dual_bank.cfg -c init -c "$uid_check" -c shutdown
 else
     printf 'Flash vers le radio-réveil : sonde %s, MCU %s\n' "$expected_serial" "$expected_uid"
+    boot_cmd=()
+    if [[ "$with_boot" == true ]]; then
+        boot_elf="$build_dir/boot.elf"
+        if [[ ! -s "$boot_elf" ]]; then
+            printf 'Chargeur de démarrage introuvable après compilation : %s\n' "$boot_elf" >&2
+            exit 1
+        fi
+        boot_cmd=(-c "program {$boot_elf} verify")
+    fi
     openocd -f interface/stlink.cfg -c "adapter serial $expected_serial" \
-        -f target/stm32h7x_dual_bank.cfg -c init -c "$uid_check" \
+        -f target/stm32h7x_dual_bank.cfg \
+        -c "reset_config srst_only srst_nogate connect_assert_srst" -c init -c "reset halt" \
+        -c "$uid_check" ${boot_cmd[@]+"${boot_cmd[@]}"} \
         -c "program {$elf} verify reset exit"
 fi

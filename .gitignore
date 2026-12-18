@@ -1,7 +1,33 @@
+# Builds et environnements
 build/
-firmware/build/
 .venv/
 __pycache__/
+*.pyc
+tests/tones/render
+tests/resample/test_resample
+
+# Sauvegardes FreeCAD, fichiers système
 *.FCBak
-*.step
 .DS_Store
+
+# ESP-IDF (esp32/) : configuration générée
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+# Identifiants Wi-Fi pour les essais de mise à jour (jamais versionnés)
+esp32/.wifi_local
+tests/btspk/test_btspk
+
+# Clé de l'Open API Radio France (jamais versionnée)
+.radiofrance_local
+
+# Symboles de débogage des essais sur Mac
+*.dSYM/
+
+# Sauvegarde de la flash de l'ESP32 : elle contient le réseau Wi-Fi enregistré (jamais versionnée)
+outputs/esp32_audiokit_sauvegarde_*.bin
+
+# Contenu d'origine d'une carte, lu avant de la flasher
+outputs/*_flash_avant_*.bin

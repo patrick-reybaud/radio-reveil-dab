@@ -47,6 +47,10 @@ void platform_set_wakeup(int64_t utc)
            t.tm_mday, t.tm_mon + 1, t.tm_hour, t.tm_min, t.tm_sec);
 }
 
+static int64_t alarm_mark;
+int64_t platform_alarm_mark(void) { return alarm_mark; }
+void platform_set_alarm_mark(int64_t utc) { alarm_mark = utc; }
+
 const char *platform_version(void)
 {
     return "simulateur " __DATE__;

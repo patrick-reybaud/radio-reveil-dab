@@ -4,8 +4,10 @@
 
 #include <stdint.h>
 
+#include "btctl.h"
 #include "lvgl.h"
 #include "radio.h"
+#include "replay.h"
 #include "ui.h"
 #include "ui_symbols.h"
 
@@ -51,6 +53,8 @@ typedef enum {
     UI_SCR_ALARM_EDIT,
     UI_SCR_SETTINGS,
     UI_SCR_SCAN,
+    UI_SCR_REPLAY,          /* émissions d'une journée */
+    UI_SCR_REPLAY_SHOW,     /* épisodes d'une émission */
     UI_SCR_COUNT
 } ui_scr_t;
 #define UI_SCR_PREVIOUS UI_SCR_COUNT    /* cible de la croix : l'écran d'où l'on vient */
@@ -60,6 +64,10 @@ typedef enum {
 
 /* État radio lu une fois par ui_tick() */
 extern radio_status_t ui_rs;
+/* État Bluetooth lu une fois par ui_tick() (ui_bt.c) */
+extern btctl_status_t ui_bt;
+/* État du replay lu une fois par ui_tick() (scr_replay.c) */
+extern replay_status_t ui_rp;
 
 void ui_show(ui_scr_t scr);
 void ui_home(void);
@@ -89,6 +97,9 @@ void ui_set_text(lv_obj_t *label, const char *text);    /* sans redessin si inch
  * zone de contenu, UI_CONTENT_W × UI_CONTENT_H. */
 lv_obj_t *ui_modal_open(const char *title);
 void ui_modal_close(void);
+/* La dernière fenêtre ouverte a-t-elle été fermée par sa croix (et non par un réveil, le minuteur,
+ * un changement de mode ou son délai) ? À lire dans le rappel de suppression de son contenu. */
+bool ui_modal_closed_by_user(void);
 /* Notification brève, à la place réservée par l'écran affiché (en haut de l'écran sinon) */
 void ui_toast(const char *text);
 /* Réserve la place des notifications de l'écran scr : alignées dans parent, elles cachent
@@ -137,6 +148,27 @@ lv_obj_t *scr_settings_create(void);
 void scr_settings_enter(void);
 void scr_settings_refresh(void);
 void scr_settings_tab(int tab);
+/* Bluetooth (ui_bt.c) : onglet des réglages, fenêtre de recherche d'enceintes, notifications */
+void ui_bt_build_tab(lv_obj_t *tab, int32_t row_w);
+void ui_bt_refresh_tab(void);
+void ui_bt_scan_open(void);
+bool ui_bt_scan_shown(void);
+void ui_bt_tick(void);
+/* Mise à jour sans fil (ui_maj.c) : fenêtre, suivi, annonce de la version adoptée ou refusée */
+void ui_maj_open(void);
+bool ui_maj_shown(void);
+void ui_maj_tick(void);
+/* Replay (scr_replay.c) : les deux listes, et les notifications de fin ou d'échec */
+lv_obj_t *scr_replay_create(void);
+lv_obj_t *scr_replay_show_create(void);
+void scr_replay_enter(void);
+void scr_replay_show_enter(void);
+void scr_replay_refresh(void);
+void ui_replay_tick(void);
+/* La station en cours a-t-elle un catalogue, et le modem est-il là pour l'interroger ? */
+bool ui_replay_offered(void);
+/* « aujourd'hui », « hier », « mardi 15 déc. » */
+void ui_replay_day_text(char *buf, size_t n, uint32_t utc, bool with_time);
 lv_obj_t *scr_scan_create(void);
 void scr_scan_enter(void);
 void scr_scan_refresh(void);

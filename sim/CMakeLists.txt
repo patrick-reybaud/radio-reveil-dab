@@ -33,11 +33,11 @@ set(LOGIC_SRC
   ${APP}/storage/settings.c
   ${APP}/storage/stations.c
   ${APP}/storage/blob.c)
-set(APP_INC ${APP}/audio ${APP}/radio ${APP}/storage ${APP}/clock ${APP}/app ${APP}/ui)
+set(APP_INC ${APP}/audio ${APP}/radio ${APP}/storage ${APP}/clock ${APP}/app ${APP}/ui ${APP}/bt ${APP}/replay)
 set(WARN -Wall -Wextra -Wshadow -Wno-unused-parameter)
 
 add_executable(radio_sim
-  main.c radio_sim.c clock_sim.c storage_file.c platform_sim.c
+  main.c radio_sim.c bt_sim.c maj_sim.c replay_sim.c ${APP}/replay/rpcat.c clock_sim.c storage_file.c platform_sim.c
   ${UI_SRC} ${FONT_SRC} ${LOGIC_SRC})
 target_include_directories(radio_sim PRIVATE ${APP_INC})
 target_compile_options(radio_sim PRIVATE ${WARN})

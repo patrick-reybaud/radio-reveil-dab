@@ -1,5 +1,5 @@
 {
-  "checks_passed": 142,
+  "checks_passed": 153,
   "checks": [
     "Dessus : solide valide et unique",
     "Dessous : solide valide et unique",
@@ -29,8 +29,8 @@
     "Écran : quatre vis aux entraxes 116,5 x 37,5 mm, vis du bas à 5 mm au-dessus du bas de l’écran, écran centré sur les perçages (relevé)",
     "Haut-parleur : quatre vis M3 x 16, rondelle et écrou derrière le cadre, vis plus longue que l’empilement",
     "Haut-parleur : fraisages supprimés",
-    "Bois : coupes droites, dessus sur toute la largeur, posé sur les côtés (joints horizontaux en Z 111)",
-    "Bois : côtés rectangulaires, sans onglet ni arrondi (les arrondis sont dans le dessus)",
+    "Bois : dessus de 260.5 mm et côtés de 129 mm à la pointe des onglets, arrondis R8 à cheval sur l’onglet",
+    "Bois : onglets à 45° entre le dessus et chaque côté, du coin extérieur au coin intérieur, sans recouvrement",
     "Panneaux : six vis chacun, quatre aux coins et une au milieu de chaque grand côté",
     "Facade : trou de vis traversant 14.5/4.0",
     "Dos : trou de vis traversant 14.5/4.0",
@@ -44,10 +44,9 @@
     "Dos : trou de vis traversant 130.2/4.0",
     "Facade : trou de vis traversant 130.2/114.5",
     "Dos : trou de vis traversant 130.2/114.5",
-    "Panneaux : chacune des douze vis est entièrement dans une seule planche, aucune dans un joint",
-    "Panneaux : vis du haut dans le dessus, vis de coin du bas dans les côtés, vis du milieu du bas dans le chant de la planche du bas",
-    "Panneaux : vis de 12 mm, prise de 10.4 mm dans le chêne (2 à 3,5 diamètres), pour les douze vis",
-    "Panneaux : au moins 1,5 mm de bois entre le fût Ø3 d’une vis et le joint le plus proche",
+    "Panneaux : vis de coin du haut à cheval sur le dessus et un côté (plan de l’onglet), vis de coin du bas dans les côtés, vis du milieu dans le dessus et dans le chant de la planche du bas",
+    "Panneaux : vis de 12 mm, prise de 10.4 mm dans le bois (2 à 3,5 diamètres), pour les douze vis",
+    "Panneaux : hors coins du haut, au moins 1,5 mm de bois entre le fût Ø3 d’une vis et le joint le plus proche",
     "Pieds : quatre pieds Ø15 x 8 mm, appuyés sous le bois",
     "Pieds : entièrement sous la planche du bas",
     "Pieds : aucune interférence du caoutchouc avec le boîtier",
@@ -126,9 +125,13 @@
     "Évent : volume de charge net estimé entre 2 L et le volume brut",
     "Bouton : ouverture Ø11,5 de la façade sur l’axe du bouton B1 de la carte",
     "Bouton : bouton de panneau supprimé",
-    "Bouton : bouton B1 de la carte (Ø10.06) au droit de l’ouverture, 0,5 mm au moins autour de lui",
-    "Bouton : capuchon posé sur B1, dans l’ouverture sans toucher la façade (0,2 mm de jeu radial au moins)",
-    "Bouton : capuchon rouge, en saillie de 1.5 mm devant la façade",
+    "Boutons de la carte : B1 sur l’axe du perçage (X 140.35, Z 19.77), dessus de son poussoir Ø4.5 à 2.5 mm sous la face avant ; B2 à -12.33 mm en X",
+    "Boutons de la carte : interrupteurs du STEP retirés de la carte, B1 et B2 posés sur la face avant du PCB",
+    "Bouton : pièce imprimée lue telle quelle dans ../bouton_poussoir/bouton_poussoir.step (empreinte conservée)",
+    "Bouton : pièce imprimée emboîtée sur B1, fond du logement sur le poussoir, sans toucher la façade (0.35 mm au plus près) ni B2 (3.1 mm)",
+    "Bouton : bouton d’appui blanc, en saillie de 1 mm devant la façade",
+    "Facade : contour et découpes du circuit JLCPCB superposés au panneau du modèle (écart 0.001 mm²), panneau simple masqué",
+    "Dos : contour et découpes du circuit JLCPCB superposés au panneau du modèle (écart 0.214 mm²), panneau simple masqué",
     "Bouton : ouverture à 10 mm au moins des vis de la façade, de la fenêtre de l’écran et du bas du panneau",
     "Dos : seul l’ESP32 enjambe d’autres modules (IRM-30 et convertisseur) ; aucune autre emprise ne se recouvre",
     "ESP32 : PCB à 6 mm au moins au-dessus de l’IRM-30 et du convertisseur (soudures de 4 mm dégagées)",
@@ -142,15 +145,25 @@
     "Convertisseur : encoche ouverte au bout de la patte, côté droit",
     "ESP32 : 40 mm libres à gauche des micro-USB et de la microSD, carte en place",
     "ESP32 : 35 mm libres à droite des jacks, de quoi brancher une fiche droite",
-    "Dos, face extérieure : vis à 0,5 mm au moins de la collerette de l’évent, de la bride C8, du capuchon du fusible et de l’antenne"
+    "Dos, face extérieure : vis à 0,5 mm au moins de la collerette de l’évent, de la bride C8, du capuchon du fusible et de l’antenne",
+    "Bois : teck de 18 mm partout ; planche du bas de Z -0 à 18, côtés jusqu'à son dessous",
+    "Panneaux fabriqués inchangés, à fleur du dessous du boîtier : bas à Z 0.5, 0.5 mm au-dessus du dessous",
+    "Saignées : 6 mm de profondeur, débouchantes ; avant (Y 3.6 à 25) et arrière (Y 101.4 à 118.4) sur toute la largeur, évent dans la profondeur (X 74.5 à 101.5) ; bois plein ailleurs, 12 mm de bois sous les saignées, 41 % du dessus de la planche entaillé",
+    "Planche du bas : les pièces fixées aux panneaux passent au-dessus du bois, 0.8 mm au plus près",
+    "Saignées : vis du bas des panneaux et vis des pieds sous leur fond (5.5 mm au plus près)",
+    "Câblage : aucun câble dans le bois, les panneaux ou une pièce qu'il ne relie pas, aucun câble dans un autre",
+    "Secteur : fils de phase et de neutre à 6 mm au moins des fils basse tension et de l'ESP32 (11.8 mm)",
+    "Nappe : liseré rouge (fil 1) du côté de la broche 1 de J5 (bas) et du 3V3 du coin de l'Audio Kit"
   ],
   "errors": [],
   "avertissements": [
-    "Capuchon rouge du bouton B1 : Ø 11 et saillie 1.5 mm supposés, pièce à définir. Avec 0.25 mm de jeu radial dans l’ouverture de Ø11.5, le centrage de la carte derrière la façade compte.",
+    "Bouton d’appui du bouton B1 : pièce imprimée dessinée telle qu’envoyée à JLC3DP. Avec 0.35 mm de jeu radial dans l’ouverture de Ø11.5, le centrage de B1 derrière la façade compte ; sa position vient du relevé de l’utilisateur, pas du STEP de la carte.",
+    "Onglets : les deux vis de coin du haut de chaque panneau, quatre en tout, ont leur axe à 0.00 mm du plan de l’onglet : elles entrent dans le joint collé, moitié dans le dessus, moitié dans le côté. Les perçages des panneaux JLCPCB sont figés. Coller et laisser sécher avant de percer les avant-trous, et serrer modérément : une vis forcée peut ouvrir l’onglet.",
     "Ampli : avec l’entraxe relevé de 40 mm, il ne reste que 0.95 mm de PCB entre un trou et le bord du contour provisoire 35 x 45 mm. Le contour du PCB reste à mesurer ; les perçages du dos n’en dépendent que par le centrage du motif.",
     "Grille : le bombé de la maille dépasse de 0.1 mm devant la façade de 1.6 mm. Sa flèche de 2.5 mm est une estimation, à mesurer sur la pièce.",
     "Évent : le tube passe à 1.3 mm de l’aimant du HP sur ses 1.9 derniers mm. Si la queue dépasse Ø33 ou si le HP est décentré dans sa découpe, recouper le tube de 4 mm : il s’arrête alors derrière l’aimant.",
-    "Évent : Ø intérieur de 30 mm estimé, absent de l’annonce. Accord calculé 97 Hz pour 2.21 L nets ; il irait de 88 Hz (Ø27) à 100 Hz (Ø31). Mesurer la pièce avant de la recouper."
+    "Évent : Ø intérieur de 30 mm estimé, absent de l’annonce. Accord calculé 99 Hz pour 2.09 L nets ; il irait de 90 Hz (Ø27) à 102 Hz (Ø31). Mesurer la pièce avant de la recouper.",
+    "Nappe : la fiche HE10 posée sur la barrette de l'Audio Kit touche la tête de la vis M3 du coin voisin (0.2 mm3 en commun dans le modèle ; barrette relevée sur photo à 0,5 mm près, fiche de 23 mm supposée). À essayer avant de serrer : au besoin, une vis M2,5 (tête Ø4,5) dans ce coin."
   ],
   "mesures": {
     "largeur_mm": 260.5,
@@ -290,13 +303,13 @@
     ],
     "vis_panneaux_planche": {
       "Vis_coin00": "Cote_G",
-      "Vis_coin01": "Dessus",
+      "Vis_coin01": "Cote_G + Dessus",
       "Vis_coin10": "Cote_D",
-      "Vis_coin11": "Dessus",
+      "Vis_coin11": "Cote_D + Dessus",
       "Vis_coin_dos00": "Cote_G",
-      "Vis_coin_dos01": "Dessus",
+      "Vis_coin_dos01": "Cote_G + Dessus",
       "Vis_coin_dos10": "Cote_D",
-      "Vis_coin_dos11": "Dessus",
+      "Vis_coin_dos11": "Cote_D + Dessus",
       "Vis_long00": "Dessous",
       "Vis_long01": "Dessus",
       "Vis_long_dos00": "Dessous",
@@ -305,13 +318,14 @@
     "vis_panneaux_longueur_mm": 12.0,
     "vis_panneaux_prise_dans_le_bois_mm": 10.4,
     "bois_entre_vis_de_panneau_et_joint_mm": 2.0,
+    "axe_des_vis_de_coin_du_haut_au_plan_de_l_onglet_mm": 0.0,
     "bouton_facade": {
       "percage_mm": {
         "x": 140.35,
         "z": 19.77,
         "diametre": 11.5
       },
-      "capuchon_B1_au_dos_de_la_facade_mm": 1.51
+      "capuchon_B1_au_dos_de_la_facade_mm": 11.57
     },
     "pieds_xy_mm": [
       [
@@ -345,22 +359,25 @@
       "jeux_mm": {
         "facade": 38.9,
         "aimant_hp": 1.32,
-        "planche_bas": 2.5,
+        "planche_bas": 2.24,
         "ampli": 11.5,
         "alimentation": 14.77
       },
       "occupation_devant_embouchures": {
-        "interieure": 0.0144,
+        "interieure": 0.0223,
         "exterieure": 0.0
       },
       "volume_occupe_par_ensemble_cm3": {
         "Ampli_TPA3118": 9.7,
-        "Bouton_facade": 0.1,
+        "Bouton_facade": 0.3,
+        "Boutons_carte": 0.5,
+        "Cablage": 14.0,
         "Cable_SMB": 0.5,
         "Cales_ecran": 0.5,
         "DAB_PCB_nu": 1.4,
         "DCDC_12_5V": 18.9,
-        "Disco": 50.4,
+        "Dessous": 90.5,
+        "Disco": 62.5,
         "ESP32_Audio_Kit": 18.5,
         "Embase_C8": 4.0,
         "Entretoises_ampli": 0.5,
@@ -373,19 +390,66 @@
         "Visserie": 1.6,
         "Visserie_facade": 0.9
       },
-      "volume_net_estime_l": 2.21,
+      "volume_net_estime_l": 2.093,
       "diametre_interieur_suppose_mm": 30.0,
-      "accord_helmholtz_hz": 96.7
+      "accord_helmholtz_hz": 99.4
     },
     "variante": {
+      "cablage": {
+        "planche_du_bas_mm": 18.0,
+        "hauteur_boitier_mm": 129.0,
+        "saignees_mm": {
+          "avant": {
+            "x": [
+              18.0,
+              242.5
+            ],
+            "y": [
+              3.6,
+              25.0
+            ],
+            "fond_z": 12.0,
+            "profondeur": 6.0
+          },
+          "arrière": {
+            "x": [
+              18.0,
+              242.5
+            ],
+            "y": [
+              101.4,
+              118.4
+            ],
+            "fond_z": 12.0,
+            "profondeur": 6.0
+          },
+          "évent": {
+            "x": [
+              74.5,
+              101.5
+            ],
+            "y": [
+              25.0,
+              101.4
+            ],
+            "fond_z": 12.0,
+            "profondeur": 6.0
+          }
+        },
+        "part_du_dessus_entaillee": 0.415,
+        "bois_enleve_cm3": 64.1,
+        "pieces_au_bois_mm": 0.75,
+        "vis_aux_saignees_mm": 5.49,
+        "secteur_a_la_basse_tension_mm": 11.78
+      },
       "bouton": {
         "ouverture_mm": {
           "x": 140.35,
           "z": 19.77,
           "diametre": 11.5
         },
-        "jeu_radial_capuchon_mm": 0.25,
-        "capuchon_au_dessus_de_B1_mm": 0.05,
+        "jeu_radial_capuchon_mm": 0.34999999999999964,
+        "capuchon_au_dessus_de_B1_mm": 0.0,
         "ouverture_aux_vis_de_facade_mm": 10.23,
         "ouverture_a_la_fenetre_et_au_bas_mm": 13.52
       },
@@ -406,7 +470,19 @@
       "secteur_a_esp32_mm": 17.23,
       "convertisseur_sous_irm_mm": 2.0,
       "entraxe_convertisseur_mm": 55.75,
-      "vis_du_dos_aux_pieces_exterieures_mm": 2.79
+      "vis_du_dos_aux_pieces_exterieures_mm": 2.79,
+      "panneaux_JLCPCB": {
+        "Facade": {
+          "surface_FR4_mm2": 17139.19,
+          "surface_panneau_modele_mm2": 17139.19,
+          "surface_hors_panneau_mm2": 0.0
+        },
+        "Dos": {
+          "surface_FR4_mm2": 26206.04,
+          "surface_panneau_modele_mm2": 26205.83,
+          "surface_hors_panneau_mm2": 0.214
+        }
+      }
     }
   },
   "scope": "Volumes présents, interfaces et source CAO. Ne valide ni CEM, ni isolation électrique, ni dimensions manquantes.",
@@ -427,10 +503,11 @@
       "dcdc_x": "=esp_x + 9",
       "dcdc_z": "=t_b + 2",
       "c8_z": "24",
-      "fuse_z": "44"
+      "fuse_z": "44",
+      "t_bh": "6"
     },
-    "controles_de_la_base_conserves": 123,
-    "controles_propres_a_la_variante": 19,
+    "controles_de_la_base_conserves": 122,
+    "controles_propres_a_la_variante": 31,
     "regles_de_la_base_remplacees": [
       "Bouton : au moins 20 mm libres derrière les broches pour les fils",
       "Bouton : centré au-dessus de l’écran, à mi-hauteur entre le verre et le bois du dessus, tête à 10 mm au moins du verre",

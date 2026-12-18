@@ -15,5 +15,8 @@
 #define UI_SYM_SEARCH   "\xEF\x80\x82"  /* 0xF002 */
 #define UI_SYM_SYNC     "\xEF\x8B\xB1"  /* 0xF2F1 */
 #define UI_SYM_TIMER    "\xEF\x8B\xB2"  /* 0xF2F2 chronomètre */
+#define UI_SYM_REWIND   "\xEF\x81\x8A"  /* 0xF04A */
+#define UI_SYM_FORWARD  "\xEF\x81\x8E"  /* 0xF04E */
+/* Bluetooth : LV_SYMBOL_BLUETOOTH (0xF293), ajouté aux polices le 07/12/2026 */
 
 #endif

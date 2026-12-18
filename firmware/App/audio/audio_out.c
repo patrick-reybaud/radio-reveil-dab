@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "FreeRTOS.h"
+#include "amp.h"
 #include "i2c_bus.h"
 #include "log.h"
 #include "stm32h747i_discovery_audio.h"
@@ -34,11 +35,27 @@ static uint32_t rate = 48000;
 static int32_t ppm_now;
 static float integ;
 static bool running;
+static volatile bool want_on = true;   /* état voulu par audio_out_power() */
 
-/* Son de touche : « tic » de 12 ms à 2 kHz amorti, mixé par-dessus la sortie, à niveau fixe */
+/* Son de touche : « tic » de 12 ms à 2 kHz amorti, mixé par-dessus la sortie, à niveau fixe
+ * (crête CLICK_AMPL ≈ -30 dBFS : discret, mais audible même radio au minimum) */
 #define CLICK_FRAMES 576
+#define CLICK_AMPL 1100.0f
 static int16_t click_wave[CLICK_FRAMES];
 static volatile uint32_t click_pos = CLICK_FRAMES;
+
+/* Recopie vers l'enceinte Bluetooth et silence du haut-parleur du poste (btspk.c, btctl.c).
+ * La recopie a son propre gain, plus doux que celui du haut-parleur : l'enceinte a son volume à
+ * elle, et la courbe du poste (-50 dB à 0 dB) la laissait presque muette à mi-volume. */
+static void (*volatile tap_fn)(const int16_t *, uint32_t);
+static volatile bool mute_internal;
+/* Ampli du haut-parleur (amp.c) : le son ne lui parvient que « porte » ouverte, en fondu */
+static volatile bool amp_open;
+static int32_t amp_gain;            /* Q15, lu et écrit dans l'interruption DMA seulement */
+#define AMP_RAMP_STEP 14            /* par trame : 0 à 1 en 50 ms */
+#define CLICK_HOLD_MS 4000          /* ampli gardé allumé après un son de touche */
+static volatile int32_t tap_gain_target, tap_gain_cur;   /* Q15 */
+static int16_t tap_buf[DMA_FRAMES * 2];
 
 HAL_StatusTypeDef MX_SAI1_ClockConfig(SAI_HandleTypeDef *hsai, uint32_t SampleRate)
 {
@@ -87,16 +104,29 @@ static void fill(int16_t *dst)
         gt >>= 2;   /* la radio s'efface (-12 dB) sous le son superposé */
     /* rampe de gain sur la moitié de tampon (pas de clic) */
     int32_t step = (gt - g) / DMA_FRAMES;
+    void (*fn)(const int16_t *, uint32_t) = tap_fn;
+    int32_t tg = tap_gain_cur, tgt = tap_gain_target;
+    if (ov_n)
+        tgt >>= 2;
+    int32_t tstep = (tgt - tg) / DMA_FRAMES;
     uint32_t rd = ring_rd;
     for (uint32_t i = 0; i < n; i++) {
         const int16_t *s = &ring[(rd % RING_FRAMES) * 2];
         dst[2 * i] = (int16_t)((s[0] * g) >> 15);
         dst[2 * i + 1] = (int16_t)((s[1] * g) >> 15);
+        if (fn) {
+            tap_buf[2 * i] = (int16_t)((s[0] * tg) >> 15);
+            tap_buf[2 * i + 1] = (int16_t)((s[1] * tg) >> 15);
+            tg += tstep;
+        }
         rd++;
         g += step;
     }
     ring_rd = rd;
     gain_cur = gt;
+    tap_gain_cur = tgt;
+    if (fn && n < DMA_FRAMES)
+        memset(&tap_buf[2 * n], 0, (DMA_FRAMES - n) * 4);
     /* mixage du son de touche (après le volume : audible même radio au minimum) */
     uint32_t cp = click_pos;
     for (uint32_t i = 0; i < n && cp < CLICK_FRAMES; i++, cp++) {
@@ -122,8 +152,67 @@ static void fill(int16_t *dst)
         int32_t l = dst[2 * i] + ((o[0] * og) >> 15), r = dst[2 * i + 1] + ((o[1] * og) >> 15);
         dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
         dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+        if (fn) {   /* sonneries et minuteur partent aussi vers l'enceinte */
+            l = tap_buf[2 * i] + ((o[0] * og) >> 15);
+            r = tap_buf[2 * i + 1] + ((o[1] * og) >> 15);
+            tap_buf[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+            tap_buf[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+        }
     }
     ov_rd = orr;
+
+    if (fn)
+        fn(tap_buf, DMA_FRAMES);   /* sans le son des touches : il n'a de sens que dans le poste */
+    /* Dernier étage, pour le haut-parleur du poste seulement : rien ne sort tant que l'ampli n'est
+     * pas démarré, et le son s'efface avant que son 12 V soit coupé */
+    int32_t ag = amp_gain, agt = amp_open ? 32768 : 0;
+    if (mute_internal || (ag == 0 && agt == 0)) {
+        memset(dst, 0, DMA_FRAMES * 4);
+        amp_gain = mute_internal ? 0 : ag;
+    } else if (ag != 32768 || agt != 32768) {
+        for (uint32_t i = 0; i < DMA_FRAMES; i++) {
+            dst[2 * i] = (int16_t)((dst[2 * i] * ag) >> 15);
+            dst[2 * i + 1] = (int16_t)((dst[2 * i + 1] * ag) >> 15);
+            if (ag < agt)
+                ag = ag + AMP_RAMP_STEP > agt ? agt : ag + AMP_RAMP_STEP;
+            else if (ag > agt)
+                ag = ag - AMP_RAMP_STEP < agt ? agt : ag - AMP_RAMP_STEP;
+        }
+        amp_gain = ag;
+    }
+}
+
+/* --- Ampli du haut-parleur : 12 V coupé par le shield, commande AMP_EN sur D8 (PJ5) ------------- */
+
+static void amp_enable(bool on)
+{
+    HAL_GPIO_WritePin(GPIOJ, GPIO_PIN_5, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+static void amp_gate(bool open)
+{
+    amp_open = open;
+}
+
+void audio_out_amp_poll(bool want)
+{
+    /* Codec coupé (veille) ou son parti vers une enceinte Bluetooth : pas d'ampli */
+    amp_poll(xTaskGetTickCount(), want && want_on && !mute_internal);
+}
+
+bool audio_out_amp_on(void)
+{
+    return amp_state() != AMP_OFF;
+}
+
+void audio_out_tap(void (*fn)(const int16_t *frames, uint32_t n))
+{
+    tap_fn = fn;
+}
+
+void audio_out_mute_internal(bool mute)
+{
+    mute_internal = mute;
 }
 
 void BSP_AUDIO_OUT_HalfTransfer_CallBack(uint32_t Instance)
@@ -209,15 +298,26 @@ void audio_out_overlay_volume(uint8_t volume)
 void audio_out_click(void)
 {
     click_pos = 0;
+    /* Poste en veille, ampli éteint : cette touche le rallume (elle-même ne s'entend pas, il met
+     * 0,3 s à démarrer), les suivantes s'entendent */
+    if (want_on && !mute_internal)
+        amp_hold(xTaskGetTickCount(), CLICK_HOLD_MS);
 }
 
 bool audio_out_init(void)
 {
     for (int i = 0; i < CLICK_FRAMES; i++) {
         float t = (float)i / 48000.0f;
-        click_wave[i] = (int16_t)(3500.0f * expf(-t * 400.0f) * sinf(2.0f * 3.14159265f * 2000.0f * t));
+        click_wave[i] = (int16_t)(CLICK_AMPL * expf(-t * 400.0f) * sinf(2.0f * 3.14159265f * 2000.0f * t));
     }
     ring_rd = ring_wr = 0;
+    /* AMP_EN (D8, PJ5) : sortie à 0, ampli éteint. Avant cela, et pendant un reset, le chargeur ou
+     * une mise à jour, R4 du shield le tient éteint. */
+    __HAL_RCC_GPIOJ_CLK_ENABLE();
+    HAL_GPIO_WritePin(GPIOJ, GPIO_PIN_5, GPIO_PIN_RESET);
+    GPIO_InitTypeDef g = {.Pin = GPIO_PIN_5, .Mode = GPIO_MODE_OUTPUT_PP, .Pull = GPIO_NOPULL, .Speed = GPIO_SPEED_FREQ_LOW};
+    HAL_GPIO_Init(GPIOJ, &g);
+    amp_init(amp_enable, amp_gate);
     i2c_bus_lock();
     bool ok = start();
     i2c_bus_unlock();
@@ -230,6 +330,10 @@ void audio_out_set_rate(uint32_t r)
     if (r == rate)
         return;
     rate = r;
+    /* Codec coupé pour la veille : il prendra cette fréquence quand il sera rallumé. Le relancer ici
+     * le laisserait « en marche » avec une PLL arrêtée par le Stop suivant. */
+    if (!want_on)
+        return;
     i2c_bus_lock();
     running = false;
     BSP_AUDIO_OUT_Stop(0);
@@ -284,6 +388,10 @@ void audio_out_flush(void)
 void audio_out_volume(uint8_t volume)
 {
     gain_target = volume_gain(volume);
+    /* enceinte Bluetooth : -25 dB à 0 dB au lieu de -50 dB à 0 dB */
+    if (volume > 100)
+        volume = 100;
+    tap_gain_target = volume ? (int32_t)(32767.0f * powf(10.0f, (float)(volume - 100) * 0.25f / 20.0f)) : 0;
 }
 
 /* Régulateur PI sur le retard total, filtré (il varie d'une superframe, 120 ms, à chaque
@@ -312,6 +420,15 @@ void audio_out_regulate(uint32_t level, uint32_t target)
 
 void audio_out_power(bool on)
 {
+    want_on = on;
+    if (!on && amp_state() != AMP_OFF) {
+        /* Le mode Stop suit, plus rien ne tournera pour éteindre l'ampli : le son s'efface, puis
+         * son 12 V est coupé, avant que le codec s'arrête */
+        amp_open = false;
+        if (running)
+            vTaskDelay(pdMS_TO_TICKS(AMP_FADE_MS));
+        amp_off_now();
+    }
     i2c_bus_lock();
     if (on && !running) {
         start();
