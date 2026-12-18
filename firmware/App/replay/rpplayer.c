@@ -339,6 +339,10 @@ bool replay_link_event(const char *m)
 void replay_link_up(bool up)
 {
     link_ok = up;
+    /* Liaison rétablie sans écoute en cours : si le modem jouait encore pour nous (radio redémarrée,
+     * « RP STOP » perdu), il s'arrête et peut couper son Wi-Fi */
+    if (up && !replay_active())
+        rp_send("RP STOP");
 }
 
 void replay_link_poll(void)

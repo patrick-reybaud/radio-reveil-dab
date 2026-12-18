@@ -103,17 +103,18 @@ void scr_scan_refresh(void)
         ui_set_text(lbl_chan, buf);
         snprintf(buf, sizeof(buf), "%u services trouvés", (unsigned)r->scan_found);
         ui_set_text(lbl_found, buf);
-    } else if (seen_scanning || r->state == RADIO_ERROR || lv_tick_elaps(start_tick) > 20000) {
+    } else if (seen_scanning || r->state == RADIO_ERROR || lv_tick_elaps(start_tick) > 40000) {
         /* Terminé, annulé ou impossible (récepteur absent) */
         running = false;
         lv_bar_set_value(bar, lv_bar_get_max_value(bar), LV_ANIM_OFF);
         if (seen_scanning)
-            snprintf(buf, sizeof(buf), "Terminé : %d stations", stations_count());
+            snprintf(buf, sizeof(buf), "Terminé : %d station%s", stations_count(), stations_count() > 1 ? "s" : "");
         else
             snprintf(buf, sizeof(buf), "Échec : %s", ui_state_text(r->state));
         ui_set_text(lbl_chan, buf);
         lv_obj_add_flag(btn_cancel, LV_OBJ_FLAG_HIDDEN);
-        if (app_mode() == APP_RADIO)
-            app_radio_on();     /* reprend l'écoute interrompue par la recherche */
+        /* la reprise de l'écoute est faite par ui_tick(), même si l'on a quitté cet écran */
+        if (!seen_scanning && app_mode() == APP_RADIO)
+            app_radio_on();
     }
 }

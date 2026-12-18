@@ -19,7 +19,14 @@ uint32_t HAL_GetTick(void);
 void HAL_Delay(uint32_t ms);
 static inline void HAL_Init(void) {}
 
-/* flash interne */
+/* flash interne. Drapeaux d'erreur : la vraie HAL refuse d'écrire ou d'effacer tant qu'il en reste */
+extern uint32_t host_flash_errors;
+#define FLASH_FLAG_ALL_ERRORS_BANK1 1u
+#define FLASH_FLAG_ALL_ERRORS_BANK2 2u
+#define __HAL_FLASH_CLEAR_FLAG_BANK1(f) (host_flash_errors &= ~(uint32_t)(f))
+#define __HAL_FLASH_CLEAR_FLAG_BANK2(f) (host_flash_errors &= ~(uint32_t)(f))
+enum { QUADSPI_IRQn };
+static inline void HAL_NVIC_DisableIRQ(int irq) { (void)irq; }
 typedef struct { uint32_t TypeErase, Banks, Sector, NbSectors, VoltageRange; } FLASH_EraseInitTypeDef;
 enum { FLASH_TYPEERASE_SECTORS, FLASH_VOLTAGE_RANGE_3, FLASH_TYPEPROGRAM_FLASHWORD, FLASH_BANK_1 = 1, FLASH_BANK_2 = 2 };
 static inline HAL_StatusTypeDef HAL_FLASH_Unlock(void) { return HAL_OK; }

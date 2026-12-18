@@ -53,6 +53,9 @@ static int int_erases;                     /* effacements de la flash interne */
 static bool spoil_backup;                  /* abîmer en silence la prochaine page écrite dans la sauvegarde */
 static int spoil_words;                    /* et autant d'écritures du mot 0x30000 de la flash interne */
 static bool expect_dead, dead;             /* le chargeur n'a plus rien à lancer, et c'est attendu */
+uint32_t host_flash_errors;                /* drapeaux d'erreur de la flash interne, restés levés */
+static bool weak_cell;                     /* une cellule faible : chaque relecture relève un drapeau (ECC corrigé) */
+static int settings_wipes;                 /* effacements des secteurs de réglages */
 
 enum { GO_APP = 1, GO_RESET, GO_CUT, GO_DEAD };
 static jmp_buf where;
@@ -157,7 +160,16 @@ static void half_erase(uint8_t *f, uint32_t n)
 HAL_StatusTypeDef HAL_FLASHEx_Erase(FLASH_EraseInitTypeDef *e, uint32_t *err)
 {
     uint32_t off = (e->Banks == FLASH_BANK_2 ? 0x100000u : 0) + e->Sector * 0x20000u;
-    CHECK(off >= 0x20000 && off < 0x1C0000);   /* ni chargeur, ni réglages */
+    if (host_flash_errors) {
+        host_flash_errors = 0;             /* la HAL rend l'erreur et efface les drapeaux */
+        return HAL_ERROR;
+    }
+    if (off >= 0x1C0000) {                 /* réglages : seulement par le geste de secours */
+        settings_wipes++;
+        memset(sim + off, 0xFF, 0x20000);
+        return HAL_OK;
+    }
+    CHECK(off >= 0x20000);                 /* jamais le chargeur */
     int_erases++;
     if (cut_now(false)) {
         half_erase(sim + off, 0x20000);
@@ -172,6 +184,12 @@ HAL_StatusTypeDef host_flash_program(uint32_t addr, const uint8_t *d)
 {
     uint32_t off = addr - 0x08000000u;
     CHECK(addr % 32 == 0 && off >= 0x20000 && off < 0x1C0000);
+    if (host_flash_errors) {
+        host_flash_errors = 0;
+        return HAL_ERROR;
+    }
+    if (weak_cell)
+        host_flash_errors = 3;             /* la relecture qui suivra lèvera un drapeau */
     for (int i = 0; i < 32; i++)
         if (sim[off + i] != 0xFF)
             return HAL_ERROR;              /* mot déjà écrit : à ne pas faire sur le H7 */
@@ -232,7 +250,7 @@ typedef struct {
     bool crash, no_link, no_ui, no_poll;   /* défauts : plante au démarrage, modem muet, interface figée,
                                             * tâche de liaison bloquée */
 } version_t;
-static version_t A, B, C;
+static version_t A, B, C, D;
 
 static void make(version_t *v, uint32_t size, const char *name, uint32_t seed)
 {
@@ -251,8 +269,8 @@ static void make(version_t *v, uint32_t size, const char *name, uint32_t seed)
 
 static version_t *running(void)
 {
-    version_t *all[] = {&A, &B, &C};
-    for (unsigned i = 0; i < 3; i++) {
+    version_t *all[] = {&A, &B, &C, &D};
+    for (unsigned i = 0; i < 4; i++) {
         if (memcmp(sim + 0x20000, all[i]->data, all[i]->size))
             continue;
         for (uint32_t p = 0x20000 / PAGE; p <= (0x20000 + all[i]->size - 1) / PAGE; p++)
@@ -274,6 +292,9 @@ static void factory(void)                  /* A programmée par câble, flash ex
     memcpy(host_boot + FW_INFO_OFFSET, &bi, sizeof bi);
     button_until = 0;
     B.crash = B.no_link = B.no_ui = B.no_poll = C.crash = false;
+    host_flash_errors = 0;
+    weak_cell = false;
+    memset(sim + 0x1C0000, 0x5A, 0x40000); /* des réglages */
     ops = cut_at = 0;
 }
 
@@ -386,6 +407,7 @@ int main(int argc, char **argv)
     make(&A, 150004, "0.4.0", 11);
     make(&B, 171236, "0.5.0", 22);
     make(&C, 160400, "0.6.0", 33);
+    make(&D, 1100004, "0.7.0", 44);        /* comme la vraie : à cheval sur les deux banques de la flash */
 
     title("bonne version : installée, confirmée, gardée");
     factory();
@@ -543,6 +565,38 @@ int main(int argc, char **argv)
     spoil_words = 0;
     CHECK(power_on() == &B);               /* la cellule remarche : l'image en attente s'installe */
 
+    title("image de 1,1 Mo, à cheval sur les deux banques : installée, puis retour forcé");
+    factory();
+    offer = &D;
+    CHECK(power_on() == &D && info.result == FWUP_INSTALLED);
+    offer = &B;
+    CHECK(power_on() == &B);               /* sauvegarde : D */
+    button_until = 6000;
+    CHECK(power_on() == &D);
+    CHECK(settings_wipes == 0 && sim[0x1C0000] == 0x5A);
+
+    title("B1 tenu 15 s : les réglages sont effacés, en plus du retour à la version d'avant");
+    factory();
+    offer = &B;
+    CHECK(power_on() == &B);
+    settings_wipes = 0;
+    button_until = 14000;                  /* pas tout à fait : retour seulement */
+    CHECK(power_on() == &A && settings_wipes == 0 && sim[0x1DFFFF] == 0x5A);
+    button_until = 16000;
+    CHECK(power_on() == &A && settings_wipes == 2);
+    CHECK(sim[0x1C0000] == 0xFF && sim[0x1FFFFF] == 0xFF);
+    factory();                             /* et sans aucune mise à jour reçue : le geste marche aussi */
+    settings_wipes = 0;
+    button_until = 16000;
+    CHECK(power_on() == &A && settings_wipes == 2 && sim[0x1C0000] == 0xFF);
+
+    title("cellule faible : un drapeau d'erreur corrigée traîne à chaque relecture, l'installation aboutit");
+    factory();
+    offer = &B;
+    weak_cell = true;
+    CHECK(power_on() == &B && info.result == FWUP_INSTALLED);
+    weak_cell = false;
+
     title("chargeur ancien : pas de redémarrage en boucle, l'utilisateur est prévenu");
     factory();
     offer = &B;
@@ -694,6 +748,15 @@ int main(int argc, char **argv)
     CHECK(power_on() == &A);               /* B refusée */
     poison(0x20000 + 64, 32, true);
     CHECK(power_on() == &A && ecc_faults == 1);
+
+    title("mot illisible au milieu de l'image : vu par le chargeur avant de la lancer, réinstallée");
+    ecc_faults = 0;
+    factory();
+    offer = &B;
+    CHECK(power_on() == &B);
+    poison(0x20000 + 100000, 32, true);    /* loin du début : seule une relecture complète le voit */
+    CHECK(power_on() == &B && ecc_faults == 1);
+    CHECK(power_on() == &B && ecc_faults == 1);   /* réparé : plus de faute ensuite */
 
     printf(fails ? "\n%d échec(s) sur %d contrôles\n" : "\ntout est bon\n", fails, checks);
     return fails != 0;

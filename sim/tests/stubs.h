@@ -16,6 +16,10 @@ extern uint8_t fake_tone_id;
 extern int fake_fade_calls, fake_play_calls, fake_low_power_calls;
 extern uint8_t fake_volume;
 extern int64_t fake_wakeup;
+extern int64_t fake_alarm_mark;      /* ce que la plateforme garde d'un redémarrage à l'autre */
+extern bool fake_clock_set;
+extern int64_t fake_dab_sync;
+extern int fake_sync_calls;
 
 void fake_advance(uint32_t seconds);        /* avance le temps seconde par seconde avec app_tick */
 

@@ -137,7 +137,9 @@ Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H
   nouvelle est à l'essai jusqu'à ce que l'interface tourne et que le modem réponde, sinon le chargeur
   remet la sauvegarde (trois démarrages, ou B1 tenu 5 s à la mise sous tension). Le chargeur se
   flashe par câble (`scripts/flash/flash.sh --boot`) et ne se met pas à jour sans fil. Essai sur Mac,
-  coupures de courant comprises : `make -C tests/btmaj`. Détails, limites et vérifications à faire
+  coupures de courant comprises : `make -C tests/btmaj`. Veille de la radio et réveils :
+  `make -C tests/veille`. Revue complète du 18/12/2026, corrections et points ouverts :
+  ../docs/REVUE_2026-12-18.md. Détails, limites et vérifications à faire
   sur les cartes : ../docs/BLUETOOTH_ESP32.md, §10.
 - **Modem Bluetooth en veille** : éteint avant chaque entrée en Stop (`BT OFF`, puis RST à la masse)
   et rallumé au réveil par l'utilisateur ou l'alarme, pas aux réveils brefs du RTC ; en mode mise à

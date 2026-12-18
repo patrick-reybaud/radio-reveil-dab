@@ -5,13 +5,13 @@ menu "Liaison avec le radio-réveil"
         default BTLINK_BUS_AUTO
         help
             Les deux câblages de docs/cablage_essai_bluetooth.html. En détection
-            automatique, les deux bus sont armés et le premier qui reçoit un paquet
-            correct est retenu.
+            automatique, le modem regarde sur quelle broche CS la radio lance un échange,
+            puis n'arme que ce bus.
 
         config BTLINK_BUS_AUTO
             bool "Détection automatique"
         config BTLINK_BUS_A
-            bool "A : barrette 2x7 (SCK IO18, MOSI IO23, MISO IO19, CS IO5)"
+            bool "A : barrette 2x7 (SCK IO18, MOSI IO23, MISO IO22, CS IO5, PRET IO19)"
         config BTLINK_BUS_B
             bool "B : connecteur P1 (SCK IO14, MOSI IO13, MISO IO12, CS IO15)"
     endchoice

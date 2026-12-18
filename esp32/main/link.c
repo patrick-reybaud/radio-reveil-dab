@@ -17,6 +17,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -233,18 +234,9 @@ static void build_tx(void)
 /* Traite le paquet reçu. Retourne true si la radio y acquitte notre paquet précédent. */
 static bool handle_rx(const spi_slave_transaction_t *t)
 {
-    if (t->trans_len == 0) {
-        /* L'ESP32 clôt un échange dès que les 1 024 octets sont passés. Si la radio relâche CS
-         * plus tard que notre réarmement, il voit CS bas puis haut sans horloge : un échange
-         * vide. Rien n'est parti, donc le morceau de fichier préparé n'est pas considéré émis. */
-        n_empty++;
-        portENTER_CRITICAL(&ft_mux);
-        ft.sent = ft.undo_sent;
-        ft.sent_n = ft.undo_n;
-        portEXIT_CRITICAL(&ft_mux);
-        chan_undo();
-        return false;
-    }
+    /* (Un échange vide n'arrive pas jusqu'ici : la tâche renvoie le même paquet. L'ESP32 clôt un
+     * échange dès que les 1 024 octets sont passés ; si la radio relâche CS plus tard que notre
+     * réarmement, il voit CS bas puis haut sans horloge.) */
     if (t->trans_len != BL_PACKET_SIZE * 8 || !bl_check(rx)) {
         n_bad++;
         last_bad_bits = t->trans_len;
@@ -280,6 +272,7 @@ static bool handle_rx(const spi_slave_transaction_t *t)
         memcpy(m, rx + BL_MSG_OFFSET, h->msg_len);
         m[h->msg_len] = 0;
         if (!strncmp(m, "FILE ", 5)) {
+            /* (les commandes perdues ci-dessous sont tracées sans leur contenu s'il est secret) */
             /* Réponse de la radio à un envoi de fichier */
             if (!strcmp(m, "FILE GO")) {
                 ft_reply = FT_GO;
@@ -291,7 +284,7 @@ static bool handle_rx(const spi_slave_transaction_t *t)
             }
             xSemaphoreGive(ft_sem);
         } else if (xQueueSend(cmd_q, m, 0) != pdTRUE)
-            ESP_LOGW(TAG, "commande perdue (file pleine) : %s", m);
+            ESP_LOGW(TAG, "commande perdue (file pleine) : %.7s%s", m, strlen(m) > 7 ? "…" : "");
     }
     /* Ce paquet de la radio a été préparé après notre paquet précédent, numéro tx_seq - 1 */
     if (h->ack != (uint8_t)(tx_seq - 1))
@@ -380,13 +373,19 @@ static void link_task(void *arg)
     ESP_LOGI(TAG, "câblage %s (%s)", w->name, w->detail);
     esp_err_t e = wiring_open(w);
     if (e != ESP_OK) {
-        ESP_LOGE(TAG, "initialisation du bus impossible (%s)", esp_err_to_name(e));
-        vTaskDelete(NULL);
+        /* Sans liaison le modem ne sert à rien, et ne peut même plus être mis à jour : on repart */
+        ESP_LOGE(TAG, "initialisation du bus impossible (%s) : redémarrage", esp_err_to_name(e));
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        esp_restart();
     }
     wiring = w;
     unsigned acks = 0;
+    bool rebuild = true;
     for (;;) {
-        build_tx();
+        /* Après un échange vide, le même paquet repart tel quel : rien de ce qu'il porte (événement,
+         * son, morceau de fichier) n'a été émis, rien ne doit en être perdu */
+        if (rebuild)
+            build_tx();
         spi_slave_transaction_t t = {
             .length = BL_PACKET_SIZE * 8,
             .tx_buffer = tx,
@@ -394,6 +393,11 @@ static void link_task(void *arg)
         };
         if (spi_slave_transmit(w->host, &t, portMAX_DELAY) != ESP_OK) {
             vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        rebuild = t.trans_len != 0;
+        if (!rebuild) {
+            n_empty++;
             continue;
         }
         acks = handle_rx(&t) ? acks + 1 : 0;

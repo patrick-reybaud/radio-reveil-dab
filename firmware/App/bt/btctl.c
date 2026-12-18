@@ -39,16 +39,8 @@ int btctl_found_list(btctl_device_t *out, int max)
     int n = n_found < max ? n_found : max;
     memcpy(out, found, sizeof(btctl_device_t) * (size_t)n);
     UNLOCK();
-    /* les plus proches d'abord (tri par insertion, la liste est courte) */
-    for (int i = 1; i < n; i++) {
-        btctl_device_t d = out[i];
-        int j = i - 1;
-        while (j >= 0 && out[j].rssi < d.rssi) {
-            out[j + 1] = out[j];
-            j--;
-        }
-        out[j + 1] = d;
-    }
+    /* Dans l'ordre de leur découverte : une liste qui se retrie pendant qu'on vise une ligne fait
+     * choisir la voisine. Le niveau reçu est affiché sur chaque ligne. */
     return n;
 }
 
@@ -137,6 +129,11 @@ void btctl_event(const char *m)
         st.modem = true;
     } else if (!strncmp(m, "BT ON ", 6)) {
         set_name(st.local_name, m + 6);
+    } else if (!strcmp(m, "MODE OFF")) {
+        /* Bluetooth du modem éteint (mode mise à jour) : ni téléphone ni enceinte reliés */
+        st.phone = st.phone_playing = false;
+        if (st.speaker != BTCTL_SPK_NONE)
+            st.speaker = BTCTL_SPK_WAIT;
     } else if (!strcmp(m, "MODE SINK") || !strcmp(m, "SPK OFF")) {
         st.speaker = BTCTL_SPK_NONE;
         st.speaker_name[0] = 0;
@@ -205,6 +202,10 @@ void btctl_link(bool up)
     if (!up) {
         st.phone = st.phone_playing = false;
         st.scanning = false;
+        /* L'enceinte n'est plus reliée tant que le modem ne l'a pas redit : sans cela le
+         * haut-parleur du poste resterait coupé au retour de la liaison */
+        if (st.speaker != BTCTL_SPK_NONE)
+            st.speaker = BTCTL_SPK_WAIT;
     }
     st.seq++;
     UNLOCK();

@@ -164,7 +164,7 @@ static void bright_cb(lv_event_t *e)
         settings_get()->bright_day = v;
     else
         settings_get()->bright_night = v;
-    platform_backlight(v);      /* aperçu immédiat ; app_tick rétablit ensuite */
+    app_backlight_preview(v);   /* aperçu ; l'éclairage normal revient 2 s après le dernier geste */
     settings_save();
     display_values();
 }
@@ -373,7 +373,7 @@ static void refresh_info(void)
     } else if (clock_is_set()) {
         snprintf(sync, sizeof(sync), "réglée à la main");
     }
-    char buf[512];
+    static char buf[512];       /* hors de la pile de la tâche principale */
     snprintf(buf, sizeof(buf),
              "%s\n%s%s%s\n%s%s%u kbit/s\n%u / 100\n%lu\n%lu\n%lu corrigés, %lu échecs\n%lu\n"
              "C100 %s, firmware %u\n%s\n%s",

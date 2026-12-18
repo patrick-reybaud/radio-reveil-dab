@@ -16,6 +16,7 @@
 #include "lvgl.h"
 #include "nt35510.h"
 #include "otm8009a.h"
+#include "power.h"
 #include "semphr.h"
 #include "stm32h747i_discovery.h"
 #include "stm32h747i_discovery_bus.h"
@@ -363,9 +364,11 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.y = last_y;
 }
 
+/* Temps de l'interface : le tick de FreeRTOS, figé en Stop, plus le temps dormi. Sans cela une
+ * notification ou le retour d'un menu à l'horloge mettraient des minutes en veille. */
 static uint32_t tick_cb(void)
 {
-    return xTaskGetTickCount();
+    return xTaskGetTickCount() + power_slept_ms();
 }
 
 void display_lvgl_init(void)

@@ -23,7 +23,8 @@ static const char *TAG = "wifi";
 #define BIT_FAIL BIT1
 #define TRIES 5
 
-static bool inited, started;
+static bool inited, started, netifs;
+static bool nvs_usable = true;
 static const char *ev_prefix = "NET";
 static char cur_ssid[33], ip[16];
 static int tries;
@@ -31,6 +32,11 @@ static EventGroupHandle_t bits;
 static SemaphoreHandle_t lock;   /* listes et écoute allument le Wi-Fi chacune de leur côté */
 
 static void coex_poll(void *arg);
+
+void net_no_nvs(void)
+{
+    nvs_usable = false;
+}
 
 void net_setup(void)
 {
@@ -113,11 +119,17 @@ bool net_init(const char *prefix)
     started = true;
     if (inited)
         return true;
-    esp_netif_init();
-    esp_event_loop_create_default();
-    esp_netif_create_default_wifi_ap();
-    esp_netif_create_default_wifi_sta();
+    /* Les interfaces ne se créent qu'une fois : après un échec du pilote ci-dessous, les recréer
+     * à l'essai suivant arrêtait le modem (assertion d'ESP-IDF) */
+    if (!netifs) {
+        esp_netif_init();
+        esp_event_loop_create_default();
+        esp_netif_create_default_wifi_ap();
+        esp_netif_create_default_wifi_sta();
+        netifs = true;
+    }
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    init.nvs_enable = nvs_usable;    /* mémoire des réglages en panne : le Wi-Fi s'en passe */
     esp_err_t e = esp_wifi_init(&init);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "initialisation : %s", esp_err_to_name(e));
@@ -146,6 +158,10 @@ static bool radio_on;   /* esp_wifi_start() fait pour le replay */
 net_result_t net_up(uint32_t ms)
 {
     char ssid[33], pass[65];
+    /* Mode mise à jour : le Wi-Fi sert le point d'accès et la page. Le replay le ferait passer en
+     * client seul, et le point d'accès disparaîtrait. */
+    if (inited && !strcmp(ev_prefix, "UPDATE"))
+        return NET_ERROR;
     if (ip[0])
         return NET_OK;
     if (!net_creds_load(ssid, sizeof ssid, pass, sizeof pass))

@@ -43,7 +43,8 @@ static struct {
     /* mode mise à jour, annoncé par le modem */
     bool served;          /* sa page est en ligne */
     char ssid[33], ap_ip[16], lan_ip[16];
-    char modem_ver[16], modem_new[16];   /* sa version ; celle qu'il a prise pendant le mode */
+    char modem_new[16];   /* version que le modem a confirmée pendant le mode */
+    bool modem_trial, modem_refused, modem_boot_old;
     TickType_t mode_since;
     /* version à l'essai */
     volatile bool trial;
@@ -85,6 +86,10 @@ void fwupdate_mode(bool on)
         LOCK();
         key[0] = 0;
         up.served = false;
+        if (up.active) {    /* le modem va redémarrer : le fichier en cours n'arrivera pas au bout */
+            up.active = false;
+            snprintf(up.error, sizeof up.error, "mise à jour abandonnée");
+        }
         UNLOCK();
         btlink_send("UPDATE OFF");
         LOG("maj", "mode mise à jour arrêté");
@@ -92,17 +97,28 @@ void fwupdate_mode(bool on)
     }
     /* Déjà lancé : garder la clé, le point d'accès du modem est ouvert avec elle */
     if (!key[0]) {
-        /* Clé de 8 chiffres : mélange du compteur de cycles, de l'heure et de l'identifiant de la puce */
-        uint32_t x = DWT->CYCCNT ^ (xTaskGetTickCount() * 2654435761u) ^ HAL_GetUIDw0() ^ (HAL_GetUIDw1() << 7);
+        /* Clé de 10 chiffres, mot de passe du Wi-Fi et jeton de la page. Deux tirages : l'instant de
+         * l'appui au cycle d'horloge près, le temps écoulé, l'identifiant de la puce, et ce qu'il
+         * reste des tirages précédents. Huit chiffres se cassaient en quelques minutes à partir
+         * d'une connexion captée ; dix tiennent bien plus que la durée d'une session. */
+        static uint32_t carry = 0x9E3779B9u;
+        uint32_t x = DWT->CYCCNT ^ (xTaskGetTickCount() * 2654435761u) ^ HAL_GetUIDw0() ^ carry;
+        uint32_t y = (DWT->CYCCNT * 2246822519u) ^ (HAL_GetUIDw1() << 7) ^ (ui_loops * 3266489917u) ^ (carry >> 3);
         for (int i = 0; i < 8; i++) {
             x ^= x << 13;
             x ^= x >> 17;
             x ^= x << 5;
+            y ^= y << 5;
+            y ^= y >> 9;
+            y ^= y << 7;
+            y += x;
         }
+        carry = x ^ (y << 1);
         LOCK();
-        snprintf(key, sizeof key, "%08lu", (unsigned long)(x % 100000000u));
+        snprintf(key, sizeof key, "%05lu%05lu", (unsigned long)(x % 100000u), (unsigned long)(y % 100000u));
         up.served = false;
         up.error[0] = up.modem_new[0] = up.lan_ip[0] = 0;
+        up.modem_trial = up.modem_refused = false;
         up.mode_since = xTaskGetTickCount();
         UNLOCK();
     }
@@ -117,6 +133,12 @@ void fwupdate_mode(bool on)
 const char *fwupdate_key(void)
 {
     return key;
+}
+
+void fwupdate_modem_revert(void)
+{
+    if (key[0])
+        btlink_send("UPDATE REVERT");
 }
 
 bool fwupdate_busy(void)
@@ -158,6 +180,9 @@ void fwupdate_get(fwupdate_info_t *info)
     info->percent = up.size ? (uint8_t)((uint64_t)up.got * 100u / up.size) : 0;
     memcpy(info->error, up.error, sizeof info->error);
     memcpy(info->modem_new, up.modem_new, sizeof info->modem_new);
+    info->modem_trial = up.modem_trial;
+    info->modem_refused = up.modem_refused;
+    info->modem_boot_old = up.modem_boot_old;
     info->result = up.result;
     memcpy(info->result_version, up.result_version, sizeof info->result_version);
     info->news = up.news;
@@ -187,18 +212,39 @@ void fwupdate_link_up(void)
 }
 
 /* Annonces du modem : « UPDATE AP <réseau> <adresse> », « UPDATE STA <adresse> » (ou ECHEC),
- * « UPDATE MODEM OK <version> », « ERR UPDATE <cause> », et sa présentation à chaque établissement de
- * la liaison, « HELLO bt_modem <version> … » */
+ * « ERR UPDATE <cause> », et pour sa propre mise à jour « UPDATE TRIAL <version> » (version reçue, à
+ * l'essai), « UPDATE MODEM OK <version> » (confirmée : la page a été rouverte avec elle),
+ * « UPDATE MODEM REFUSED » (l'ancienne est revenue), « UPDATE WARN … » (chargeur sans retour). */
 static void mode_event(const char *m)
 {
-    if (!strncmp(m, "HELLO bt_modem ", 15)) {
-        char v[sizeof up.modem_ver];
-        snprintf(v, sizeof v, "%.*s", (int)strcspn(m + 15, " "), m + 15);
+    if (!strncmp(m, "HELLO", 5)) {
+        /* Le modem vient de redémarrer. S'il était à l'essai sans avoir été confirmé, c'est que
+         * l'ancienne version est revenue ; la version neuve, elle, se réannonce juste après. */
         LOCK();
-        if (key[0] && up.modem_ver[0] && strcmp(v, up.modem_ver))
-            memcpy(up.modem_new, v, sizeof v);   /* il s'est mis à jour */
-        memcpy(up.modem_ver, v, sizeof v);
+        if (up.modem_trial) {
+            up.modem_trial = false;
+            up.modem_refused = true;
+        }
         UNLOCK();
+        return;
+    }
+    if (!strncmp(m, "UPDATE TRIAL", 12)) {
+        LOCK();
+        up.modem_trial = true;
+        up.modem_refused = false;
+        up.modem_new[0] = 0;
+        UNLOCK();
+        return;
+    }
+    if (!strcmp(m, "UPDATE MODEM REFUSED")) {
+        LOCK();
+        up.modem_trial = false;
+        up.modem_refused = true;
+        UNLOCK();
+        return;
+    }
+    if (!strncmp(m, "UPDATE WARN ", 12)) {
+        up.modem_boot_old = true;
         return;
     }
     if (!strncmp(m, "UPDATE AP ", 10)) {
@@ -213,7 +259,10 @@ static void mode_event(const char *m)
     } else if (!strncmp(m, "UPDATE STA ", 11)) {
         SET(lan_ip, m[11] >= '0' && m[11] <= '9' ? m + 11 : "");
     } else if (!strncmp(m, "UPDATE MODEM OK ", 16)) {
-        SET(modem_new, m + 16);
+        LOCK();
+        snprintf(up.modem_new, sizeof up.modem_new, "%s", m + 16);
+        up.modem_trial = up.modem_refused = false;
+        UNLOCK();
     } else if (!strncmp(m, "ERR UPDATE ", 11)) {
         SET(error, m + 11);
     }
@@ -246,31 +295,26 @@ static bool qspi_open(void)
         .TransferRate = BSP_QSPI_STR_TRANSFER,   /* le pilote impose le mode double (deux puces) */
     };
     up.qspi = BSP_QSPI_Init(0, &init) == BSP_ERROR_NONE;
+    if (!up.qspi)
+        BSP_QSPI_DeInit(0);    /* sinon le pilote se croit initialisé et l'essai suivant ne refait rien */
     return up.qspi;
 }
 
-/* Un effacement est lancé sans attendre sa fin : on attend ici que la flash soit prête */
-static bool wait_ready(void)
-{
-    for (int i = 0; i < 2000; i++) {
-        int32_t st = BSP_QSPI_GetStatus(0);
-        if (st != BSP_ERROR_BUSY)
-            return st == BSP_ERROR_NONE;
-        vTaskDelay(pdMS_TO_TICKS(5));
-    }
-    return false;
-}
-
+/* Le pilote attend lui-même la fin de l'effacement, sans rendre la main (jusqu'à 1 s par bloc au
+ * pire). BSP_QSPI_GetStatus() n'est pas utilisé : en mode double puce il lit deux octets dans un
+ * tampon d'un seul. */
 static bool erase(uint32_t addr, BSP_QSPI_Erase_t size)
 {
-    return BSP_QSPI_EraseBlock(0, addr, size) == BSP_ERROR_NONE && wait_ready();
+    return BSP_QSPI_EraseBlock(0, addr, size) == BSP_ERROR_NONE;
 }
 
 static bool erase_image(uint32_t addr, uint32_t size)
 {
     bool ok = true;
-    for (uint32_t a = 0; ok && a < size; a += FWSTAGE_BLOCK)
+    for (uint32_t a = 0; ok && a < size; a += FWSTAGE_BLOCK) {
         ok = erase(addr + a, BSP_QSPI_ERASE_128K);
+        vTaskDelay(1);    /* entre deux blocs, l'interface et le chien de garde reprennent la main */
+    }
     return ok;
 }
 
@@ -426,7 +470,9 @@ static void begin(uint32_t size)
     up.active = false;
     up.reboot_at = 0;
     SET(error, "");
-    if (size < FW_INFO_OFFSET + sizeof(fw_info_t) || size > FW_APP_MAX) {
+    /* Une image de la radio fait toujours un nombre entier de mots ; la flash externe, deux puces en
+     * parallèle, ne s'écrit que par nombres pairs d'octets */
+    if (size < FW_INFO_OFFSET + sizeof(fw_info_t) || size > FW_APP_MAX || size % 4) {
         reply("FILE ERR taille");
         return;
     }

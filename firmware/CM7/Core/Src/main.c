@@ -249,11 +249,17 @@ void vApplicationGetTimerTaskMemory(StaticTask_t **tcb, StackType_t **stack, uin
     *size = configTIMER_TASK_STACK_DEPTH;
 }
 
+/* Erreur sans issue (pile débordée, tas épuisé, assertion, faute) : le message est déjà sur la
+ * console, on redémarre. Attendre le chien de garde laissait l'écran figé 32 s ; un redémarrage
+ * immédiat rattrape un réveil imminent (app.c) et compte pour un essai d'une version nouvelle. */
 void Error_Handler(void)
 {
     __disable_irq();
     BSP_LED_Init(LED3);
     BSP_LED_On(LED3);
+    for (volatile uint32_t i = 0; i < 20000000u; i++) {
+    }    /* laisse la console se vider et la LED se voir */
+    NVIC_SystemReset();
     for (;;) {
     }
 }

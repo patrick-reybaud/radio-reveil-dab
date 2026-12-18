@@ -97,6 +97,9 @@ void ui_set_text(lv_obj_t *label, const char *text);    /* sans redessin si inch
  * zone de contenu, UI_CONTENT_W × UI_CONTENT_H. */
 lv_obj_t *ui_modal_open(const char *title);
 void ui_modal_close(void);
+/* La dernière fenêtre ouverte a-t-elle été fermée par sa croix (et non par un réveil, le minuteur,
+ * un changement de mode ou son délai) ? À lire dans le rappel de suppression de son contenu. */
+bool ui_modal_closed_by_user(void);
 /* Notification brève, à la place réservée par l'écran affiché (en haut de l'écran sinon) */
 void ui_toast(const char *text);
 /* Réserve la place des notifications de l'écran scr : alignées dans parent, elles cachent
@@ -149,6 +152,7 @@ void scr_settings_tab(int tab);
 void ui_bt_build_tab(lv_obj_t *tab, int32_t row_w);
 void ui_bt_refresh_tab(void);
 void ui_bt_scan_open(void);
+bool ui_bt_scan_shown(void);
 void ui_bt_tick(void);
 /* Mise à jour sans fil (ui_maj.c) : fenêtre, suivi, annonce de la version adoptée ou refusée */
 void ui_maj_open(void);

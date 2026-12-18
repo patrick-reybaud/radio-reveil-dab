@@ -336,6 +336,9 @@ mis à jour.
   c'est au téléphone de se reconnecter.
 - **Mode mise à jour** : ni la radio ni le modem ne dorment (§10). Endormie, la radio ne recevrait
   plus rien du modem ; coupé, le modem abandonnerait la mise à jour de son propre micrologiciel.
+- **Le téléphone joue** : pas de veille non plus, elle couperait la musique.
+- **Menu ou fenêtre à l'écran** : la radio ne dort que sur l'horloge nue. Une recherche d'enceintes
+  laissée ouverte se referme seule après 2 min.
 
 Code : `btlink_suspend()` et `btlink_resume()` (`App/bt/btlink.c`), appelées par `App/power/power.c`.
 
@@ -534,9 +537,11 @@ par fichier.
 ### Principe
 
 1. La radio lance le **mode mise à jour** : Réglages → Infos → « Mise à jour sans fil » (console :
-   `update on`). Elle tire une clé de 8 chiffres et affiche le réseau, la clé et l'adresse de la
+   `update on`). Elle tire une clé de 10 chiffres et affiche le réseau, la clé et l'adresse de la
    page. Tant que la fenêtre est ouverte, la radio ne s'endort pas et l'écran reste éclairé. La
-   fermer arrête le mode ; il s'arrête seul après 15 min sans fichier.
+   fermer par sa croix arrête le mode ; il s'arrête seul après 15 min sans fichier. Un réveil, le
+   minuteur ou le bouton du poste ferment la fenêtre sans arrêter le mode : un envoi en cours va
+   au bout.
 2. Le modem redémarre sans Bluetooth, ouvre le point d'accès Wi-Fi « Tuner-1975 » (mot de passe :
    la clé) et rejoint le réseau de la maison s'il en connaît un. Il sert une page web à
    `http://192.168.4.1`, ou à l'adresse qu'il annonce sur le réseau de la maison.
@@ -544,8 +549,9 @@ par fichier.
    la clé. En ligne de commande :
    `curl -H "X-Update-Key: <clé>" --data-binary @radio_reveil.bin http://<adresse>/radio`
    (`/esp32` pour le modem).
-4. **Modem** : il écrit la nouvelle version dans sa seconde zone de flash et redémarre dessus. Il
-   la confirme une fois la liaison avec la radio rétablie ; sinon il revient à l'ancienne.
+4. **Modem** : il écrit la nouvelle version dans sa seconde zone de flash et redémarre dessus, à
+   l'essai (ci-dessous). Elle n'est gardée que si la page web est rouverte avec la clé ; la page
+   restée ouverte le fait d'elle-même en retrouvant le modem.
 5. **Radio** : le modem lui passe le fichier par la liaison SPI. La radio le range en flash
    externe, le relit, le vérifie (CRC-32, carte d'identité de l'image), copie alors la version en
    place dans une sauvegarde, et redémarre. Le chargeur de démarrage le recopie alors en flash
@@ -563,8 +569,8 @@ suivante.
   lancer : une version qui se bloque redémarre, ce qui compte pour un essai.
 - **Confirmation.** La version se confirme quand la boucle de l'interface tourne et que la liaison
   avec le modem tient depuis 10 s (attendu : une vingtaine de secondes après le retour de l'écran,
-  à mesurer) : c'est par l'interface qu'on relance le mode, et par le modem qu'arrive le fichier. La radio ne s'endort
-  pas avant. L'écran annonce « Radio mise à jour : version … ».
+  à mesurer) : c'est par l'interface qu'on relance le mode, et par le modem qu'arrive le fichier.
+  La radio ne s'endort pas avant. L'écran annonce « Radio mise à jour : version … ».
 - **Refus.** Sans liaison au bout de 90 s, la version demande elle-même le retour. Au quatrième
   démarrage sans confirmation, le chargeur remet la sauvegarde. L'écran annonce alors « Version …
   refusée, précédente remise ».
@@ -572,7 +578,27 @@ suivante.
   sauvegarde, même si la version s'était confirmée. Pour une version qui démarre et parle au modem
   mais dont l'écran ou le tactile ne marche plus. Sans effet si la version courante est déjà la
   sauvegarde.
-- **Modem.** Il a son propre retour, par les deux zones de sa flash (étape 4), depuis le 7 décembre.
+- **Réglages effacés.** B1 tenu 15 s en branchant : le chargeur efface en plus les réglages et les
+  stations. C'est l'issue si ce sont eux qui empêchent l'application de démarrer ; elle marche même
+  sans aucune mise à jour reçue.
+- **Relecture avant lancement.** Le chargeur relit toute l'image installée avant de la lancer. Un
+  mot de flash devenu illisible est ainsi pris chez lui, où il mène à une réinstallation, et non
+  dans l'application, où il la ferait redémarrer sans fin.
+- **Modem : mise à l'essai** (`esp32/main/trial.c`, depuis le 18 décembre). Une version reçue
+  démarre sans Bluetooth, attend la liaison avec la radio (90 s), puis que la radio redemande le
+  mode mise à jour (20 s), démarre le Wi-Fi et la page, et attend qu'un client fasse une requête
+  avec la clé (20 min). Alors seulement elle est confirmée : la liaison, le Wi-Fi, le serveur et le
+  contrôle de la clé viennent de servir. Sinon l'ancienne version revient, que ce soit par un
+  délai, par la fermeture de la fenêtre, ou par un plantage (retour du chargeur de l'ESP32). Avant
+  le 18 décembre, la version se confirmait dès que la liaison répondait : une version au Wi-Fi
+  cassé aurait été gardée pour toujours.
+- **Modem : retour manuel.** Dans la fenêtre, « Module : version précédente » (deux appuis) fait
+  reprendre au modem la version de son autre zone, elle aussi à l'essai.
+- **Modem : garde-fous au démarrage** (`esp32/main/main.c`). Une mémoire des réglages illisible
+  est effacée au lieu d'arrêter le modem ; une mémoire externe en panne est écartée ; après trois
+  arrêts sur erreur de suite, le Bluetooth reste éteint pour que la liaison et le mode mise à jour
+  restent joignables. Côté radio, un modem muet depuis 30 s est relancé par son reset, trois fois
+  au plus.
 - **Règle pour les versions à venir** : chaque micrologiciel doit continuer de parler à la version
   précédente de l'autre carte (présentation `HELLO`, messages `UPDATE` et `FILE`). Deux versions qui
   ne se comprennent qu'entre elles ne pourraient pas s'installer l'une après l'autre : la première
@@ -614,8 +640,10 @@ jour l'écrit en ambre, et la commande `update` répond « retour en arrière : 
   7 décembre dans les deux sens (fichier du modem envoyé à la radio et l'inverse). Une image mal
   relue en flash externe a aussi été refusée, sans rien installer (c'était le défaut des cycles
   d'attente, ci-dessous).
-- **Accès** : les envois exigent la clé affichée par la radio ; le Wi-Fi n'est allumé que dans ce
-  mode. Essayé avec une mauvaise clé (refus).
+- **Accès** : les envois exigent la clé affichée par la radio, qui est aussi le mot de passe du
+  point d'accès. Essayé le 7 décembre avec une mauvaise clé (refus). Depuis le 18, la clé fait 10
+  chiffres : 8 se cassaient en quelques minutes à partir d'une connexion captée. (Le Wi-Fi sert
+  aussi au replay, Bluetooth allumé : voir REPLAY_WIFI.md.)
 - **Transfert interrompu** : la radio l'abandonne après 20 s sans données, ou si le modem
   redémarre ; rien n'est alors installé. Ajouté après un cas réel, pas réessayé depuis.
 - **Veille** : ni la radio ni le modem ne dorment pendant le mode, un transfert ou la mise à
@@ -646,6 +674,11 @@ sa relecture : durée à mesurer. Le modem attend le verdict de la radio 60 s av
 ### Limites
 
 - **Le chargeur ne se met pas à jour sans fil.** Un défaut du chargeur ne se corrige que par câble.
+  Ce qui est figé avec lui est listé dans `fw_stage.h`.
+- **Le modem n'a pas de voie de secours.** Si une version confirmée perd plus tard la liaison ou
+  ne démarre plus, rien ne permet de la remplacer : la liaison série de secours du shield (§4)
+  n'a pas de micrologiciel. Le chargeur et la table de partitions de l'ESP32 ne se changent pas
+  non plus sans fil.
 - **Un défaut que la confirmation ne voit pas** (écran noir, tactile muet, son absent) laisse la
   version en place : il reste le retour forcé par B1.
 - **Un seul niveau de retour.** La sauvegarde est remplacée à chaque mise à jour reçue en entier et
@@ -665,14 +698,28 @@ sa relecture : durée à mesurer. Le modem attend le verdict de la radio 60 s av
 ### À vérifier sur les cartes
 
 - [ ] `scripts/flash/flash.sh --boot`, puis `update` sur la console : « retour en arrière : oui » ;
+- [ ] ESP32 : supprimer `esp32/sdkconfig`, recompiler, `idf.py flash` (chargeur compris). Les
+      options ont changé (`sdkconfig.defaults`) ; la compilation s'arrête si le fichier est périmé ;
+- [ ] faute de flash : reprogrammer deux fois le mot 0x08020000 avec des données différentes ; le
+      chargeur doit réinstaller (LED verte 15 s) et non se bloquer. Toute la reprise repose sur ce
+      comportement du H7, jamais observé ici ;
+- [ ] vingt mises sous tension à froid, version à l'essai : « démarrage n sur 3 » avance ;
+- [ ] options de la puce avant fermeture : protection en écriture (WRP) du secteur 0, `IWDG1_SW` à 1 ;
 - [ ] Réglages → Infos → « Mise à jour sans fil » : réseau, clé et adresse s'affichent en une dizaine
       de secondes ; la radio, laissée en veille, ne s'endort pas ; fermer la fenêtre ramène le
       Bluetooth ;
 - [ ] envoi de `radio_reveil.bin` par la page : barre de réception, durée de la vérification
       (sauvegarde comprise), écran noir une vingtaine de secondes, puis « Radio mise à jour : version … » ;
       `update` répond « dernière mise à jour adoptée » ;
-- [ ] envoi de `bt_modem.bin`, radio en veille au départ : le modem redémarre, la fenêtre revient
-      d'elle-même à la page et écrit « Module mis à jour : version … » ;
+- [ ] envoi de `bt_modem.bin`, radio en veille au départ : le modem redémarre, l'écran annonce la
+      version à l'essai, la page restée ouverte la confirme, l'écran écrit « Module mis à jour :
+      version …, confirmée » ;
+- [ ] même envoi, page fermée aussitôt : l'ancienne version du modem revient (au plus tard à la
+      fermeture de la fenêtre) et l'écran le dit ;
+- [ ] version du modem qui s'arrête au début de `app_main` (`abort()`) : l'ancienne revient au
+      second démarrage. C'est la preuve que le chargeur flashé a le retour arrière ;
+- [ ] « Module : version précédente » : le modem reprend l'autre version, à l'essai ;
+- [ ] B1 tenu 15 s en branchant : réglages et stations effacés, l'application repart ;
 - [ ] retour forcé : B1 tenu 5 s en branchant, la version d'avant revient ;
 - [ ] version défectueuse (par exemple compilée sans `btlink_init()`) : elle est refusée après
       90 s et la précédente revient, avec son annonce à l'écran ;

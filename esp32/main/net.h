@@ -13,6 +13,8 @@
 
 /* À appeler une fois au démarrage (n'allume rien) */
 void net_setup(void);
+/* La mémoire des réglages (NVS) est inutilisable : le Wi-Fi ne doit pas compter dessus */
+void net_no_nvs(void);
 
 /* Réseau de la maison, gardé en NVS */
 bool net_creds_load(char *ssid, size_t ssid_size, char *pass, size_t pass_size);

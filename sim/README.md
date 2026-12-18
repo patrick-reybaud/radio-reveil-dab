@@ -17,7 +17,8 @@ Capture d'une séquence : `SIM_TAP="400,412" SIM_SHOTS=0,200,400,800 ./build/rad
 lance le minuteur, `SIM_SID=F201` écoute cette station, `SIM_LIVE=1` laisse l'écran `radio` en
 direct au lieu de le mettre en pause). Écran `replay` ; `SIM_REPLAY=play`, `pause` ou `load` : une
 émission en écoute. Écrans Bluetooth : `settings_bt`, `bt_scan`. Mise à jour sans fil : `maj`
-(`SIM_MAJ=start`, `transfer`, `save`, `install`, `error`, `old` ou `refused` fige un état).
+(`SIM_MAJ=start`, `transfer`, `save`, `install`, `error`, `old`, `refused`, `essai` ou `module`
+fige un état).
 
 Clavier : flèches = joystick (haut/bas volume, gauche/droite présélection), Entrée = pause /
 reprise (ou snooze), W = bouton Wakeup (Maj+W = appui long), R = déclencher le réveil 1,

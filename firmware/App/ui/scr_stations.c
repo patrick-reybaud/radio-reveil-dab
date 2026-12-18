@@ -158,7 +158,8 @@ lv_obj_t *scr_stations_create(void)
 void scr_stations_enter(void)
 {
     /* Liste des multiplex pour le filtre */
-    char opts[MAX_ENS * 28 + 32] = "Tous les multiplex";
+    static char opts[MAX_ENS * 28 + 32];    /* hors de la pile de la tâche principale */
+    strcpy(opts, "Tous les multiplex");
     ens_count = 0;
     for (int i = 0; i < stations_count(); i++) {
         const station_t *st = stations_get(i);

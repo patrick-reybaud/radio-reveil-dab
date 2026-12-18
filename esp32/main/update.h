@@ -17,6 +17,8 @@ bool update_boot(void);
 /* Exécute une commande de la radio (« UPDATE … », « WIFI … »). Retourne false si ce n'en est pas une. */
 bool update_command(const char *cmd);
 
-/* Après une mise à jour du modem : confirme la nouvelle version une fois la liaison avec la
- * radio rétablie, sinon revient à l'ancienne. Sans effet au démarrage ordinaire. */
-void update_confirm_boot(void);
+/* À appeler au démarrage, une fois la liaison lancée et avant d'allumer le Bluetooth. Retourne true
+ * si la version qui tourne est à l'essai (elle vient d'être reçue) : le Bluetooth ne doit alors pas
+ * être allumé, l'essai se déroule dans ce seul démarrage (trial.h). Elle est gardée si la page web
+ * est rouverte avec la clé ; sinon l'ancienne revient. */
+bool update_trial_boot(void);

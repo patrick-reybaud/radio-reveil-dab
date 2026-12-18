@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "app.h"
 #include "ui_priv.h"
 
 btctl_status_t ui_bt;
@@ -36,7 +37,7 @@ static const char *rssi_text(int rssi)
 
 static void scan_rebuild(void)
 {
-    btctl_device_t dev[BTCTL_FOUND_MAX];
+    static btctl_device_t dev[BTCTL_FOUND_MAX];   /* hors de la pile de la tâche principale */
     int n = btctl_found_list(dev, BTCTL_FOUND_MAX);
     /* Reconstruire seulement si la liste a changé : un appui en cours ne doit pas être perdu */
     uint32_t sig = (uint32_t)n;
@@ -67,9 +68,15 @@ static void scan_rebuild(void)
     }
 }
 
+bool ui_bt_scan_shown(void)
+{
+    return scan_list != NULL;
+}
+
 static void scan_deleted_cb(lv_event_t *e)
 {
-    (void)e;
+    if (lv_event_get_target_obj(e) != scan_list)
+        return;     /* une fenêtre précédente, supprimée après la réouverture */
     /* fenêtre fermée (croix, choix d'une enceinte ou autre fenêtre) : fin de la recherche */
     scan_list = NULL;
     lbl_scan_state = NULL;
@@ -220,7 +227,9 @@ void ui_bt_tick(void)
     const btctl_status_t *b = &ui_bt;
     char msg[96];
 
-    if (have_prev && prev.modem && b->modem) {
+    /* Pas de notification quand le poste s'endort : c'est lui qui coupe le Bluetooth, et le message
+     * resterait sur l'horloge */
+    if (have_prev && prev.modem && b->modem && !app_low_power_wanted()) {
         if (b->phone && !prev.phone) {
             phone_pending = true;      /* on attend son nom, qui suit la connexion */
             phone_since = lv_tick_get();

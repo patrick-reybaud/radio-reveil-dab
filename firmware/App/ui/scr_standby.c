@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "app.h"
+#include "stations.h"
 #include "clock.h"
 #include "ui_priv.h"
 
@@ -46,7 +47,8 @@ lv_obj_t *scr_standby_create(void)
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
     lv_obj_add_event_cb(scr, bg_cb, LV_EVENT_CLICKED, NULL);
 
-    lbl_clock = ui_label(scr, "--:--", &ui_font_clock170, UI_COL_ACCENT);
+    /* la police de l'horloge n'a que les chiffres, l'espace et « : » */
+    lbl_clock = ui_label(scr, "  :  ", &ui_font_clock170, UI_COL_ACCENT);
     lv_obj_align(lbl_clock, LV_ALIGN_TOP_MID, 0, 40);
     /* Notifications dans l'espace libre entre l'heure et la date */
     ui_notif_slot(scr, scr, NULL, LV_ALIGN_TOP_MID, 0, 182, UI_W - 2 * UI_PAD);
@@ -97,8 +99,9 @@ void scr_standby_refresh(void)
         snprintf(buf, sizeof(buf), "%s %d %s", ui_day_long[t.tm_wday], t.tm_mday, ui_month_long[t.tm_mon]);
         ui_set_text(lbl_date, buf);
     } else {
-        ui_set_text(lbl_clock, "--:--");
-        ui_set_text(lbl_date, "Heure inconnue : allumez la radio ou réglez l'heure");
+        ui_set_text(lbl_clock, "  :  ");
+        ui_set_text(lbl_date, stations_count() ? "Heure inconnue : le poste la demande à la radio…"
+                                               : "Heure inconnue : réglez l'heure dans les réglages");
     }
     ui_next_alarm_text(buf, sizeof(buf), true);
     lv_obj_set_style_text_color(lbl_alarm, buf[0] ? UI_COL_DIM : UI_COL_FAINT, 0);

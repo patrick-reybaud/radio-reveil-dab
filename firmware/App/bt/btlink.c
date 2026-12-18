@@ -26,6 +26,8 @@
 #define BT_OFF_MS 1500    /* mise en veille : délai laissé au modem pour couper son Bluetooth (BTstack
                            * se donne 1 s pour déconnecter le téléphone et l'enceinte) */
 #define BT_OFF_POLL_MS 10 /* échanges rapprochés pendant ce temps : un événement par paquet */
+#define MODEM_STUCK_MS 30000  /* liaison absente aussi longtemps, radio éveillée : le modem est relancé */
+#define MODEM_STUCK_TRIES 3   /* fois de suite, puis on attend le prochain réveil */
 
 static SPI_HandleTypeDef hspi;
 static DMA_HandleTypeDef hdma_rx, hdma_tx;
@@ -424,8 +426,12 @@ static void on_event(const char *msg)
         snprintf(st.hello, sizeof st.hello, "%s", msg + (msg[5] == ' ' ? 6 : 5));
 }
 
+static TickType_t down_since;     /* la liaison est absente depuis ce tick */
+static uint8_t stuck_resets;      /* relances du modem depuis la dernière liaison établie */
+
 static void link_down(void)
 {
+    down_since = xTaskGetTickCount();
     st.up = false;
     st.have_prev = false;
     st.audio_hot = st.data_hot = false;
@@ -523,6 +529,7 @@ static bool exchange(void)
     st.fails = 0;
     if (!st.up) {
         st.up = true;
+        stuck_resets = 0;
         LOG("bt", "liaison établie, %lu kHz, MISO sur %s, PRÊT sur %s", (unsigned long)(bus_hz() / 1000),
             roles == MISO_ON_D12 ? "D12" : "D3", roles == MISO_ON_D12 ? "D3" : "D12");
         btlink_send("HELLO");
@@ -707,6 +714,8 @@ static void modem_sleep(void)
     asleep = false;
     modem_rst(false);
     ready_rearm();
+    down_since = xTaskGetTickCount();
+    stuck_resets = 0;
     LOG("bt", "modem rallumé");
 }
 
@@ -735,6 +744,7 @@ static void link_task(void *arg)
 {
     (void)arg;
     hw_init();
+    down_since = xTaskGetTickCount();
     TickType_t next_poll = xTaskGetTickCount();
     for (;;) {
         if (want_sleep) {
@@ -767,6 +777,16 @@ static void link_task(void *arg)
             req_test_ms = 0;
         }
 
+        /* Modem muet depuis 30 s alors que la radio est éveillée : bloqué, ou parti sur le mauvais
+         * bus. Rien d'autre ne le relancerait avant la prochaine veille : un reset, trois fois au
+         * plus. Pour une version du modem à l'essai, ce reset ramène l'ancienne, et c'est voulu. */
+        if (!st.up && !test.on && stuck_resets < MODEM_STUCK_TRIES &&
+            xTaskGetTickCount() - down_since > pdMS_TO_TICKS(MODEM_STUCK_MS)) {
+            stuck_resets++;
+            LOG("bt", "modem muet depuis %d s : relance %u sur %u", MODEM_STUCK_MS / 1000, stuck_resets, MODEM_STUCK_TRIES);
+            reset_modem();
+            down_since = xTaskGetTickCount();
+        }
         fwupdate_poll(st.up);
         btctl_tick();
         replay_link_poll();

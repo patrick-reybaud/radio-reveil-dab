@@ -6,7 +6,8 @@
  *   2. la version installée ne s'est pas encore confirmée : il compte ce démarrage, et remet la
  *      sauvegarde (la version d'avant) au quatrième ;
  *   3. un retour à la version d'avant est demandé, par l'application ou par le bouton B1 tenu 5 s
- *      à la mise sous tension : il remet la sauvegarde ;
+ *      à la mise sous tension : il remet la sauvegarde. Tenu 15 s, B1 efface aussi les réglages et
+ *      les stations : c'est l'issue si ce sont eux qui empêchent l'application de démarrer ;
  *   4. il arme le chien de garde et lance l'application. Une version qui se bloque, même avant
  *      d'avoir armé le sien, redémarre donc au bout de 32 s, ce qui compte pour un essai.
  *
@@ -40,31 +41,47 @@
 #define SECTOR 0x20000u
 #define BANK2 0x08100000u
 #define FLASHWORD 32u            /* la flash interne s'écrit par mots de 32 octets */
-#define BUTTON_HOLD_MS 5000u
+#define BUTTON_REVERT_S 5u       /* B1 tenu à la mise sous tension : retour à la version d'avant */
+#define BUTTON_WIPE_S 15u        /* tenu plus longtemps : réglages et stations effacés aussi */
+#define SETTINGS_SECTORS {6u, 7u}   /* banque 2 : 0x081C0000 et 0x081E0000 (App/storage) */
 
 const fw_boot_info_t boot_info __attribute__((section(".boot_info"), used)) = {FW_BOOT_MAGIC, FW_BOOT_VERSION};
 
 static uint8_t buf[CHUNK] __attribute__((aligned(32)));
 
-/* Fautes survenues dans le chargeur depuis la mise sous tension. Ce mot de RAM n'est pas remis à zéro
- * au démarrage : il survit à un redémarrage, pas à une coupure. */
+/* Fautes survenues dans le chargeur depuis la mise sous tension. Ces mots de RAM ne sont pas remis à
+ * zéro au démarrage : ils survivent à un redémarrage, pas à une coupure. Entre-temps l'application
+ * s'est servie de la même mémoire : le second mot, complément du premier, écarte ce qu'elle y laisse. */
 #define FAULT_MAGIC 0x45434300u
 #define FAULT_MAX 3u
-static volatile uint32_t fault_mark __attribute__((section(".noinit")));
+static volatile uint32_t fault_mark[2] __attribute__((section(".noinit")));
 static bool app_unreadable;
 
 static unsigned fault_count(void)
 {
-    return (fault_mark & ~0xFFu) == FAULT_MAGIC ? fault_mark & 0xFFu : 0;
+    return (fault_mark[0] & ~0xFFu) == FAULT_MAGIC && fault_mark[1] == ~fault_mark[0] ? fault_mark[0] & 0xFFu : 0;
 }
 
+static void fault_set(unsigned n)
+{
+    fault_mark[0] = n ? FAULT_MAGIC | n : 0;
+    fault_mark[1] = ~fault_mark[0];
+}
+
+/* Toute exception du processeur dans le chargeur : compter, redémarrer. Sans cela le gestionnaire par
+ * défaut boucle sans fin, et rien ici ne viendrait l'en sortir (le chien de garde n'est armé qu'au
+ * lancement de l'application). */
 void HardFault_Handler(void)
 {
-    fault_mark = FAULT_MAGIC | (fault_count() + 1);
+    fault_set(fault_count() + 1);
     NVIC_SystemReset();
     for (;;) {
     }
 }
+void NMI_Handler(void) { HardFault_Handler(); }
+void MemManage_Handler(void) { HardFault_Handler(); }
+void BusFault_Handler(void) { HardFault_Handler(); }
+void UsageFault_Handler(void) { HardFault_Handler(); }
 
 void SysTick_Handler(void)
 {
@@ -77,7 +94,20 @@ static bool qspi_open(void)
         .InterfaceMode = BSP_QSPI_QPI_MODE,
         .TransferRate = BSP_QSPI_STR_TRANSFER,   /* le pilote impose le mode double (deux puces) */
     };
-    return BSP_QSPI_Init(0, &init) == BSP_ERROR_NONE;
+    bool ok = BSP_QSPI_Init(0, &init) == BSP_ERROR_NONE;
+    /* Le pilote autorise l'interruption QUADSPI sans s'en servir, et le chargeur n'a pas de
+     * gestionnaire pour elle */
+    HAL_NVIC_DisableIRQ(QUADSPI_IRQn);
+    return ok;
+}
+
+/* La HAL refuse d'effacer ou d'écrire tant qu'un drapeau d'erreur traîne. Une simple correction ECC
+ * pendant une relecture en lève un (SNECCERR) : sans cet effacement, l'écriture du premier mot, qui
+ * suit la relecture de toute l'image, échouerait. */
+static void flash_clear_errors(void)
+{
+    __HAL_FLASH_CLEAR_FLAG_BANK1(FLASH_FLAG_ALL_ERRORS_BANK1);
+    __HAL_FLASH_CLEAR_FLAG_BANK2(FLASH_FLAG_ALL_ERRORS_BANK2);
 }
 
 static bool header_read(uint32_t addr, fwstage_hdr_t *h)
@@ -114,6 +144,7 @@ static bool erase_app(uint32_t size)
         };
         uint32_t err = 0;
         BSP_LED_Toggle(LED1);
+        flash_clear_errors();
         if (HAL_FLASHEx_Erase(&e, &err) != HAL_OK)
             return false;
     }
@@ -122,6 +153,7 @@ static bool erase_app(uint32_t size)
 
 static bool program(uint32_t off, const uint8_t *word)
 {
+    flash_clear_errors();
     return HAL_FLASH_Program(FLASH_TYPEPROGRAM_FLASHWORD, FW_APP_BASE + off, (uint32_t)(uintptr_t)word) == HAL_OK;
 }
 
@@ -146,10 +178,10 @@ static bool copy_image(uint32_t addr, const fwstage_hdr_t *h)
     ok = ok && bl_crc32(bl_crc32(0, first, FLASHWORD), FW_APP_PTR + FLASHWORD, h->size - FLASHWORD) == h->crc;
     ok = ok && program(0, first);     /* l'application n'existe qu'à partir d'ici */
     HAL_FLASH_Lock();
-    if (!ok)
+    if (!ok || memcmp(FW_APP_PTR, first, FLASHWORD) != 0)
         return false;
     app_unreadable = false;           /* tout vient d'être réécrit et relu */
-    return memcmp(FW_APP_PTR, first, FLASHWORD) == 0;
+    return true;
 }
 
 static bool copy_retry(uint32_t addr, const fwstage_hdr_t *h)
@@ -178,20 +210,53 @@ static bool app_present(void)
     return !app_unreadable && fw_image_plausible(FW_APP_PTR);
 }
 
-/* B1 (PC13, actif haut) tenu à la mise sous tension : 5 s, LED rouge clignotante */
-static bool button_held(void)
+/* B1 (PC13, actif haut) tenu à la mise sous tension : nombre de secondes, 15 au plus. La LED rouge
+ * clignote pendant ce temps, plus vite une fois le premier seuil passé. */
+static unsigned button_hold_s(void)
 {
     GPIO_InitTypeDef g = {.Pin = GPIO_PIN_13, .Mode = GPIO_MODE_INPUT, .Pull = GPIO_NOPULL};
     __HAL_RCC_GPIOC_CLK_ENABLE();
     HAL_GPIO_Init(GPIOC, &g);
     HAL_Delay(2);
-    for (uint32_t t0 = HAL_GetTick(); HAL_GetTick() - t0 < BUTTON_HOLD_MS;) {
-        if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) != GPIO_PIN_SET)
-            return false;
+    uint32_t t0 = HAL_GetTick(), held = 0;
+    while (held < BUTTON_WIPE_S * 1000u && HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) == GPIO_PIN_SET) {
         BSP_LED_Toggle(LED3);
-        HAL_Delay(100);
+        HAL_Delay(held < BUTTON_REVERT_S * 1000u ? 100 : 40);
+        held = HAL_GetTick() - t0;
     }
-    return true;
+    return held / 1000u;
+}
+
+/* Efface les réglages et les stations : l'application repart de ses valeurs d'origine */
+static void wipe_settings(void)
+{
+    static const uint32_t sectors[] = SETTINGS_SECTORS;
+    if (HAL_FLASH_Unlock() != HAL_OK)
+        return;
+    for (unsigned i = 0; i < sizeof sectors / sizeof sectors[0]; i++) {
+        FLASH_EraseInitTypeDef e = {
+            .TypeErase = FLASH_TYPEERASE_SECTORS,
+            .Banks = FLASH_BANK_2,
+            .Sector = sectors[i],
+            .NbSectors = 1,
+            .VoltageRange = FLASH_VOLTAGE_RANGE_3,
+        };
+        uint32_t err = 0;
+        flash_clear_errors();
+        HAL_FLASHEx_Erase(&e, &err);
+    }
+    HAL_FLASH_Lock();
+}
+
+/* Relit toute l'image installée avant de la lancer. Un mot devenu illisible lèverait une faute dans
+ * l'application, à chaque démarrage et sans issue ; prise ici, elle mène à une réinstallation. */
+static void scrub(uint32_t size)
+{
+    volatile uint32_t sum = 0;
+    const uint32_t *w = (const uint32_t *)(uintptr_t)FW_APP_PTR;
+    for (uint32_t i = 0; i < size / 4; i++)
+        sum += w[i];
+    (void)sum;
 }
 
 static void start_app(void)
@@ -203,7 +268,7 @@ static void start_app(void)
     dog.Init.Window = IWDG_WINDOW_DISABLE;
     HAL_IWDG_Init(&dog);
     BSP_QSPI_DeInit(0);
-    fault_mark = 0;
+    fault_set(0);
 #ifdef BOOT_HOST_TEST
     test_start_app();
 #else
@@ -241,6 +306,10 @@ int main(void)
         HAL_Delay(600);
     }
 
+    unsigned held = button_hold_s();
+    if (held >= BUTTON_WIPE_S)
+        wipe_settings();
+
     fwstage_hdr_t h, b;          /* image reçue, sauvegarde */
     bool qspi = qspi_open();
     bool staged = qspi && header_read(FWSTAGE_HDR_ADDR, &h);
@@ -268,7 +337,7 @@ int main(void)
         }
     }
     if (staged && backup && h.state == FWSTAGE_DONE) {
-        if (h.revert == FWREVERT_NONE && button_held()) {
+        if (h.revert == FWREVERT_NONE && held >= BUTTON_REVERT_S) {
             h.revert = FWREVERT_REQUESTED;
             mark(&h);
         }
@@ -289,8 +358,16 @@ int main(void)
         }
     }
 
-    if (app_present())
+    /* Plus rien à réinstaller : si l'application passait pour illisible, tenter quand même de la
+     * lire. Une faute passagère ne doit pas condamner le poste ; le compteur borne les récidives. */
+    app_unreadable = false;
+    if (app_present()) {
+        /* Image décrite par un en-tête : celle reçue sans fil, ou la sauvegarde remise à sa place.
+         * Une application flashée par câble n'est pas décrite : rien à relire de plus. */
+        if (staged && h.state == FWSTAGE_DONE)
+            scrub(h.revert == FWREVERT_DONE ? (backup ? b.size : 0) : h.size);
         start_app();
+    }
     for (;;) {   /* rien à lancer : il faut la sonde */
         BSP_LED_Toggle(LED3);
         HAL_Delay(150);

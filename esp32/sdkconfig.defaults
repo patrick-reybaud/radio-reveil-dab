@@ -9,6 +9,10 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
+# Bus de la liaison : la barrette 2×7, seule câblée (essai et shield). La détection automatique
+# pouvait retenir l'autre bus sur un parasite.
+CONFIG_BTLINK_BUS_A=y
+
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
@@ -18,13 +22,17 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
 
 # Mémoire externe du module (PSRAM) : réponses de l'API, adresses des émissions, tampons de son,
-# TLS et Wi-Fi. Sans elle le modem démarre quand même, sans le replay.
+# TLS et Wi-Fi. Sans elle le modem démarre quand même, sans le replay. Son contrôle au démarrage est
+# fait par main.c et non par ESP-IDF, qui arrêterait le modem pour toujours si elle était en panne.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_MEMTEST=n
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 CONFIG_SPIRAM_SPEED_40M=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
-CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# mbedTLS (HTTPS, et le WPA2 du Wi-Fi donc le mode mise à jour) : mémoire externe de préférence,
+# interne à défaut (main.c). « EXTERNAL » seul rendait le Wi-Fi inutilisable sans mémoire externe.
+CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
 
 # Replay : HTTPS vers Radio France, en même temps que le Bluetooth. Le Wi-Fi tourne sur le cœur 1,
 # le contrôleur Bluetooth et BTstack sur le cœur 0, comme Espressif le conseille.

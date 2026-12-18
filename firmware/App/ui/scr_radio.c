@@ -238,7 +238,7 @@ lv_obj_t *scr_radio_create(void)
     lbl_date = ui_label(top_left, "", &ui_font_20, UI_COL_DIM);
     lv_obj_set_pos(lbl_date, 188, 26);
     lbl_alarm = ui_label(top_left, "", &ui_font_20, UI_COL_ACCENT);
-    lv_obj_set_pos(lbl_alarm, 360, 26);
+    lv_obj_set_pos(lbl_alarm, 340, 26);    /* « 🔔 sam. 08:30 » : 137 px au plus, zone de 484 */
     /* Minuteur en marche : « − ⏱ 4:32 + » à la place de la date et du prochain réveil */
     timer_w = ui_timer_widget(top_left, &ui_font_20, 48);
     lv_obj_set_pos(timer_w, 184, 10);

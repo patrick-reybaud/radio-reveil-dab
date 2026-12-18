@@ -4,13 +4,19 @@
 #include "main.h"
 
 
+void storage_fault(void);    /* App/storage/storage_flash.c */
+
 void NMI_Handler(void)
 {
+    storage_fault();    /* ne revient pas si la faute vient de la lecture des réglages */
 }
 
 /* Affiche le contexte de la faute sur la console puis s'arrête (LED rouge). */
 void hard_fault_report(uint32_t *sp)
 {
+    /* Mot de flash à moitié écrit dans le journal des réglages : noté, puis redémarrage. À faire
+     * avant tout le reste, sans quoi la carte redémarrerait sans fin sur la même lecture. */
+    storage_fault();
     printf("\nHARDFAULT pc=%08lx lr=%08lx psr=%08lx cfsr=%08lx hfsr=%08lx mmfar=%08lx bfar=%08lx\n",
            (unsigned long)sp[6], (unsigned long)sp[5], (unsigned long)sp[7], (unsigned long)SCB->CFSR,
            (unsigned long)SCB->HFSR, (unsigned long)SCB->MMFAR, (unsigned long)SCB->BFAR);

@@ -12,6 +12,7 @@
 
 #define MENU_TIMEOUT_STANDBY_MS 30000   /* retour à l'horloge depuis un menu en veille */
 #define MENU_TIMEOUT_RADIO_MS 90000
+#define MODAL_TIMEOUT_SCAN_MS 120000    /* recherche d'enceintes Bluetooth laissée ouverte */
 
 radio_status_t ui_rs;
 
@@ -280,10 +281,18 @@ void ui_header_notif_width(lv_obj_t *title, int32_t max_w)
                   LV_ALIGN_LEFT_MID, UI_HEADER_TITLE_X, 0, max_w);
 }
 
+static bool modal_user_close;
+
 static void close_modal_cb(lv_event_t *e)
 {
     (void)e;
+    modal_user_close = true;
     ui_modal_close();
+}
+
+bool ui_modal_closed_by_user(void)
+{
+    return modal_user_close;
 }
 
 /* --- Fenêtre plein écran -------------------------------------------------- */
@@ -291,6 +300,7 @@ static void close_modal_cb(lv_event_t *e)
 lv_obj_t *ui_modal_open(const char *title)
 {
     ui_modal_close();
+    modal_user_close = false;
     /* Couche supérieure : couvre l'écran en cours, quel qu'il soit, et absorbe ses touchers */
     modal = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(modal);
@@ -511,7 +521,11 @@ ui_scr_t ui_current(void)
 void ui_show(ui_scr_t scr)
 {
     ui_modal_close();
-    lv_display_trigger_activity(NULL);     /* naviguer compte comme une activité */
+    /* Le délai de retour des menus repart. Ce n'est pas pour autant une activité de l'utilisateur :
+     * un toucher ou le joystick l'ont déjà signalée, et un changement d'écran automatique (retour à
+     * l'horloge, réveil qui se prépare) ne doit ni relever l'éclairage ni annuler la veille. */
+    lv_display_trigger_activity(NULL);
+    last_inactive = 0;
     /* Une notification en cours suit l'écran affiché (« Réveil enregistré » après Enregistrer) */
     bool moved = notif && scr != current;
     if (moved)
@@ -626,12 +640,33 @@ void ui_tick(void)
         ui_home();
         return;
     }
+    /* Fin d'une recherche de stations, que son écran soit encore affiché ou non : l'écoute reprend,
+     * ou le récepteur est éteint si le poste est en veille */
+    static radio_state_t prev_state;
+    if (prev_state == RADIO_SCANNING && ui_rs.state != RADIO_SCANNING) {
+        if (mode == APP_RADIO)
+            app_radio_on();
+        else if (mode == APP_STANDBY)
+            radio_stop();
+    }
+    prev_state = ui_rs.state;
+
+    uint32_t limit = mode == APP_STANDBY ? MENU_TIMEOUT_STANDBY_MS : MENU_TIMEOUT_RADIO_MS;
+    /* Une fenêtre laissée ouverte se referme comme un menu. Sauf la mise à jour, qui a son propre
+     * délai ; la recherche d'enceintes attend plus longtemps, l'appareil met du temps à paraître. */
+    if (modal && !ui_maj_shown() && inactive > (ui_bt_scan_shown() ? MODAL_TIMEOUT_SCAN_MS : limit))
+        ui_modal_close();
     bool menu = current != UI_SCR_RADIO && current != UI_SCR_STANDBY && current != UI_SCR_RINGING;
-    if (menu && current != UI_SCR_SCAN && !ui_maj_shown()
-        && inactive > (mode == APP_STANDBY ? MENU_TIMEOUT_STANDBY_MS : MENU_TIMEOUT_RADIO_MS)) {
+    bool scanning = current == UI_SCR_SCAN && (ui_rs.state == RADIO_SCANNING || ui_rs.state == RADIO_STARTING);
+    if (menu && !scanning && !ui_maj_shown() && inactive > limit) {
         ui_home();
         return;
     }
+    /* En veille, la carte ne s'endort que sur l'horloge nue : un menu, une fenêtre ou une
+     * notification restent à l'écran et vivants (recherche Bluetooth, par exemple) jusqu'à leur
+     * retour à l'horloge. */
+    if (mode == APP_STANDBY && (current != UI_SCR_STANDBY || modal || notif))
+        app_hold_low_power();
 
     ui_timer_tick();
 

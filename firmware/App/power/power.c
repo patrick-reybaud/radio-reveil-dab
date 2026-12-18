@@ -3,6 +3,7 @@
 #include "FreeRTOS.h"
 #include "app.h"
 #include "audio_out.h"
+#include "btctl.h"
 #include "btlink.h"
 #include "clock.h"
 #include "display.h"
@@ -10,6 +11,7 @@
 #include "i2c_bus.h"
 #include "log.h"
 #include "main.h"
+#include "platform.h"
 #include "radio.h"
 #include "stm32h747i_discovery_sdram.h"
 #include "task.h"
@@ -22,6 +24,9 @@
 #endif
 
 #define WAKE_PERIOD_S 15
+/* Arrêt complet : on n'y entre pas, ou on en sort, quand un réveil est à moins de cela. L'alarme RTC
+ * tombe 90 s avant l'heure, mais ne réveille la carte que si elle la trouve en Stop. */
+#define ALARM_GUARD_S (90 + WAKE_PERIOD_S + 5)
 
 enum { WAKE_RTC = 1, WAKE_ALARM = 2, WAKE_USER = 4, WAKE_BUTTON = 8 };
 
@@ -32,6 +37,9 @@ static volatile uint8_t request;     /* 0 = rien, 1 = veille, 2 = arrêt profond
 static bool enabled = true;
 static bool standby_boot;
 static uint32_t awake_since;
+static bool audio_cut;       /* le codec a été coupé pour la veille et pas encore rallumé */
+static bool announced;
+static volatile uint32_t slept_ms;   /* temps passé en Stop, que le tick FreeRTOS ne compte pas */
 static uint32_t stop_once(bool button_only);
 
 /* Broches de réveil : joystick PK2..PK6 (actifs bas), tactile PK7 (INT actif bas), Wakeup PC13 */
@@ -152,9 +160,16 @@ static void modem_off_wait(void)
 uint32_t power_sleep_once(void)
 {
     modem_off_wait();
+    audio_out_power(false);   /* le Stop arrête la PLL du codec : il doit être relancé ensuite */
     uint32_t why = stop_once(false);
+    audio_out_power(true);
     awake_since = xTaskGetTickCount();
     return why;
+}
+
+uint32_t power_slept_ms(void)
+{
+    return slept_ms;
 }
 
 /* Alarme A : réveil matériel (préchauffage du réveil, 90 s avant l'heure) */
@@ -228,8 +243,22 @@ static void sdram_command(uint32_t mode)
  * joystick (arrêt complet) */
 static uint32_t stop_once(bool button_only)
 {
+    power_kick();
     wake_reason = 0;
-    start_wut(WAKE_PERIOD_S);
+    if (start_wut(WAKE_PERIOD_S) != HAL_OK) {
+        /* Sans ce temporisateur, rien ne sortirait la carte du Stop à temps pour recharger le chien
+         * de garde : on ne dort pas, et l'appelant réessaiera */
+        static bool said;
+        if (!said) {
+            said = true;
+            LOG("power", "temporisateur de réveil RTC refusé : pas de Stop");
+        }
+        i2c_bus_check();   /* rétablit l'horloge du RTC si c'est elle qui manque */
+        vTaskDelay(pdMS_TO_TICKS(200));
+        return WAKE_RTC;
+    }
+    int64_t rtc_before = clock_utc();
+    bool apb4_lost = false;
     display_suspend();   /* lien DSI en ULPM (utilise HAL_Delay : avant de couper le tick) */
 
     vTaskSuspendAll();
@@ -248,6 +277,14 @@ static uint32_t stop_once(bool button_only)
 
     /* Au réveil : horloges sur HSI → on relance HSE et les PLL */
     system_clock_restore();
+    /* Vu une fois à la sortie du Stop : les horloges APB4 du RTC et de l'I2C4 coupées (i2c_bus.h).
+     * Sans celle du RTC, l'interruption d'alarme, servie juste après, ne verrait pas son drapeau et
+     * le réveil serait manqué : on les rétablit avant de rendre la main aux interruptions. */
+    if ((RCC->APB4ENR & (RCC_APB4ENR_RTCAPBEN | RCC_APB4ENR_I2C4EN)) != (RCC_APB4ENR_RTCAPBEN | RCC_APB4ENR_I2C4EN)) {
+        __HAL_RCC_RTC_CLK_ENABLE();
+        __HAL_RCC_I2C4_CLK_ENABLE();
+        apb4_lost = true;
+    }
     sdram_command(FMC_SDRAM_CMD_NORMAL_MODE);
     HAL_ResumeTick();
     SysTick->CTRL |= SysTick_CTRL_ENABLE_Msk;
@@ -257,10 +294,33 @@ static uint32_t stop_once(bool button_only)
         HAL_NVIC_DisableIRQ(wake_irqs[i]);
     xTaskResumeAll();
     i2c_bus_check();
+    if (apb4_lost)
+        LOG("power", "horloges APB4 coupées à la sortie du Stop : relancées avant les interruptions");
 
     HAL_RTCEx_DeactivateWakeUpTimer(&hrtc);
+    /* Durée du sommeil, à la seconde : l'interface en a besoin, son temps ne doit pas se figer */
+    int64_t dt = clock_utc() - rtc_before;
+    if (dt > 0 && dt < 3600)
+        slept_ms += (uint32_t)dt * 1000u;
     power_kick();
     return wake_reason;
+}
+
+/* Un réveil est-il imminent, ou son heure déjà passée sans qu'il ait sonné ? */
+static bool alarm_close(void)
+{
+    int64_t utc;
+    return clock_is_set() && app_next_alarm(&utc, NULL) && utc - clock_utc() <= ALARM_GUARD_S;
+}
+
+/* Veille terminée ou annulée, par quelque chemin que ce soit : le son revient */
+static void wake_done(void)
+{
+    if (audio_cut) {
+        audio_out_power(true);
+        audio_cut = false;
+    }
+    announced = false;
 }
 
 static bool button_pressed(void)
@@ -296,18 +356,29 @@ static void deep_off(void)
             break;
         vTaskDelay(pdMS_TO_TICKS(50));
     }
+    power_kick();        /* la boucle principale, qui recharge le chien de garde, ne tourne plus */
     modem_off_wait();
     audio_out_power(false);
     display_off();
+    power_kick();
     /* Bouton relâché et stable depuis 300 ms : sinon les rebonds du relâchement (fronts
      * montants) réveilleraient aussitôt la carte */
     for (int calm = 0, i = 0; calm < 30 && i < 1000; i++) {
         calm = button_pressed() ? 0 : calm + 1;
         vTaskDelay(pdMS_TO_TICKS(10));
+        if (i % 100 == 99)
+            power_kick();
     }
 
     uint32_t why;
     for (;;) {
+        /* L'alarme RTC ne réveille que si elle tombe pendant le Stop. Arrêt demandé moins de 90 s
+         * avant un réveil, ou alarme tombée pendant les préparatifs ci-dessus : app_tick ne tourne
+         * pas ici, c'est donc l'heure du prochain réveil qui fait foi, relue à chaque réveil RTC. */
+        if (alarm_close()) {
+            why = WAKE_ALARM;
+            break;
+        }
         why = stop_once(true);
         if (why & WAKE_ALARM)
             break;
@@ -317,8 +388,13 @@ static void deep_off(void)
     }
 
     display_on();
+    /* display_on() laisse l'image éteinte jusqu'au prochain réglage de l'éclairage : oublier les
+     * niveaux mémorisés, sinon un niveau identique à celui d'avant n'est jamais renvoyé à la dalle */
+    platform_backlight(0);
+    app_display_restored();
     lv_obj_invalidate(lv_screen_active());   /* redessine tout l'écran */
     audio_out_power(true);
+    audio_cut = false;
     awake_since = xTaskGetTickCount();
     if (why & WAKE_BUTTON) {
         input_ignore_press();   /* l'appui qui a réveillé ne doit pas allumer la radio */
@@ -330,13 +406,18 @@ static void deep_off(void)
 void power_poll(void)
 {
     if (!request) {
+        wake_done();
         btlink_resume();     /* sans effet si le modem est déjà allumé */
         return;
     }
     /* Endormie ou arrêtée, la radio ne reçoit plus rien du modem. Fichier en cours de réception,
-     * installation imminente ou nouvelle version pas encore confirmée : la demande attend. */
-    if (fwupdate_busy())
+     * installation imminente ou nouvelle version pas encore confirmée : la demande attend. Un arrêt
+     * complet ainsi retardé s'annule si l'on retouche l'écran entre-temps. */
+    if (fwupdate_busy()) {
+        if (request == 2 && !app_low_power_wanted())
+            request = 0;
         return;
+    }
     if (request == 2) {
         request = 0;
         if (fwupdate_key()[0])
@@ -345,14 +426,19 @@ void power_poll(void)
         return;
     }
     /* La veille n'a de sens qu'en mode veille de l'application, et tant que personne ne touche
-     * l'écran. Si la radio travaille (remise à l'heure), on attend qu'elle ait fini. */
+     * l'écran. Si la radio travaille (remise à l'heure), on attend qu'elle ait fini. La demande
+     * tombe ici ; le son est rallumé au passage suivant, par wake_done(). */
     if (!app_low_power_wanted()) {
         request = 0;
         return;
     }
-    /* Mode mise à jour lancé : pas de veille, le modem doit pouvoir passer un fichier. (Fenêtre
-     * ouverte, l'interface entretient de toute façon l'activité : ceci couvre la console.) */
+    /* Mode mise à jour lancé : pas de veille, le modem doit pouvoir passer un fichier */
     if (fwupdate_hold())
+        return;
+    /* Le téléphone joue sur le poste : la veille couperait le Bluetooth, donc la musique */
+    btctl_status_t bt;
+    btctl_get(&bt);
+    if (bt.phone && bt.phone_playing)
         return;
     radio_status_t rs;
     radio_get_status(&rs);
@@ -366,18 +452,17 @@ void power_poll(void)
     if (!btlink_suspend())
         return;
 
-    static bool announced;
     if (!announced) {
         announced = true;
         LOG("power", "veille basse consommation (Stop)");
     }
     audio_out_power(false);
+    audio_cut = true;
     uint32_t why = stop_once(false);
     awake_since = xTaskGetTickCount();
     if (why & (WAKE_USER | WAKE_ALARM)) {
         request = 0;
-        announced = false;
-        audio_out_power(true);
+        wake_done();
         if (why & WAKE_USER)
             app_user_activity();
         LOG("power", "réveil (%s)", why & WAKE_USER ? "utilisateur" : "alarme");

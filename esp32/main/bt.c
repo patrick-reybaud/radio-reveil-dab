@@ -63,12 +63,15 @@ static void cmd_cb(void *ctx);
 static btstack_context_callback_registration_t cmd_reg = {.callback = cmd_cb};
 static btstack_packet_callback_registration_t hci_reg;
 static bool scanning;
+static uint32_t scan_until;        /* la recherche s'arrête seule passé cet instant (ms de BTstack) */
+#define SCAN_MAX_MS 120000u
 
 static uint8_t sdp_sink[150], sdp_source[150], sdp_avrcp_ct[200];
 
 /* ---------------------------------------------------------------- téléphone (récepteur) */
 
-static uint8_t sink_caps[] = {0xFF, 0xFF, 2, 53};   /* SBC : 44,1 ou 48 kHz, tous modes */
+/* SBC : 44,1 ou 48 kHz (0x30), tous modes (0x0F). Pas 16 ni 32 kHz : la suite ne sait pas les jouer. */
+static uint8_t sink_caps[] = {0x3F, 0xFF, 2, 53};
 static uint8_t sink_config[4];
 static uint8_t sink_seid;
 
@@ -234,7 +237,8 @@ static void fill_sbc(void)
 {
     unsigned per = enc->num_audio_frames(&enc_ctx);
     uint16_t len = enc->sbc_buffer_length(&enc_ctx);
-    while (tx.samples_ready >= per && (tx.max_payload - 1 - tx.sbc_count) >= len) {
+    /* 15 trames au plus par paquet : leur nombre tient sur 4 bits dans l'en-tête */
+    while (tx.samples_ready >= per && (tx.max_payload - 1 - tx.sbc_count) >= len && tx.sbc_count / len < 15) {
         int16_t pcm[16 * 8 * 2];   /* 128 trames stéréo au plus (16 blocs × 8 sous-bandes) */
         uint32_t got = audio_read(audio_spk, (uint8_t *)pcm, per);
         if (got < per) {
@@ -357,6 +361,14 @@ static void spk_failed(uint8_t status)
     spk.last_status = status;
     btstack_run_loop_remove_timer(&spk_watchdog);
     gap_set_class_of_device(COD_SPEAKER);
+    /* L'enceinte a perdu notre clé d'appairage (remise à zéro, liste pleine chez elle) : avec la
+     * nôtre, tous les essais échoueraient à jamais. On l'oublie, le prochain essai refait
+     * l'appairage. Boîtier fermé, rien d'autre ne permettrait de la retrouver. */
+    if (spk.want && (status == L2CAP_CONNECTION_PIN_OR_LINK_KEY_MISSING || status == ERROR_CODE_AUTHENTICATION_FAILURE ||
+                     status == ERROR_CODE_PIN_OR_KEY_MISSING || status == L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_SECURITY)) {
+        ESP_LOGW(TAG, "enceinte : clé d'appairage refusée (0x%02x), oubliée", status);
+        gap_drop_link_key_for_bd_addr(spk.id.addr);
+    }
     if (spk.pending) {
         spk_schedule(200);
         return;
@@ -453,10 +465,11 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
                 spk_failed(s);
             }
         } else if (!s && spk.want && spk.state == SPK_IDLE && !spk.cid && !bd_addr_cmp(a, spk.id.addr)) {
-            /* L'enceinte, rallumée, se reconnecte d'elle-même : on la configure sur cette liaison */
+            /* L'enceinte, rallumée, se reconnecte d'elle-même : on la configure sur cette liaison.
+             * Pas depuis ce rappel : BTstack est au milieu de sa propre découverte. */
             ESP_LOGI(TAG, "l'enceinte revient d'elle-même");
             spk.tries = 0;
-            spk_connect(true);
+            spk_schedule(50);
         }
         break;
     }
@@ -667,6 +680,10 @@ static void phone_gone(void)
 {
     phone.connected = phone.playing = false;
     phone.a2dp_cid = 0;
+    if (phone.avrcp_cid) {      /* sinon les touches piloteraient encore ce téléphone-là */
+        avrcp_disconnect(phone.avrcp_cid);
+        phone.avrcp_cid = 0;
+    }
     phone.name[0] = phone.title[0] = phone.artist[0] = phone.album[0] = 0;
     btstack_run_loop_remove_timer(&avrcp_timer);
     btstack_run_loop_remove_timer(&meta_timer);
@@ -691,11 +708,19 @@ static void sink_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16
         if (cid == spk.cid || (spk.want && !bd_addr_cmp(a, spk.id.addr)))
             break;   /* l'enceinte : affaire de l'émetteur */
         if (incoming_is_audio(a)) {
-            ESP_LOGI(TAG, "un appareil audio s'est connecté de lui-même : ce n'est pas un téléphone, ignoré");
+            /* Une enceinte qu'on a quittée et qui rappelle le poste. La laisser reliée occuperait
+             * la seule voie d'émission, et l'enceinte choisie ne pourrait plus être jointe. */
+            ESP_LOGI(TAG, "un appareil audio s'est connecté de lui-même : ce n'est pas un téléphone, renvoyé");
+            a2dp_sink_disconnect(cid);
             break;
         }
-        if (phone.connected && cid != phone.a2dp_cid)
-            ESP_LOGW(TAG, "second téléphone : il remplace le premier");
+        if (phone.connected && cid != phone.a2dp_cid) {
+            /* Un seul téléphone à la fois : le premier reste, sans quoi son son serait jeté au
+             * départ du second */
+            ESP_LOGW(TAG, "second téléphone : refusé, le premier est toujours là");
+            a2dp_sink_disconnect(cid);
+            break;
+        }
         phone.connected = true;
         phone.playing = false;
         phone.a2dp_cid = cid;
@@ -956,9 +981,14 @@ static void hci_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
         break;
     }
     case GAP_EVENT_INQUIRY_COMPLETE:
-        /* Une recherche dure une dizaine de secondes : on la relance tant qu'elle est demandée */
-        if (scanning)
+        /* Une recherche dure une dizaine de secondes : on la relance tant qu'elle est demandée, deux
+         * minutes au plus. Un « SCAN OFF » perdu ne laisse pas la radio chercher sans fin. */
+        if (scanning && (int32_t)(scan_until - btstack_run_loop_get_time_ms()) > 0) {
             gap_inquiry_start(8);
+        } else if (scanning) {
+            scanning = false;
+            link_event("SCAN OFF");
+        }
         break;
     default:
         break;
@@ -1002,7 +1032,9 @@ static void run_command(const char *cmd)
     } else if (!strncmp(cmd, "SPK CONNECT ", 12)) {
         cmd_spk_connect(cmd + 12);
     } else if (!strcmp(cmd, "SPK OFF")) {
-        /* l'enceinte est oubliée ; le son revient au haut-parleur du poste */
+        /* l'enceinte est oubliée, sa clé d'appairage aussi ; le son revient au haut-parleur du poste */
+        if (spk.want || spk.known)
+            gap_drop_link_key_for_bd_addr(spk.id.addr);
         spk.want = spk.known = spk.pending = false;
         btstack_run_loop_remove_timer(&spk_timer);
         spk_save(false);
@@ -1028,6 +1060,7 @@ static void run_command(const char *cmd)
             link_event("ERR AVRC %02x", s);
     } else if (!strcmp(cmd, "SCAN ON")) {
         scanning = true;
+        scan_until = btstack_run_loop_get_time_ms() + SCAN_MAX_MS;
         int e = gap_inquiry_start(8);
         link_event(e ? "ERR SCAN %d" : "SCAN ON", e);
     } else if (!strcmp(cmd, "SCAN OFF")) {
@@ -1127,6 +1160,11 @@ static void bt_task(void *arg)
 bool bt_is_on(void)
 {
     return on;
+}
+
+bool bt_started(void)
+{
+    return task != NULL;
 }
 
 bool bt_speaker_streaming(void)

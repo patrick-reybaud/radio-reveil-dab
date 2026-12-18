@@ -57,6 +57,7 @@ main/net.c     Wi-Fi : réseau de la maison, allumage à la demande, priorité a
 main/replay.c  replay : demandes à l'API, téléchargement des émissions ; rpapi.c en lit les réponses
 main/chan.c    canaux de données sans perte vers la radio (listes, MP3)
 main/update.c  mode mise à jour : Wi-Fi, serveur web, écriture de la nouvelle version, relais vers la radio
+main/trial.c   mise à l'essai d'une version reçue (logique seule, essayée sur Mac : make -C ../tests/modem)
 main/page.html page web du mode mise à jour
 partitions.csv deux zones d'application, pour revenir à l'ancienne version si la nouvelle ne démarre pas
 ```
@@ -84,6 +85,9 @@ affiché par la radio précédé de « ← ».
 | `STAT` | `STAT bt=<0/1> spk=<0 libre, 1 connexion, 2 reliée> tel=<0/1> scan=<0/1> tas=<octets libres>` | |
 | `UPDATE ON <clé>` | `UPDATE AP <nom> 192.168.4.1`, puis `UPDATE STA <adresse>` | mode mise à jour : le modem redémarre sans Bluetooth, ouvre son point d'accès (mot de passe : la clé) et rejoint le réseau enregistré. La radio l'envoie par sa commande `update on` |
 | `UPDATE OFF` | `UPDATE OFF` | le modem redémarre et revient au Bluetooth |
+| — | `UPDATE TRIAL <version>`, puis `UPDATE MODEM OK <version>` ou `UPDATE MODEM REFUSED` | version du modem reçue à l'instant, à l'essai ; confirmée (la page a été rouverte avec la clé) ; ou l'ancienne est revenue |
+| `UPDATE REVERT` | `UPDATE REVERT OK` | mode lancé : le modem reprend la version de son autre zone, à l'essai |
+| — | `ERR UPDATE <cause>`, `UPDATE WARN chargeur sans retour`, `ERR NVS`, `ERR BT arrets repetes` | mode impossible à démarrer ; chargeur flashé sans retour arrière ; mémoire des réglages inutilisable ; Bluetooth laissé éteint après trois arrêts sur erreur |
 | `RP KEY <clé>`, `RP KEY -` | `RP KEY OK` | garde en NVS la clé de l'Open API de Radio France, ou l'oublie ; `tools/replay_key.py` l'envoie sans l'afficher |
 | `RP DAY <station> <début> <heures> <flux>` | liste (voir plus bas) | diffusions réécoutables commencées dans la tranche ; station : nom de l'API (`FRANCEINTER`) ; début en secondes UTC |
 | `RP SHOW <n°> <suite ou -> <flux>` | liste | épisodes de l'émission à laquelle appartient la diffusion n°, 20 par demande |

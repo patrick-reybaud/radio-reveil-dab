@@ -1,8 +1,7 @@
-/* Gestion de l'énergie (phase 9) : veille en mode Stop, arrêt profond en Standby, chien de garde.
+/* Gestion de l'énergie (phase 9) : veille et arrêt complet en mode Stop, chien de garde.
  *
- *  - Veille (radio éteinte, heure affichée) : l'écran garde son image (mode commande DSI, lien en
- *    ULPM), la SDRAM passe en auto-rafraîchissement et le M7 en Stop. Le RTC le réveille toutes
- *    les 15 s (chien de garde, heure à redessiner au changement de minute) ; le bouton Wakeup,
+ *  - Veille (radio éteinte, heure affichée) : l'écran garde son image (mode commande DSI), la SDRAM
+ *    passe en auto-rafraîchissement et le M7 en Stop. Le RTC le réveille toutes les 15 s (chien de garde, heure à redessiner au changement de minute) ; le bouton Wakeup,
  *    le tactile et le joystick le réveillent aussitôt.
  *  - Arrêt complet (appui long sur Wakeup) : écran, radio et codec coupés, processeur en Stop ;
  *    seuls le bouton Wakeup et l'alarme RTC (90 s avant un réveil) le relancent.
@@ -21,6 +20,9 @@
 void power_init(void);
 /* À appeler par la boucle de l'interface après le rendu : endort la carte si demandé. */
 void power_poll(void);
+/* Temps passé en Stop depuis le démarrage, en ms. Le tick de FreeRTOS s'y fige ; l'interface
+ * l'ajoute au sien pour que ses délais (retour à l'horloge, notifications) continuent de courir. */
+uint32_t power_slept_ms(void);
 /* Recharge le chien de garde (boucle principale) */
 void power_kick(void);
 /* Vrai si la carte vient de sortir d'un arrêt profond (Standby) */

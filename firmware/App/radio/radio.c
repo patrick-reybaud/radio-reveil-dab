@@ -179,7 +179,9 @@ static void check_time(void)
     last_time_seq = ens.time_seq;
     bool exact = ens.utc_long || (last_utc && ens.utc != last_utc);
     last_utc = ens.utc;
-    if (exact && settings_get()->auto_time) {
+    /* Heure inconnue (après une coupure de courant) : le DAB la donne même si l'heure automatique
+     * est désactivée, ce réglage ne protège qu'une heure réglée à la main */
+    if (exact && (settings_get()->auto_time || !clock_is_set())) {
         int64_t now = clock_utc();
         clock_set_utc(ens.utc, ens.utc_ms, true);
         if (now < ens.utc - 2 || now > ens.utc + 2)
@@ -256,9 +258,10 @@ static scan_ens_t scan_found[SCAN_MAX_ENS] __attribute__((section(".sdram")));
 
 static void do_scan(bool reset)
 {
+    /* scan_cancel est remis à faux par send() en déposant la demande, pas ici : le récepteur met
+     * plusieurs secondes à démarrer, et une annulation faite pendant ce temps ne doit pas se perdre */
     if (!dongle_on())
         return;
-    scan_cancel = false;
     int n_ens = 0, total = 0;
     LOCK();
     status.state = RADIO_SCANNING;
@@ -272,8 +275,12 @@ static void do_scan(bool reset)
         status.scan_index = (uint8_t)i;
         UNLOCK();
         cmd_t c;
-        if (xQueuePeek(cmdq, &c, 0) == pdTRUE && c.type != CMD_SCAN_CANCEL)
-            break;  /* une autre commande arrive : on abandonne le scan */
+        if (xQueuePeek(cmdq, &c, 0) == pdTRUE && c.type != CMD_SCAN_CANCEL) {
+            /* Une autre commande arrive : on abandonne, sans rien enregistrer. Une recherche
+             * interrompue après « repartir de zéro » vidait sinon la liste des stations. */
+            scan_cancel = true;
+            break;
+        }
         if (!c100_tune(dab_channels[i].khz, 5)) {
             LOG("scan", "%4s -", dab_channels[i].name);
             continue;
@@ -820,8 +827,10 @@ static void send(cmd_type_t t, uint16_t sid, bool reset)
     cmd_t c = {t, sid, reset};
     if (t == CMD_SCAN_CANCEL)
         scan_cancel = true;
-    if (t != CMD_SCAN_CANCEL && status.state == RADIO_SCANNING)
-        scan_cancel = true;
+    else if (status.state == RADIO_SCANNING)
+        scan_cancel = true;      /* toute autre commande interrompt la recherche en cours */
+    else if (t == CMD_SCAN)
+        scan_cancel = false;
     xQueueSend(cmdq, &c, pdMS_TO_TICKS(100));
 }
 

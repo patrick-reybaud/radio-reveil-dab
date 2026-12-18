@@ -7,7 +7,8 @@
  * le chargeur de démarrage (boot/boot.c) installe la nouvelle et la met à l'essai. Au démarrage suivant, ce même
  * module, dans la nouvelle version, la confirme ; faute de quoi le chargeur remet l'ancienne.
  *
- * Réception et flash externe : tâche de liaison (btlink.c) seulement. Simulateur : sim/maj_sim.c.
+ * Réception et flash externe : tâche de liaison (btlink.c) seulement, sauf fwupdate_init(), appelée
+ * avant qu'elle existe, et l'essai de la console. Simulateur : sim/maj_sim.c.
  */
 #ifndef FWUPDATE_H
 #define FWUPDATE_H
@@ -35,13 +36,17 @@ typedef enum {
 
 typedef struct {
     fwup_phase_t phase;
-    char key[12];          /* mot de passe du Wi-Fi et clé de la page */
+    char key[12];          /* mot de passe du Wi-Fi et clé de la page : 10 chiffres */
     char ssid[33];         /* réseau ouvert par le modem */
     char ap_ip[16];        /* adresse de la page sur ce réseau */
     char lan_ip[16];       /* et sur celui de la maison, vide s'il n'y est pas */
     uint8_t percent;       /* FWUP_RECEIVING */
     char error[48];        /* dernier échec, vide si aucun */
-    char modem_new[16];    /* version que le modem vient d'adopter, vide sinon */
+    bool modem_trial;      /* le modem tourne sur une version reçue à l'instant, à l'essai : elle
+                            * n'est gardée que si la page web est rouverte avec la clé */
+    char modem_new[16];    /* version que le modem vient de confirmer, vide sinon */
+    bool modem_refused;    /* la version envoyée au modem n'a pas été gardée */
+    bool modem_boot_old;   /* le chargeur de l'ESP32 n'a pas le retour arrière */
     bool can_revert;       /* le chargeur sait remettre la version d'avant */
     fwup_result_t result;
     char result_version[20];   /* vide si elle n'est plus connue */
@@ -53,6 +58,9 @@ typedef struct {
  * fichier. */
 void fwupdate_mode(bool on);
 void fwupdate_get(fwupdate_info_t *info);
+/* Mode lancé : demande au modem de reprendre sa version précédente, gardée dans sa seconde zone.
+ * Elle redémarre à l'essai, comme une version neuve. */
+void fwupdate_modem_revert(void);
 
 /* ---------------------------------------------------------------- carte seulement */
 

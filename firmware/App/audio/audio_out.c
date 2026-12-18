@@ -34,6 +34,7 @@ static uint32_t rate = 48000;
 static int32_t ppm_now;
 static float integ;
 static bool running;
+static volatile bool want_on = true;   /* état voulu par audio_out_power() */
 
 /* Son de touche : « tic » de 12 ms à 2 kHz amorti, mixé par-dessus la sortie, à niveau fixe
  * (crête CLICK_AMPL ≈ -30 dBFS : discret, mais audible même radio au minimum) */
@@ -274,6 +275,10 @@ void audio_out_set_rate(uint32_t r)
     if (r == rate)
         return;
     rate = r;
+    /* Codec coupé pour la veille : il prendra cette fréquence quand il sera rallumé. Le relancer ici
+     * le laisserait « en marche » avec une PLL arrêtée par le Stop suivant. */
+    if (!want_on)
+        return;
     i2c_bus_lock();
     running = false;
     BSP_AUDIO_OUT_Stop(0);
@@ -360,6 +365,7 @@ void audio_out_regulate(uint32_t level, uint32_t target)
 
 void audio_out_power(bool on)
 {
+    want_on = on;
     i2c_bus_lock();
     if (on && !running) {
         start();

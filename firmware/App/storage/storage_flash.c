@@ -3,7 +3,17 @@
  * Journal à double secteur : chaque écriture ajoute un enregistrement {en-tête, données} aligné
  * sur le mot flash de 32 octets ; la lecture prend le dernier enregistrement valide de la clé.
  * Quand le secteur actif est plein, on recopie la dernière version de chaque clé dans l'autre
- * secteur (effacé), qui devient actif. Le code s'exécute depuis la banque 1 : pas de blocage.
+ * secteur (effacé), qui devient actif. (Le code tient à cheval sur les deux banques depuis qu'il
+ * est logé derrière le chargeur : un effacement de secteur suspend les lectures de la banque 2
+ * pendant une à deux secondes.)
+ *
+ * Coupure de courant pendant une écriture. Sur le H7, un mot de flash à moitié écrit ne se relit
+ * pas : il lève une faute (erreur ECC double). Deux règles en découlent :
+ *   - on n'écrit jamais sur une zone qui n'est pas vierge ;
+ *   - toute lecture du journal note d'abord où elle en est (guard_at). Si une faute survient,
+ *     storage_fault() range cette adresse dans un registre de sauvegarde du RTC et redémarre ; le
+ *     journal de ce secteur s'arrête désormais là, et la prochaine écriture le recopie ailleurs.
+ * Sans cela, un seul enregistrement coupé faisait redémarrer la carte en boucle, sans issue.
  */
 #include <string.h>
 
@@ -30,8 +40,34 @@ typedef struct {
 } rec_hdr_t;                /* un mot flash */
 
 extern uint32_t __storage_start;
+extern RTC_HandleTypeDef hrtc;
 static SemaphoreHandle_t lock;
 static uint32_t active_base, write_off, generation;
+
+/* Registre de sauvegarde n° 2 du RTC (0 : heure réglée, 1 : dernier réveil sonné) */
+#define GUARD_REG RTC_BKP_DR2
+static uint32_t bad_addr;            /* un mot illisible commence ici : fin forcée du journal, 0 = aucun */
+static volatile uint32_t guard_at;   /* enregistrement en cours de lecture, 0 hors lecture */
+
+static bool in_sector(uint32_t addr, uint32_t base)
+{
+    return addr >= base && addr < base + SECTOR_SIZE;
+}
+
+/* La lecture doit-elle s'arrêter avant cette position ? */
+static bool beyond(uint32_t base, uint32_t off)
+{
+    return bad_addr && in_sector(bad_addr, base) && base + off >= bad_addr;
+}
+
+/* Appelé par le gestionnaire de faute (stm32h7xx_it.c) avant tout autre traitement */
+void storage_fault(void)
+{
+    if (!guard_at)
+        return;
+    RTC->BKP2R = guard_at;
+    NVIC_SystemReset();
+}
 
 static uint32_t sector_base(uint32_t sector)
 {
@@ -68,17 +104,19 @@ static uint32_t scan_sector(uint32_t base, uint32_t *gen)
 {
     uint32_t off = 0;
     *gen = 0;
-    while (off + WORD <= SECTOR_SIZE) {
+    while (off + WORD <= SECTOR_SIZE && !beyond(base, off)) {
+        guard_at = base + off;
         const rec_hdr_t *h = (const rec_hdr_t *)(base + off);
         if (h->magic != MAGIC) {
             if (erased(h, WORD))
                 break;
-            off += WORD;   /* mot corrompu (coupure pendant l'écriture) : on le saute */
+            off += WORD;   /* mot corrompu mais lisible : on le saute */
             continue;
         }
         *gen = h->seq;
         off += rec_size(h->len);
     }
+    guard_at = 0;
     return off;
 }
 
@@ -100,6 +138,10 @@ static bool erase(uint32_t sector)
     HAL_StatusTypeDef st = HAL_FLASHEx_Erase(&e, &err);
     HAL_FLASH_Lock();
     invalidate(sector_base(sector), SECTOR_SIZE);
+    if (st == HAL_OK && bad_addr && in_sector(bad_addr, sector_base(sector))) {
+        bad_addr = 0;      /* le mot illisible vient d'être effacé */
+        HAL_RTCEx_BKUPWrite(&hrtc, GUARD_REG, 0);
+    }
     return st == HAL_OK;
 }
 
@@ -121,7 +163,15 @@ static bool program(uint32_t addr, const uint8_t *src, uint32_t len)
 
 static bool append(uint32_t base, uint32_t *off, uint16_t key, const void *data, uint16_t len, uint32_t gen)
 {
-    if (*off + rec_size(len) > SECTOR_SIZE)
+    if (*off + rec_size(len) > SECTOR_SIZE || beyond(base, *off))
+        return false;
+    /* Jamais sur une zone qui n'est pas vierge. Après une coupure pendant l'écriture des données,
+     * l'en-tête manque et la position libre retombe sur des mots déjà écrits : les reprogrammer les
+     * rendrait illisibles. L'appelant recopie alors le journal dans l'autre secteur. */
+    guard_at = base + *off;
+    bool blank = erased((const void *)(base + *off), rec_size(len));
+    guard_at = 0;
+    if (!blank)
         return false;
     rec_hdr_t h;
     memset(&h, 0xFF, sizeof h);
@@ -143,7 +193,8 @@ static const rec_hdr_t *find(uint32_t base, uint16_t key)
 {
     const rec_hdr_t *last = NULL;
     uint32_t off = 0;
-    while (off + WORD <= SECTOR_SIZE) {
+    while (off + WORD <= SECTOR_SIZE && !beyond(base, off)) {
+        guard_at = base + off;
         const rec_hdr_t *h = (const rec_hdr_t *)(base + off);
         if (h->magic != MAGIC) {
             if (erased(h, WORD))
@@ -152,11 +203,17 @@ static const rec_hdr_t *find(uint32_t base, uint16_t key)
             continue;
         }
         if (h->key == key && h->len <= MAX_RECORD && off + rec_size(h->len) <= SECTOR_SIZE &&
-            crc32((const uint8_t *)h + WORD, h->len) == h->crc)
+            !beyond(base, off + rec_size(h->len) - 1) && crc32((const uint8_t *)h + WORD, h->len) == h->crc)
             last = h;
         off += rec_size(h->len);
     }
+    guard_at = 0;
     return last;
+}
+
+static uint32_t other_base(void)
+{
+    return sector_base(active_base == sector_base(SECTOR_A) ? SECTOR_B : SECTOR_A);
 }
 
 static void init_once(void)
@@ -164,6 +221,12 @@ static void init_once(void)
     if (lock)
         return;
     lock = xSemaphoreCreateMutex();
+    /* Une lecture du journal a levé une faute au démarrage précédent : s'arrêter avant ce mot */
+    uint32_t mark = HAL_RTCEx_BKUPRead(&hrtc, GUARD_REG);
+    if (mark % WORD == 0 && (in_sector(mark, sector_base(SECTOR_A)) || in_sector(mark, sector_base(SECTOR_B)))) {
+        bad_addr = mark;
+        LOG("store", "journal illisible à partir de %08lx (écriture coupée) : il sera recopié", (unsigned long)mark);
+    }
     uint32_t ga, gb;
     uint32_t oa = scan_sector(sector_base(SECTOR_A), &ga);
     uint32_t ob = scan_sector(sector_base(SECTOR_B), &gb);
@@ -189,6 +252,9 @@ size_t storage_read(store_key_t key, void *buf, size_t max)
     init_once();
     xSemaphoreTake(lock, portMAX_DELAY);
     const rec_hdr_t *h = find(active_base, key);
+    /* Une recopie coupée en route laisse le nouveau secteur incomplet : l'ancien a encore la clé */
+    if (!h)
+        h = find(other_base(), key);
     size_t n = 0;
     if (h && h->len <= max) {
         n = h->len;
@@ -226,8 +292,13 @@ bool storage_write(store_key_t key, const void *buf, size_t len)
     xSemaphoreTake(lock, portMAX_DELAY);
     bool ok = append(active_base, &write_off, key, buf, (uint16_t)len, generation);
     if (!ok) {
+        uint32_t old = active_base;
         ok = compact((uint16_t)key) && append(active_base, &write_off, key, buf, (uint16_t)len, generation);
         LOG("store", "compactage %s", ok ? "ok" : "ERREUR");
+        /* L'ancien secteur garde un mot illisible : l'effacer maintenant que tout est recopié,
+         * sinon sa relecture lèverait de nouveau la faute après une coupure de courant */
+        if (ok && bad_addr && in_sector(bad_addr, old))
+            erase(old == sector_base(SECTOR_A) ? SECTOR_A : SECTOR_B);
     }
     xSemaphoreGive(lock);
     return ok;

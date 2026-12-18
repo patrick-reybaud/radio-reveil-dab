@@ -52,7 +52,7 @@ typedef struct {
 } btctl_device_t;
 
 void btctl_get(btctl_status_t *st);
-/* Appareils trouvés, les plus proches d'abord ; retourne leur nombre */
+/* Appareils trouvés, dans l'ordre de leur découverte ; retourne leur nombre */
 int btctl_found_list(btctl_device_t *out, int max);
 
 void btctl_scan(bool on);

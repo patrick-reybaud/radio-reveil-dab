@@ -9,6 +9,8 @@ bool bt_command(const char *cmd);
 
 /* Le Bluetooth est-il allumé ? */
 bool bt_is_on(void);
+/* La pile Bluetooth a-t-elle été lancée depuis le démarrage, même si elle n'est pas encore prête ? */
+bool bt_started(void);
 
 /* Le son de la radio part-il vers une enceinte ? La liaison le réclame alors à la radio. */
 bool bt_speaker_streaming(void);

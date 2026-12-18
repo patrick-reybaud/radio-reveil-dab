@@ -17,15 +17,20 @@
  *
  * Vie d'une mise à jour. Boîtier fermé, plus aucun câble n'atteint la radio : une version qui ne
  * marche pas doit s'effacer d'elle-même.
- *   1. L'application en place se copie dans la sauvegarde, range l'image reçue, la vérifie, écrit
- *      l'en-tête (state = PENDING) et redémarre.
+ *   1. L'application en place range l'image reçue, la vérifie, se copie alors dans la sauvegarde,
+ *      écrit l'en-tête (state = PENDING) et redémarre.
  *   2. Le chargeur installe l'image (state = DONE). Elle est alors à l'essai : il compte ses
  *      démarrages dans `tries` et arme le chien de garde avant de la lancer.
  *   3. Elle se confirme (confirmed = 0) une fois que l'interface tourne et que la liaison avec le
  *      modem est établie : on pourra donc la remplacer à son tour.
  *   4. Sinon le chargeur remet la sauvegarde : au 4e démarrage sans confirmation, ou tout de suite
  *      si l'application le demande (revert = REQUESTED). B1 tenu 5 s à la mise sous tension force
- *      aussi ce retour, même pour une version confirmée.
+ *      aussi ce retour, même pour une version confirmée ; tenu 15 s, il efface en plus les réglages.
+ *
+ * Figé avec le chargeur, qui ne se met pas à jour sans fil : les adresses de ces zones, le format et
+ * les valeurs de l'en-tête, FW_APP_BASE et FW_APP_MAX, la position et le repère de la carte
+ * d'identité (FW_INFO_OFFSET, FW_INFO_MAGIC), le contrôle fw_image_plausible(), et les secteurs des
+ * réglages (banque 2, secteurs 6 et 7).
  *
  * Les champs d'état partent tous de 0xFFFFFFFF, la valeur d'une flash effacée : on peut y passer des
  * bits de 1 à 0 un par un, sans effacement, donc sans risque pour le reste de l'en-tête.
@@ -123,7 +128,10 @@ static inline int fw_image_plausible(const uint8_t *img)
 {
     const uint32_t *v = (const uint32_t *)img;
     const fw_info_t *info = (const fw_info_t *)(img + FW_INFO_OFFSET);
-    return (v[0] & 0xFF000003u) == 0x20000000u && (v[1] & 1u) && v[1] >= FW_APP_BASE &&
+    /* Pile en RAM, où qu'elle soit (0x20000000 à 0x3FFFFFFF : DTCM, AXI, SRAM D2 et D3). Cette règle
+     * est dans le chargeur, donc définitive : une future version ne doit pas pouvoir être refusée
+     * pour avoir déplacé sa pile. */
+    return (v[0] & 0xE0000003u) == 0x20000000u && (v[1] & 1u) && v[1] >= FW_APP_BASE &&
            v[1] < FW_APP_BASE + FW_APP_MAX && info->magic == FW_INFO_MAGIC;
 }
 
