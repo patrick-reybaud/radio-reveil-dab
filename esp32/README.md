@@ -125,7 +125,10 @@ esptool.py -p /dev/cu.usbserial-0001 -b 460800 erase_flash
 idf.py -p /dev/cu.usbserial-0001 -b 460800 flash
 ```
 
-Elle repart sans appairage, sans réseau Wi-Fi et sans clé de replay : à refaire depuis la radio
+Une carte qui porte déjà le modem se met à jour par `flash` seul, sans `erase_flash` : appairages
+et réseau Wi-Fi sont gardés (fait le 18/12/2026 sur la première carte, 0.4.0 vers 0.5.0).
+
+Une carte effacée repart sans appairage, sans réseau Wi-Fi et sans clé de replay : à refaire depuis la radio
 (écran Bluetooth, page de mise à jour ou commande `WIFI`, `tools/replay_key.py`).
 
 ## Revenir au micrologiciel précédent
@@ -133,7 +136,10 @@ Elle repart sans appairage, sans réseau Wi-Fi et sans clé de replay : à refai
 La mémoire flash de chaque carte a été copiée avant son premier chargement (4 Mo, fichiers gardés
 hors du dépôt : ceux des cartes MAPA contiennent leurs réglages) :
 
-- première carte (micrologiciel MAPA) : `../outputs/esp32_audiokit_sauvegarde_2026-12-07.bin` ;
+- première carte (adresse finissant par 1a:98, micrologiciel MAPA à l'origine) :
+  `../outputs/esp32_audiokit_sauvegarde_2026-12-07.bin` ; son état en modem 0.4.0, appairages et
+  réseau Wi-Fi compris, juste avant le passage en 0.5.0 :
+  `../outputs/esp32_1a98_flash_avant_2026-12-18.bin` ;
 - carte à l'adresse finissant par 4a:98 (nœud MAPA, modem depuis le 18/12/2026) :
   `../outputs/esp32_4a98_flash_avant_2026-12-18.bin` ;
 - carte à l'adresse finissant par cc:d8 (neuve, démonstration d'usine `play_mp3`, modem depuis le
