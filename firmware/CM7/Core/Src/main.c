@@ -62,7 +62,10 @@ int main(void)
     printf("\n\nRadio-réveil " FW_VERSION " (" __DATE__ " " __TIME__ "), SYSCLK %lu MHz\n",
            (unsigned long)(HAL_RCC_GetSysClockFreq() / 1000000));
 
-    xTaskCreate(main_task, "main", 2048, NULL, 3, NULL);
+    /* 16 Ko : LVGL, toute l'interface, la console et l'entrée en veille passent par cette pile.
+     * Mesuré le 18/12/2026 avec 8 Ko : 2,2 Ko de marge après quelques écrans et un arrêt complet,
+     * sans diaporama. Le tas en a la place (186 Ko libres au démarrage, 125 pour le décodeur). */
+    xTaskCreate(main_task, "main", 4096, NULL, 3, NULL);
     vTaskStartScheduler();
     Error_Handler();
 }

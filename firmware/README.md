@@ -19,7 +19,11 @@ cmake -B build -G Ninja && ninja -C build    # build/radio_reveil.elf (~950 Ko d
 ../tools/fbdump.sh ecran.png                 # copie d'écran : lit le framebuffer par SWD
 ```
 
-**Options de la puce**, réglées une fois avec `STM32_Programmer_CLI -c port=SWD -ob ...` :
+**Options de la puce**, réglées une fois par carte avec
+`STM32_Programmer_CLI -c port=SWD mode=UR reset=HWrst -ob BCM4=0 FZ_IWDG_SDBY=0`. Sans la connexion
+sous reset (`mode=UR`), le micrologiciel d'origine de la carte fait échouer l'écriture. L'outil est
+dans STM32CubeIDE ou dans `~/Library/Application Support/stm32cube/bundles/programmer/` (extension
+STM32Cube de VS Code). Une carte neuve s'enregistre ensuite dans `scripts/flash/probes.tsv`.
 
 | Option | Valeur | Pourquoi |
 |---|---|---|
