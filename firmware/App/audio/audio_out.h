@@ -39,6 +39,13 @@ void audio_out_overlay_volume(uint8_t volume);
 /* Son de touche, mixé par-dessus le son en cours */
 void audio_out_click(void);
 
+/* Recopie de ce qui est joué (enceinte Bluetooth) : `fn` reçoit, dans l'interruption DMA, chaque
+ * bloc de trames stéréo à 48 kHz, sons superposés compris, sans le son des touches, avec un gain
+ * plus doux que celui du haut-parleur (l'enceinte a son propre volume). NULL arrête la recopie. */
+void audio_out_tap(void (*fn)(const int16_t *frames, uint32_t n));
+/* Coupe le haut-parleur du poste (le son continue vers la recopie) */
+void audio_out_mute_internal(bool mute);
+
 /* Coupe le codec (veille) / le rallume */
 void audio_out_power(bool on);
 

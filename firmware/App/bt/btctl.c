@@ -1,0 +1,231 @@
+#include "btctl.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "app.h"
+#include "btaudio.h"
+#include "audio_out.h"
+#include "btlink.h"
+#include "btspk.h"
+#include "log.h"
+#include "task.h"
+
+/* État écrit par la tâche de liaison (événements du modem), lu par la tâche UI : copié sous
+ * section critique, il est petit. */
+static btctl_status_t st;
+static btctl_device_t found[BTCTL_FOUND_MAX];
+static int n_found;
+static bool muted;
+
+#define LOCK() taskENTER_CRITICAL()
+#define UNLOCK() taskEXIT_CRITICAL()
+
+void btctl_get(btctl_status_t *out)
+{
+    LOCK();
+    *out = st;
+    UNLOCK();
+    /* le son qui arrive fait foi, même si l'événement de lecture s'est perdu */
+    if (out->phone && btaudio_active())
+        out->phone_playing = true;
+}
+
+int btctl_found_list(btctl_device_t *out, int max)
+{
+    LOCK();
+    int n = n_found < max ? n_found : max;
+    memcpy(out, found, sizeof(btctl_device_t) * (size_t)n);
+    UNLOCK();
+    /* les plus proches d'abord (tri par insertion, la liste est courte) */
+    for (int i = 1; i < n; i++) {
+        btctl_device_t d = out[i];
+        int j = i - 1;
+        while (j >= 0 && out[j].rssi < d.rssi) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = d;
+    }
+    return n;
+}
+
+void btctl_scan(bool on)
+{
+    if (on) {
+        LOCK();
+        n_found = 0;
+        st.found = 0;
+        st.scanning = true;
+        st.seq++;
+        UNLOCK();
+    }
+    btlink_send(on ? "SCAN ON" : "SCAN OFF");
+}
+
+void btctl_speaker_connect(const char *addr, const char *name)
+{
+    char m[48];
+    /* le message est limité à 47 octets : le nom est tronqué au besoin */
+    snprintf(m, sizeof m, "SPK CONNECT %s %s", addr, name ? name : "");
+    LOCK();
+    st.speaker = BTCTL_SPK_CONNECTING;
+    snprintf(st.speaker_name, sizeof st.speaker_name, "%s", name && name[0] ? name : addr);
+    st.scanning = false;
+    st.seq++;
+    UNLOCK();
+    btlink_send("SCAN OFF");
+    btlink_send(m);
+}
+
+void btctl_speaker_disconnect(void)
+{
+    btlink_send("SPK OFF");
+}
+
+void btctl_phone_disconnect(void)
+{
+    btlink_send("SINK DISCONNECT");
+}
+
+void btctl_player(const char *key)
+{
+    char m[24];
+    snprintf(m, sizeof m, "AVRC %s", key);
+    btlink_send(m);
+}
+
+/* ---------------------------------------------------------------- événements du modem */
+
+static void set_name(char *dst, const char *src)
+{
+    snprintf(dst, BTCTL_NAME_MAX, "%s", src);
+}
+
+static void on_found(const char *args)
+{
+    /* « <adresse> <rssi> <nom éventuel> » */
+    char addr[18];
+    int rssi = 0, used = 0;
+    if (sscanf(args, "%17s %d %n", addr, &rssi, &used) < 2)
+        return;
+    const char *name = used ? args + used : "";
+    int i;
+    for (i = 0; i < n_found; i++)
+        if (!strcmp(found[i].addr, addr))
+            break;
+    if (i == n_found) {
+        if (n_found == BTCTL_FOUND_MAX)
+            return;
+        n_found++;
+        memset(&found[i], 0, sizeof found[i]);
+        snprintf(found[i].addr, sizeof found[i].addr, "%s", addr);
+    }
+    found[i].rssi = (int8_t)rssi;
+    if (name[0])
+        set_name(found[i].name, name);
+    st.found = (uint8_t)n_found;
+}
+
+void btctl_event(const char *m)
+{
+    LOCK();
+    st.seq++;
+    if (!strncmp(m, "HELLO", 5)) {
+        st.modem = true;
+    } else if (!strncmp(m, "BT ON ", 6)) {
+        set_name(st.local_name, m + 6);
+    } else if (!strcmp(m, "MODE SINK") || !strcmp(m, "SPK OFF")) {
+        st.speaker = BTCTL_SPK_NONE;
+        st.speaker_name[0] = 0;
+    } else if (!strncmp(m, "MODE SPK", 8)) {
+        /* ancien modem : en émetteur, il ne tient plus le téléphone */
+        st.speaker = BTCTL_SPK_CONNECTING;
+        st.phone = st.phone_playing = false;
+    } else if (!strncmp(m, "SPK CONNECTING", 14) || !strcmp(m, "SPK LOST")) {
+        st.speaker = BTCTL_SPK_CONNECTING;
+    } else if (!strncmp(m, "SPK ON", 6)) {
+        st.speaker = BTCTL_SPK_ON;
+    } else if (!strncmp(m, "SPK WAIT", 8)) {
+        st.speaker = BTCTL_SPK_WAIT;
+    } else if (!strncmp(m, "SPK NAME ", 9)) {
+        if (m[9])
+            set_name(st.speaker_name, m + 9);
+    } else if (!strncmp(m, "SPK FAIL", 8)) {
+        /* « SPK FAIL » : injoignable ; « SPK FAIL BUSY » : elle sert déjà un autre appareil */
+        st.speaker = BTCTL_SPK_NONE;
+        st.fail_busy = !strcmp(m + 8, " BUSY");
+        st.fail_seq++;
+    } else if (!strncmp(m, "SINK ON", 7)) {
+        st.phone = true;
+        st.phone_playing = false;
+        set_name(st.phone_name, "Téléphone");
+    } else if (!strncmp(m, "SINK NAME ", 10)) {
+        set_name(st.phone_name, m + 10);
+    } else if (!strncmp(m, "PAIRED ", 7)) {
+        if (!st.phone)
+            set_name(st.phone_name, m + 7);
+    } else if (!strcmp(m, "SINK OFF")) {
+        st.phone = st.phone_playing = false;
+        btaudio_phone_paused(false);
+        st.title[0] = st.artist[0] = st.album[0] = 0;
+    } else if (!strncmp(m, "META ", 5) && m[5] && m[6] == ' ') {
+        /* « META T <titre> », « META A <artiste> », « META B <album> », « META STATE PLAY » */
+        char *dst = m[5] == 'T' ? st.title : m[5] == 'A' ? st.artist : m[5] == 'B' ? st.album : NULL;
+        if (dst)
+            snprintf(dst, BTCTL_META_MAX, "%s", m + 7);
+    } else if (!strcmp(m, "META STATE PLAY")) {
+        st.phone_playing = true;
+        btaudio_phone_paused(false);
+    } else if (!strcmp(m, "META STATE PAUSE")) {
+        st.phone_playing = false;
+        btaudio_phone_paused(true);
+    } else if (!strcmp(m, "SINK PLAY")) {
+        st.phone_playing = true;
+        btaudio_phone_paused(false);
+    } else if (!strcmp(m, "SINK PAUSE")) {
+        st.phone_playing = false;
+        btaudio_phone_paused(true);
+    } else if (!strncmp(m, "FOUND ", 6)) {
+        on_found(m + 6);
+    } else if (!strcmp(m, "SCAN OFF")) {
+        st.scanning = false;
+    } else if (!strcmp(m, "SCAN ON")) {
+        st.scanning = true;
+    }
+    UNLOCK();
+}
+
+void btctl_link(bool up)
+{
+    LOCK();
+    st.modem = up;
+    if (!up) {
+        st.phone = st.phone_playing = false;
+        st.scanning = false;
+    }
+    st.seq++;
+    UNLOCK();
+    if (up)
+        btlink_send("MODE");   /* le modem redit son rôle : enceinte ou téléphone */
+}
+
+bool btctl_speaker_on(void)
+{
+    return st.modem && st.speaker == BTCTL_SPK_ON;
+}
+
+void btctl_tick(void)
+{
+    /* Enceinte en marche : le haut-parleur du poste se tait, sauf pendant un réveil (l'enceinte
+     * peut être éteinte ou hors de portée : la sonnerie doit s'entendre). */
+    bool mute = btctl_speaker_on() && app_mode() != APP_RINGING;
+    if (mute != muted) {
+        muted = mute;
+        audio_out_mute_internal(mute);
+        LOG("bt", "haut-parleur du poste %s", mute ? "coupé (enceinte Bluetooth)" : "rétabli");
+    }
+    btspk_enable(btctl_speaker_on());
+}

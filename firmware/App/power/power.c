@@ -3,8 +3,10 @@
 #include "FreeRTOS.h"
 #include "app.h"
 #include "audio_out.h"
+#include "btlink.h"
 #include "clock.h"
 #include "display.h"
+#include "fwupdate.h"
 #include "i2c_bus.h"
 #include "log.h"
 #include "main.h"
@@ -139,8 +141,17 @@ uint32_t power_test_wut(void)
     return wake_reason;
 }
 
+/* Éteint le modem Bluetooth et attend qu'il le soit (3 s au plus) : écran éteint ou essai, personne
+ * n'attend l'interface. power_poll() le rallume dès que plus aucune veille n'est demandée. */
+static void modem_off_wait(void)
+{
+    for (int i = 0; i < 300 && !btlink_suspend(); i++)
+        vTaskDelay(pdMS_TO_TICKS(10));
+}
+
 uint32_t power_sleep_once(void)
 {
+    modem_off_wait();
     uint32_t why = stop_once(false);
     awake_since = xTaskGetTickCount();
     return why;
@@ -277,6 +288,7 @@ static bool button_held(uint32_t ms)
 static void deep_off(void)
 {
     LOG("power", "arrêt complet");
+    btlink_suspend();    /* le modem s'éteint pendant que la radio s'arrête */
     for (int i = 0; i < 40; i++) {
         radio_status_t rs;
         radio_get_status(&rs);
@@ -284,6 +296,7 @@ static void deep_off(void)
             break;
         vTaskDelay(pdMS_TO_TICKS(50));
     }
+    modem_off_wait();
     audio_out_power(false);
     display_off();
     /* Bouton relâché et stable depuis 300 ms : sinon les rebonds du relâchement (fronts
@@ -316,25 +329,41 @@ static void deep_off(void)
 
 void power_poll(void)
 {
-    if (!request)
+    if (!request) {
+        btlink_resume();     /* sans effet si le modem est déjà allumé */
+        return;
+    }
+    /* Endormie ou arrêtée, la radio ne reçoit plus rien du modem. Fichier en cours de réception,
+     * installation imminente ou nouvelle version pas encore confirmée : la demande attend. */
+    if (fwupdate_busy())
         return;
     if (request == 2) {
         request = 0;
+        if (fwupdate_key()[0])
+            fwupdate_mode(false);    /* arrêt complet : le mode mise à jour s'arrête avec la radio */
         deep_off();
         return;
     }
-    /* La veille n'a de sens qu'en mode veille de l'application ; si la radio travaille
-     * (pré-démarrage d'un réveil, remise à l'heure), on attend qu'elle ait fini. */
-    if (app_mode() != APP_STANDBY) {
+    /* La veille n'a de sens qu'en mode veille de l'application, et tant que personne ne touche
+     * l'écran. Si la radio travaille (remise à l'heure), on attend qu'elle ait fini. */
+    if (!app_low_power_wanted()) {
         request = 0;
         return;
     }
+    /* Mode mise à jour lancé : pas de veille, le modem doit pouvoir passer un fichier. (Fenêtre
+     * ouverte, l'interface entretient de toute façon l'activité : ceci couvre la console.) */
+    if (fwupdate_hold())
+        return;
     radio_status_t rs;
     radio_get_status(&rs);
     if (rs.state != RADIO_OFF && rs.state != RADIO_ERROR)
         return;
     /* Laisser l'interface finir de dessiner après un réveil (changement de minute) */
     if (xTaskGetTickCount() - awake_since < pdMS_TO_TICKS(120))
+        return;
+    /* Le modem Bluetooth dort en même temps que la radio. Son arrêt prend jusqu'à 1,5 s la première
+     * fois : l'interface tourne pendant ce temps, et un toucher annule la veille. */
+    if (!btlink_suspend())
         return;
 
     static bool announced;

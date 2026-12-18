@@ -130,13 +130,25 @@ set(APP_SRC
   ${APP}/power/power.c
   ${APP}/drivers/input.c
   ${APP}/drivers/shell.c
+  ${APP}/bt/btlink.c
+  ${APP}/bt/fwupdate.c
+  ${APP}/bt/btaudio.c
+  ${APP}/bt/btctl.c
+  ${APP}/bt/btspk.c
+  ${APP}/bt/resample.c
+  ${APP}/replay/rpchan.c
+  ${APP}/replay/rpcat.c
+  ${APP}/replay/rpplayer.c
   ${APP}/app/app.c
   ${UI_SRC}
 )
 
 add_executable(radio_reveil ${APP_SRC})
 target_include_directories(radio_reveil PRIVATE ${APP}/radio ${APP}/audio ${APP}/dab ${APP}/storage ${APP}/clock
-  ${APP}/app ${APP}/ui ${APP}/power)
+  ${APP}/app ${APP}/ui ${APP}/power ${APP}/bt ${APP}/replay ${MW}/Third_Party/minimp3)
+# Grandes zones du replay en SDRAM
+set_source_files_properties(${APP}/replay/rpcat.c PROPERTIES
+  COMPILE_DEFINITIONS "RP_BIG=__attribute__((section(\".sdram\")))")
 target_link_libraries(radio_reveil PRIVATE faad fonts vendor)
 target_compile_options(radio_reveil PRIVATE ${MCU_FLAGS} -ffunction-sections -fdata-sections
   -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation $<$<COMPILE_LANGUAGE:ASM>:-x assembler-with-cpp>)
@@ -149,3 +161,15 @@ target_link_libraries(radio_reveil PRIVATE ${MW}/ST/STM32_Audio/Addons/PDM/Lib/l
 add_custom_command(TARGET radio_reveil POST_BUILD
   COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:radio_reveil> ${CMAKE_BINARY_DIR}/radio_reveil.bin
   COMMAND ${CMAKE_SIZE} $<TARGET_FILE:radio_reveil>)
+
+# --- Chargeur de démarrage : premier secteur de la flash, installe les mises à jour reçues sans fil
+# (boot/boot.c). À programmer une fois par la sonde ; il n'est jamais réécrit ensuite.
+add_executable(boot CM7/startup_stm32h747xx.s CM7/Core/Src/system_stm32h7xx.c boot/boot.c)
+target_include_directories(boot PRIVATE ${APP}/bt)
+target_link_libraries(boot PRIVATE vendor)
+target_compile_options(boot PRIVATE ${MCU_FLAGS} -Os -ffunction-sections -fdata-sections
+  -Wall -Wextra -Wno-unused-parameter $<$<COMPILE_LANGUAGE:ASM>:-x assembler-with-cpp>)
+target_link_options(boot PRIVATE ${MCU_FLAGS}
+  -T${CMAKE_CURRENT_SOURCE_DIR}/boot/boot.ld
+  -Wl,--gc-sections -Wl,-Map=${CMAKE_BINARY_DIR}/boot.map -Wl,--print-memory-usage
+  --specs=nano.specs --specs=nosys.specs -Wl,--no-warn-rwx-segments)

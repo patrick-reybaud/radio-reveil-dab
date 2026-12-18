@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuner 1975 · mise à jour</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:0 auto;padding:20px;background:#111;color:#eee}
+h1{font-size:1.4rem}h2{font-size:1.05rem;margin:1.6rem 0 .4rem;border-top:1px solid #444;padding-top:1rem}
+input,button{font:inherit;padding:.45rem .6rem;border-radius:8px;border:1px solid #666;background:#222;color:#eee}
+input[type=text],input[type=password]{width:100%;box-sizing:border-box;margin:.2rem 0 .6rem}
+button{cursor:pointer;background:#2a5;border-color:#2a5;color:#fff}button:disabled{background:#444;border-color:#444}
+progress{width:100%;height:1rem}.s{color:#aaa;font-size:.9rem}#etat{white-space:pre-line}
+</style></head><body>
+<h1>Tuner 1975 · mise à jour</h1>
+<p class="s" id="etat">Lecture de l'état…</p>
+<label>Clé affichée sur l'écran de la radio<input type="text" id="cle" inputmode="numeric" autocomplete="off"></label>
+
+<h2>Micrologiciel de la radio</h2>
+<p class="s">Fichier <code>radio_reveil.bin</code>. La radio le vérifie, redémarre et l'installe en une vingtaine de secondes, écran éteint.</p>
+<input type="file" id="f-radio" accept=".bin"> <button onclick="envoyer('radio')">Envoyer à la radio</button>
+
+<h2>Micrologiciel du modem Bluetooth (ESP32)</h2>
+<p class="s">Fichier <code>bt_modem.bin</code>. Le modem redémarre sur la nouvelle version, et revient à l'ancienne si elle ne démarre pas.</p>
+<input type="file" id="f-esp32" accept=".bin"> <button onclick="envoyer('esp32')">Envoyer au modem</button>
+
+<p><progress id="barre" value="0" max="1"></progress></p>
+<p id="msg"></p>
+
+<h2>Réseau Wi-Fi de la maison</h2>
+<p class="s">Facultatif. Une fois enregistré, le mode mise à jour rejoint aussi ce réseau, et la page s'ouvre à l'adresse affichée par la radio.</p>
+<label>Nom du réseau<input type="text" id="ssid" autocomplete="off"></label>
+<label>Mot de passe<input type="password" id="pass" autocomplete="off"></label>
+<button onclick="wifi()">Enregistrer</button>
+<script>
+const $=i=>document.getElementById(i);
+function dire(t){$('msg').textContent=t}
+async function etat(){try{const r=await fetch('/status');const s=await r.json();
+ $('etat').textContent='Modem '+s.modem+' · radio '+(s.lien?'reliée':'non reliée')+(s.ip?' · réseau '+s.ssid+' : '+s.ip:'')+
+ (s.total?'\n'+s.quoi+' : '+Math.round(100*s.fait/s.total)+' %':'')+(s.msg?'\n'+s.msg:'');}catch(e){}}
+setInterval(etat,2000);etat();
+function envoyer(quoi){const f=$('f-'+quoi).files[0];if(!f){dire('Choisissez un fichier.');return}
+ const x=new XMLHttpRequest();x.open('POST','/'+quoi);x.setRequestHeader('X-Update-Key',$('cle').value.trim());
+ x.upload.onprogress=e=>{$('barre').max=e.total;$('barre').value=e.loaded};
+ x.onload=()=>dire(x.responseText);x.onerror=()=>dire('Connexion perdue.');
+ dire('Envoi en cours…');x.send(f)}
+async function wifi(){const r=await fetch('/wifi',{method:'POST',headers:{'X-Update-Key':$('cle').value.trim()},
+ body:'ssid='+encodeURIComponent($('ssid').value)+'&pass='+encodeURIComponent($('pass').value)});dire(await r.text())}
+</script></body></html>

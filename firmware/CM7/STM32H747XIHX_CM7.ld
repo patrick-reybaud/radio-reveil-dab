@@ -2,6 +2,8 @@
  *
  * Le M4 ne démarre pas (option BCM4 = 0) : le M7 dispose de la flash jusqu'aux deux
  * derniers secteurs de la banque 2, réservés au stockage des réglages (App/storage).
+ * Le premier secteur (128 Kio) est celui du chargeur de démarrage (boot/), qui installe les
+ * mises à jour reçues sans fil : l'application commence à 0x08020000 (App/bt/fw_stage.h).
  */
 ENTRY(Reset_Handler)
 
@@ -10,7 +12,7 @@ _Min_Stack_Size = 0x2000;   /* pile principale (init + interruptions) */
 
 MEMORY
 {
-  FLASH   (rx)  : ORIGIN = 0x08000000, LENGTH = 1792K
+  FLASH   (rx)  : ORIGIN = 0x08020000, LENGTH = 1664K
   STORAGE (r)   : ORIGIN = 0x081C0000, LENGTH = 256K
   DTCM    (xrw) : ORIGIN = 0x20000000, LENGTH = 128K
   ITCM    (xrw) : ORIGIN = 0x00000000, LENGTH = 64K
@@ -31,6 +33,8 @@ SECTIONS
   {
     . = ALIGN(4);
     KEEP(*(.isr_vector))
+    . = 0x400;            /* FW_INFO_OFFSET : carte d'identité de l'image */
+    KEEP(*(.fw_info))
     . = ALIGN(4);
   } >FLASH
 
@@ -129,6 +133,9 @@ SECTIONS
     . = ALIGN(4);
     _edata = .;
   } >RAM AT> FLASH
+  /* Fin de l'image en flash : .data est la dernière section chargée. fwupdate.c s'en sert pour
+   * sauvegarder la version en place. */
+  __image_end = LOADADDR(.data) + SIZEOF(.data);
 
   . = ALIGN(4);
   .bss :

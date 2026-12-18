@@ -9,5 +9,7 @@ extern bool sim_verbose;
 uint8_t sim_backlight(void);
 /* Radio simulée sans délais (captures d'écran). */
 void radio_sim_fast(bool fast);
+/* Lance une émission en replay selon SIM_REPLAY (captures d'écran) */
+void replay_sim_start(void);
 
 #endif

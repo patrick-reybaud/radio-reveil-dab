@@ -222,9 +222,16 @@ rester muet. Le chien de garde (IWDG) est actif en permanence.
   connecteur Arduino ou STMod+ (à vérifier dans UM2411, car SAI1 est pris par le WM8994).
   Le code audio passe par des interfaces `audio_source` et `audio_sink`.
 - Le M4 pourra piloter le module BT, en communiquant avec le M7 par mémoire partagée et HSEM.
-- **Étude de câblage du 7/12/2026** (ESP32-Audio-Kit relié par un shield Arduino et une nappe ;
-  UART8 seul, audio en trames SBC) : voir [BLUETOOTH_ESP32.md](BLUETOOTH_ESP32.md). Proposition,
-  pas encore validée.
+- **Étude de câblage et premier essai du 7/12/2026** (ESP32-Audio-Kit relié par un shield Arduino ;
+  bus SPI5 vers la barrette 2×7 de l'Audio Kit, son non compressé dans les deux sens) : voir
+  [BLUETOOTH_ESP32.md](BLUETOOTH_ESP32.md). Liaison validée dans les deux sens, son du téléphone
+  vers la radio, mise à jour sans fil des deux cartes (chargeur de démarrage `firmware/boot`,
+  mode mise à jour Wi-Fi du modem). Micrologiciels : `firmware/App/bt` et `esp32/`.
+- **Alimentations et shield** (7/12/2026) : câblage général du 12 V, du 5 V et du 3,3 V, et
+  schéma de principe du shield (borniers, interrupteur du 12 V de l'ampli sur D8, 5 V de la
+  Discovery, 3,3 V et liaison série de l'ESP32) : voir
+  [cablage_shield_alimentation.html](cablage_shield_alimentation.html). Projet KiCad du shield
+  (schéma et circuit routé, 8/12/2026) : [`hardware/shield_discovery/`](../hardware/shield_discovery/README.md).
 
 ---
 
@@ -259,7 +266,8 @@ dans [`sim/`](../sim/README.md).
 | 7 | Réveils : moteur d'alarmes, snooze, montée progressive, sonnerie de secours, minuteur de cuisine | Réveil fiable | Fait (logique testée sur Mac) ; à essayer sur une vraie nuit |
 | 8 | Écoute différée : tampon SDRAM, pause, direct, interface | Pause et reprise | Fait |
 | 9 | Énergie : états, bouton Wakeup, Stop, Standby, coupure de VBUS, chien de garde | Consommation mesurée dans chaque état | Veille Stop, arrêt complet (Stop, écran en sommeil, réveil par Wakeup ou alarme RTC ; le Standby s'est révélé inutilisable avec le M4 arrêté), coupure du VBUS et chien de garde faits. Restent : ULPM (désactivé), mesure au cavalier IDD. |
-| 10 | Bluetooth : module, UART + I2S, A2DP sink et source, routage audio | Musique du téléphone et enceinte BT | À faire |
+| 10 | Bluetooth : module, UART + I2S, A2DP sink et source, routage audio | Musique du téléphone et enceinte BT | Fait : [`BLUETOOTH_ESP32.md`](BLUETOOTH_ESP32.md) |
+| 11 | Replay des émissions de Radio France par le Wi-Fi du modem | Depuis le direct de France Inter, réécouter une émission passée | Écrit et essayé sur Mac le 16 décembre 2026, **pas encore sur les cartes** : [`REPLAY_WIFI.md`](REPLAY_WIFI.md) |
 
 ## 11. Points à vérifier et risques
 

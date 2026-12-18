@@ -35,10 +35,20 @@ static int32_t ppm_now;
 static float integ;
 static bool running;
 
-/* Son de touche : « tic » de 12 ms à 2 kHz amorti, mixé par-dessus la sortie, à niveau fixe */
+/* Son de touche : « tic » de 12 ms à 2 kHz amorti, mixé par-dessus la sortie, à niveau fixe
+ * (crête CLICK_AMPL ≈ -30 dBFS : discret, mais audible même radio au minimum) */
 #define CLICK_FRAMES 576
+#define CLICK_AMPL 1100.0f
 static int16_t click_wave[CLICK_FRAMES];
 static volatile uint32_t click_pos = CLICK_FRAMES;
+
+/* Recopie vers l'enceinte Bluetooth et silence du haut-parleur du poste (btspk.c, btctl.c).
+ * La recopie a son propre gain, plus doux que celui du haut-parleur : l'enceinte a son volume à
+ * elle, et la courbe du poste (-50 dB à 0 dB) la laissait presque muette à mi-volume. */
+static void (*volatile tap_fn)(const int16_t *, uint32_t);
+static volatile bool mute_internal;
+static volatile int32_t tap_gain_target, tap_gain_cur;   /* Q15 */
+static int16_t tap_buf[DMA_FRAMES * 2];
 
 HAL_StatusTypeDef MX_SAI1_ClockConfig(SAI_HandleTypeDef *hsai, uint32_t SampleRate)
 {
@@ -87,16 +97,29 @@ static void fill(int16_t *dst)
         gt >>= 2;   /* la radio s'efface (-12 dB) sous le son superposé */
     /* rampe de gain sur la moitié de tampon (pas de clic) */
     int32_t step = (gt - g) / DMA_FRAMES;
+    void (*fn)(const int16_t *, uint32_t) = tap_fn;
+    int32_t tg = tap_gain_cur, tgt = tap_gain_target;
+    if (ov_n)
+        tgt >>= 2;
+    int32_t tstep = (tgt - tg) / DMA_FRAMES;
     uint32_t rd = ring_rd;
     for (uint32_t i = 0; i < n; i++) {
         const int16_t *s = &ring[(rd % RING_FRAMES) * 2];
         dst[2 * i] = (int16_t)((s[0] * g) >> 15);
         dst[2 * i + 1] = (int16_t)((s[1] * g) >> 15);
+        if (fn) {
+            tap_buf[2 * i] = (int16_t)((s[0] * tg) >> 15);
+            tap_buf[2 * i + 1] = (int16_t)((s[1] * tg) >> 15);
+            tg += tstep;
+        }
         rd++;
         g += step;
     }
     ring_rd = rd;
     gain_cur = gt;
+    tap_gain_cur = tgt;
+    if (fn && n < DMA_FRAMES)
+        memset(&tap_buf[2 * n], 0, (DMA_FRAMES - n) * 4);
     /* mixage du son de touche (après le volume : audible même radio au minimum) */
     uint32_t cp = click_pos;
     for (uint32_t i = 0; i < n && cp < CLICK_FRAMES; i++, cp++) {
@@ -122,8 +145,29 @@ static void fill(int16_t *dst)
         int32_t l = dst[2 * i] + ((o[0] * og) >> 15), r = dst[2 * i + 1] + ((o[1] * og) >> 15);
         dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
         dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+        if (fn) {   /* sonneries et minuteur partent aussi vers l'enceinte */
+            l = tap_buf[2 * i] + ((o[0] * og) >> 15);
+            r = tap_buf[2 * i + 1] + ((o[1] * og) >> 15);
+            tap_buf[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+            tap_buf[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+        }
     }
     ov_rd = orr;
+
+    if (fn)
+        fn(tap_buf, DMA_FRAMES);   /* sans le son des touches : il n'a de sens que dans le poste */
+    if (mute_internal)
+        memset(dst, 0, DMA_FRAMES * 4);
+}
+
+void audio_out_tap(void (*fn)(const int16_t *frames, uint32_t n))
+{
+    tap_fn = fn;
+}
+
+void audio_out_mute_internal(bool mute)
+{
+    mute_internal = mute;
 }
 
 void BSP_AUDIO_OUT_HalfTransfer_CallBack(uint32_t Instance)
@@ -215,7 +259,7 @@ bool audio_out_init(void)
 {
     for (int i = 0; i < CLICK_FRAMES; i++) {
         float t = (float)i / 48000.0f;
-        click_wave[i] = (int16_t)(3500.0f * expf(-t * 400.0f) * sinf(2.0f * 3.14159265f * 2000.0f * t));
+        click_wave[i] = (int16_t)(CLICK_AMPL * expf(-t * 400.0f) * sinf(2.0f * 3.14159265f * 2000.0f * t));
     }
     ring_rd = ring_wr = 0;
     i2c_bus_lock();
@@ -284,6 +328,10 @@ void audio_out_flush(void)
 void audio_out_volume(uint8_t volume)
 {
     gain_target = volume_gain(volume);
+    /* enceinte Bluetooth : -25 dB à 0 dB au lieu de -50 dB à 0 dB */
+    if (volume > 100)
+        volume = 100;
+    tap_gain_target = volume ? (int32_t)(32767.0f * powf(10.0f, (float)(volume - 100) * 0.25f / 20.0f)) : 0;
 }
 
 /* Régulateur PI sur le retard total, filtré (il varie d'une superframe, 120 ms, à chaque

@@ -59,4 +59,8 @@ int64_t app_alarm_next_utc(const alarm_t *alarm, int64_t after);
 /* Activité utilisateur (toucher, joystick) : réveille l'éclairage en veille. */
 void app_user_activity(void);
 
+/* La basse consommation demandée (platform_low_power) est-elle toujours voulue ? Non dès qu'on
+ * touche l'écran ou qu'un réveil se prépare. */
+bool app_low_power_wanted(void);
+
 #endif

@@ -3,8 +3,8 @@
  *   radio_sim                                  interactif
  *   radio_sim --screenshot <écran> <f.png>     capture sans fenêtre (voir ui_show_by_name)
  *
- * Variables de la capture : SIM_TIMER=<s> lance le minuteur ; SIM_TOAST=<texte> affiche une
- * notification ; SIM_TAP=x,y[;x,y…] touche l'écran puis
+ * Variables de la capture : SIM_SID=F201 écoute cette station ; SIM_TIMER=<s> lance le minuteur ; SIM_TOAST=<texte> affiche une
+ * notification ; SIM_LIVE=1 laisse la radio en direct (écran « radio », sinon en pause) ; SIM_TAP=x,y[;x,y…] touche l'écran puis
  * SIM_SHOTS=t1,t2,… (ms après le toucher) enregistre une série <f>_<t>.png au lieu d'une image.
  *
  * Clavier : flèches = joystick, Entrée = centre, W = bouton Wakeup (Maj+W = appui long),
@@ -140,6 +140,9 @@ static int screenshot(const char *name, const char *path)
         app_timer_start((uint32_t)atoi(getenv("SIM_TIMER")));
     if (strcmp(name, "standby") != 0) {
         app_radio_on();
+        if (getenv("SIM_SID"))      /* station à écouter, en hexadécimal */
+            app_play_station((uint16_t)strtol(getenv("SIM_SID"), NULL, 16));
+        replay_sim_start();
         run_for(300);
     }
     if (!strcmp(name, "ringing"))
@@ -152,7 +155,7 @@ static int screenshot(const char *name, const char *path)
         fprintf(stderr, "écran inconnu : %s\n", name);
         return 2;
     }
-    if (!strcmp(name, "radio")) {
+    if (!strcmp(name, "radio") && !getenv("SIM_LIVE")) {
         radio_pause();
         run_for(1200);
     }

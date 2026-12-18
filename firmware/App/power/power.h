@@ -6,6 +6,11 @@
  *    le tactile et le joystick le réveillent aussitôt.
  *  - Arrêt complet (appui long sur Wakeup) : écran, radio et codec coupés, processeur en Stop ;
  *    seuls le bouton Wakeup et l'alarme RTC (90 s avant un réveil) le relancent.
+ *  - Dans les deux cas le modem Bluetooth (ESP32) est éteint avant d'entrer en Stop (RST à la masse,
+ *    btlink_suspend) et rallumé au réveil par l'utilisateur ou par l'alarme, pas aux réveils brefs
+ *    du RTC.
+ *  - Ni veille ni arrêt pendant qu'une mise à jour arrive ou qu'une nouvelle version est à l'essai
+ *    (fwupdate_busy) ; pas de veille tant que le mode mise à jour est lancé.
  */
 #ifndef POWER_H
 #define POWER_H

@@ -15,12 +15,15 @@
 
 #include "FreeRTOS.h"
 #include "audio_out.h"
+#include "btaudio.h"
 #include "c100.h"
 #include "clock.h"
 #include "dab.h"
 #include "log.h"
 #include "neaacdec.h"
 #include "queue.h"
+#include "replay.h"
+#include "rpplayer.h"
 #include "semphr.h"
 #include "settings.h"
 #include "slide.h"
@@ -605,6 +608,7 @@ static void audio_task(void *arg)
     int cur_fmt = -1;
     uint32_t frames_per_au = 1920, out_rate = 48000;
     bool prebuffer = true, was_tone = false, was_paused = false;
+    enum { SRC_RADIO, SRC_PHONE, SRC_REPLAY } src = SRC_RADIO;
     uint32_t last_reg = 0;
     dab_pad_init(&pad, &(dab_pad_callbacks_t){on_dls, on_slide, NULL});
 
@@ -628,6 +632,36 @@ static void audio_task(void *arg)
             ts_seek_back(0);
             was_tone = false;
             prebuffer = true;
+        }
+
+        /* Son du téléphone (Bluetooth) ou émission en replay : ils prennent la place de la radio
+         * tant qu'ils durent. La réception DAB continue et remplit le tampon différé. Un téléphone
+         * qui joue pendant un replay passe devant ; le replay attend et reprend où il en était. */
+        int want = btaudio_active() ? SRC_PHONE : replay_audio_active() ? SRC_REPLAY : SRC_RADIO;
+        if (want != SRC_RADIO) {
+            if (src != want) {
+                audio_out_flush();
+                audio_out_regulate(0, 0);
+                audio_out_set_rate(48000);
+                src = want;
+                LOG("audio", "source : %s", src == SRC_PHONE ? "Bluetooth" : "replay");
+            }
+            if (src == SRC_PHONE)
+                btaudio_pump();
+            else
+                replay_audio_pump();
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+        if (src != SRC_RADIO) {
+            /* fin du flux : la radio reprend en direct */
+            audio_out_flush();
+            audio_out_regulate(0, 0);
+            audio_out_set_rate(out_rate);
+            ts_seek_back(0);
+            src = SRC_RADIO;
+            prebuffer = true;
+            LOG("audio", "source : radio");
         }
 
         if (new_station) {
@@ -793,12 +827,14 @@ static void send(cmd_type_t t, uint16_t sid, bool reset)
 
 void radio_play(uint16_t sid)
 {
+    replay_stop();
     send(CMD_PLAY, sid, false);
 }
 
 void radio_stop(void)
 {
     tone_on = false;
+    replay_off();
     send(CMD_STOP, 0, false);
 }
 

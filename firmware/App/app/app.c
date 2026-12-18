@@ -559,3 +559,8 @@ void app_user_activity(void)
     st.lp_requested = false;
     st.deep_off = false;
 }
+
+bool app_low_power_wanted(void)
+{
+    return st.mode == APP_STANDBY && st.lp_requested && !st.preroll_active;
+}

@@ -12,9 +12,14 @@
 #include "task.h"
 #include "app.h"
 #include "audio_out.h"
+#include "btaudio.h"
+#include "btlink.h"
+#include "fw_stage.h"
+#include "fwupdate.h"
 #include "input.h"
 #include "power.h"
 #include "radio.h"
+#include "rpplayer.h"
 #include "shell.h"
 #include "stations.h"
 #include "ui.h"
@@ -32,8 +37,16 @@ void system_clock_restore(void)
 static void init_sections(void);
 static void main_task(void *arg);
 
+/* Carte d'identité de l'image, à une position fixe (script de lien) : le chargeur de démarrage
+ * et le modem y reconnaissent un micrologiciel de la radio (fw_stage.h). */
+const fw_info_t fw_info __attribute__((section(".fw_info"), used)) = {FW_INFO_MAGIC, FW_VERSION, __DATE__ " " __TIME__};
+
 int main(void)
 {
+    /* L'application est logée derrière le chargeur de démarrage : sa table des vecteurs n'est
+     * pas au début de la flash, où SystemInit() vient de pointer. */
+    extern const uint32_t g_pfnVectors[];
+    SCB->VTOR = (uint32_t)g_pfnVectors;
     init_sections();
     MPU_Config();
     SCB_EnableICache();
@@ -73,11 +86,15 @@ static void main_task(void *arg)
     lv_init();
     display_lvgl_init();
 
+    replay_init();   /* avant la radio, qui l'arrête quand elle change de station */
     app_init();      /* charge réglages et stations */
     radio_init();
     ui_init();
     input_init();
     shell_init();
+    btaudio_init();
+    fwupdate_init();   /* avant la tâche de liaison : une version à l'essai doit le savoir d'emblée */
+    btlink_init();
     LOG("main", "prêt, %d stations, tas libre %u", stations_count(), (unsigned)xPortGetFreeHeapSize());
 
     TickType_t next_tick = xTaskGetTickCount(), next_input = next_tick, led = next_tick;
@@ -101,6 +118,7 @@ static void main_task(void *arg)
             app_tick();
             ui_tick();
             shell_poll();
+            fwupdate_ui_alive();
             power_kick();
         }
         power_poll();

@@ -339,17 +339,26 @@ static void build_stations(lv_obj_t *tab)
 
 /* --- Diagnostic ---------------------------------------------------------- */
 
+static void maj_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_maj_open();
+}
+
 static void build_info(lv_obj_t *tab)
 {
     lbl_diag_k = ui_label(tab, "", &ui_font_16, UI_COL_DIM);
     lv_obj_set_pos(lbl_diag_k, 0, 0);
-    lv_obj_set_style_text_line_space(lbl_diag_k, 10, 0);
+    lv_obj_set_style_text_line_space(lbl_diag_k, 7, 0);
     lbl_diag_v = ui_label(tab, "", &ui_font_16, UI_COL_TEXT);
     lv_obj_set_pos(lbl_diag_v, 190, 0);
     lv_obj_set_width(lbl_diag_v, ROW_W - 190);
-    lv_obj_set_style_text_line_space(lbl_diag_v, 10, 0);
+    lv_obj_set_style_text_line_space(lbl_diag_v, 7, 0);
     lv_label_set_text(lbl_diag_k, "État\nStation\nFormat\nSignal\nAU décodées\nAU en erreur\n"
                                   "Reed-Solomon\nPertes de synchro\nRécepteur\nLogiciel\nHeure");
+    lv_obj_t *b = ui_btn(tab, LV_SYMBOL_REFRESH "  Mise à jour sans fil", &ui_font_20, maj_cb, NULL);
+    lv_obj_set_size(b, ROW_W, 52);
+    lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 }
 
 static void refresh_info(void)
@@ -408,6 +417,8 @@ lv_obj_t *scr_settings_create(void)
     build_sound(t);
     t = add_tab(UI_SYM_TOWER "  Stations");
     build_stations(t);
+    t = add_tab(LV_SYMBOL_BLUETOOTH "  Bluetooth");
+    ui_bt_build_tab(t, ROW_W);
     t = add_tab(UI_SYM_INFO "  Infos");
     build_info(t);
 
@@ -489,5 +500,7 @@ void scr_settings_refresh(void)
     }
     ui_set_text(lbl_sync, buf);
     if (lv_tabview_get_tab_active(tabview) == 4)
+        ui_bt_refresh_tab();
+    if (lv_tabview_get_tab_active(tabview) == 5)
         refresh_info();
 }

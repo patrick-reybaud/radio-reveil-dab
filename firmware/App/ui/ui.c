@@ -323,7 +323,7 @@ void ui_modal_close(void)
  * titre (menus) ou s'insèrent entre l'heure et la date (veille), sans recouvrir l'écran. */
 #define NOTIF_SHOW_MS 2800
 #define NOTIF_FADE_MS 220
-#define NOTIF_SLOTS 12
+#define NOTIF_SLOTS 14
 
 typedef struct {
     lv_obj_t *scr, *parent, *hide;
@@ -525,6 +525,8 @@ void ui_show(ui_scr_t scr)
     case UI_SCR_ALARMS: scr_alarms_enter(); break;
     case UI_SCR_SETTINGS: scr_settings_enter(); break;
     case UI_SCR_SCAN: scr_scan_enter(); break;
+    case UI_SCR_REPLAY: scr_replay_enter(); break;
+    case UI_SCR_REPLAY_SHOW: scr_replay_show_enter(); break;
     default: break;
     }
     lv_screen_load(screens[scr]);
@@ -599,6 +601,8 @@ void ui_init(void)
     screens[UI_SCR_ALARM_EDIT] = scr_alarm_edit_create();
     screens[UI_SCR_SETTINGS] = scr_settings_create();
     screens[UI_SCR_SCAN] = scr_scan_create();
+    screens[UI_SCR_REPLAY] = scr_replay_create();
+    screens[UI_SCR_REPLAY_SHOW] = scr_replay_show_create();
     radio_get_status(&ui_rs);
     last_mode = app_mode();
     ui_home();
@@ -607,6 +611,9 @@ void ui_init(void)
 void ui_tick(void)
 {
     radio_get_status(&ui_rs);
+    ui_bt_tick();
+    ui_replay_tick();
+    ui_maj_tick();
 
     uint32_t inactive = lv_display_get_inactive_time(NULL);
     if (inactive < last_inactive)
@@ -620,7 +627,7 @@ void ui_tick(void)
         return;
     }
     bool menu = current != UI_SCR_RADIO && current != UI_SCR_STANDBY && current != UI_SCR_RINGING;
-    if (menu && current != UI_SCR_SCAN
+    if (menu && current != UI_SCR_SCAN && !ui_maj_shown()
         && inactive > (mode == APP_STANDBY ? MENU_TIMEOUT_STANDBY_MS : MENU_TIMEOUT_RADIO_MS)) {
         ui_home();
         return;
@@ -635,6 +642,8 @@ void ui_tick(void)
     case UI_SCR_STATIONS: scr_stations_refresh(); break;
     case UI_SCR_SETTINGS: scr_settings_refresh(); break;
     case UI_SCR_SCAN: scr_scan_refresh(); break;
+    case UI_SCR_REPLAY:
+    case UI_SCR_REPLAY_SHOW: scr_replay_refresh(); break;
     default: break;
     }
 }
@@ -657,10 +666,20 @@ void ui_key(int key)
     switch (key) {
     case UI_KEY_UP: app_volume_step(5); break;
     case UI_KEY_DOWN: app_volume_step(-5); break;
-    case UI_KEY_LEFT: app_preset_step(-1); break;
-    case UI_KEY_RIGHT: app_preset_step(1); break;
+    case UI_KEY_LEFT:
+    case UI_KEY_RIGHT: {
+        /* pendant un replay, le joystick recule ou avance de 30 s */
+        bool fwd = key == UI_KEY_RIGHT;
+        if (replay_active())
+            replay_seek(fwd ? ui_rp.pos_s + 30 : ui_rp.pos_s > 30 ? ui_rp.pos_s - 30 : 0);
+        else
+            app_preset_step(fwd ? 1 : -1);
+        break;
+    }
     case UI_KEY_ENTER:
-        if (ui_rs.paused)
+        if (replay_active())
+            replay_pause(ui_rp.state != REPLAY_PAUSED);
+        else if (ui_rs.paused)
             radio_resume();
         else
             radio_pause();
@@ -676,7 +695,8 @@ bool ui_show_by_name(const char *name)
         { "alarms", UI_SCR_ALARMS, -1 }, { "alarm_edit", UI_SCR_ALARM_EDIT, -1 },
         { "settings", UI_SCR_SETTINGS, 0 }, { "settings_display", UI_SCR_SETTINGS, 1 },
         { "settings_sound", UI_SCR_SETTINGS, 2 }, { "settings_stations", UI_SCR_SETTINGS, 3 },
-        { "settings_info", UI_SCR_SETTINGS, 4 }, { "scan", UI_SCR_SCAN, -1 },
+        { "settings_bt", UI_SCR_SETTINGS, 4 }, { "settings_info", UI_SCR_SETTINGS, 5 },
+        { "scan", UI_SCR_SCAN, -1 }, { "replay", UI_SCR_REPLAY, -1 },
     };
     if (!strcmp(name, "presets")) {
         ui_show(UI_SCR_RADIO);
@@ -686,6 +706,18 @@ bool ui_show_by_name(const char *name)
     if (!strcmp(name, "timer")) {
         ui_show(UI_SCR_RADIO);
         ui_timer_popup();
+        return true;
+    }
+    if (!strcmp(name, "bt_scan")) {        /* recherche d'enceintes Bluetooth */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(4);
+        ui_bt_scan_open();
+        return true;
+    }
+    if (!strcmp(name, "maj")) {            /* mise à jour sans fil */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(5);
+        ui_maj_open();
         return true;
     }
     if (!strcmp(name, "timer_done")) {     /* le minuteur sonne dans une seconde */

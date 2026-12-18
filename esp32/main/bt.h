@@ -1,0 +1,20 @@
+/* Bluetooth classique (pile BTstack) : téléphone et enceinte en même temps, recherche d'appareils. */
+#pragma once
+
+#include <stdbool.h>
+
+/* Exécute une commande de la radio (« BT ON », « SCAN ON »…). Retourne false si elle est
+ * inconnue. Appelable depuis n'importe quelle tâche : le travail se fait dans celle de BTstack. */
+bool bt_command(const char *cmd);
+
+/* Le Bluetooth est-il allumé ? */
+bool bt_is_on(void);
+
+/* Le son de la radio part-il vers une enceinte ? La liaison le réclame alors à la radio. */
+bool bt_speaker_streaming(void);
+
+/* Du son Bluetooth circule-t-il (enceinte ou téléphone) ? Le Wi-Fi lui cède alors la priorité. */
+bool bt_audio_active(void);
+
+/* Diagnostic : écrit dans les traces le son envoyé à l'enceinte depuis le dernier appel */
+void bt_stats_log(void);

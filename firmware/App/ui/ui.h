@@ -20,8 +20,8 @@ void ui_tick(void);
 void ui_key(int key);
 
 /* Essais et captures : affiche un écran par son nom ("radio", "standby", "ringing",
- * "stations", "alarms", "alarm_edit", "settings", "settings_display", "settings_info",
- * "scan", "presets", "timer"). Retourne false si le nom est inconnu. */
+ * "stations", "alarms", "alarm_edit", "settings", "settings_display", "settings_bt",
+ * "settings_info", "bt_scan", "maj", "replay", "scan", "presets", "timer"). Retourne false si le nom est inconnu. */
 bool ui_show_by_name(const char *name);
 
 #endif
