@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "app.h"
+#include "platform.h"
 #include "settings.h"
 #include "stations.h"
 #include "stubs.h"
@@ -143,6 +144,99 @@ static void test_low_power(void)
     CHECK(fake_low_power_calls == 2);
 }
 
+/* Ce que fait l'écran quand on éteint la radio, selon les réglages */
+static void test_standby_modes(void)
+{
+    settings_t *s;
+
+    /* par défaut : l'heure reste affichée, la veille est demandée après 20 s */
+    setup(1793079900);
+    s = settings_get();
+    app_radio_on();
+    fake_advance(5);
+    fake_low_power_calls = 0;
+    app_toggle();                           /* le bouton : radio éteinte */
+    CHECK(app_mode() == APP_STANDBY);
+    fake_advance(3);
+    CHECK(fake_low_power_calls == 0 && fake_backlight > 0);
+    fake_advance(20);
+    CHECK(fake_low_power_calls == 1 && fake_low_power_level == PLATFORM_LP_CLOCK && fake_backlight > 0);
+
+    /* « l'écran s'éteint » : éteint aussitôt, veille écran éteint demandée dans les deux secondes */
+    setup(1793079900);
+    s = settings_get();
+    s->standby_mode = STANDBY_DEEP;
+    app_radio_on();
+    fake_advance(5);
+    fake_low_power_calls = 0;
+    app_toggle();
+    fake_advance(1);
+    CHECK(fake_backlight == 0);
+    fake_advance(2);
+    CHECK(fake_low_power_calls == 1 && fake_low_power_level == PLATFORM_LP_DARK && app_low_power_wanted());
+    /* un toucher (transmis à l'interface) rallume l'écran et annule la veille ; 20 s plus tard elle revient */
+    app_user_activity();
+    fake_advance(1);
+    CHECK(fake_backlight > 0 && !app_low_power_wanted());
+    fake_advance(25);
+    CHECK(fake_low_power_calls == 2 && fake_low_power_level == PLATFORM_LP_DARK);
+
+    /* avec l'option : le toucher montre l'heure. Le coup d'œil rallume l'écran sans annuler la veille */
+    setup(1793079900);
+    s = settings_get();
+    s->standby_mode = STANDBY_DEEP;
+    s->standby_touch = 1;
+    app_radio_on();
+    fake_advance(5);
+    fake_low_power_calls = 0;
+    app_toggle();
+    fake_advance(3);
+    CHECK(fake_low_power_calls == 1 && fake_low_power_level == PLATFORM_LP_DARK_TOUCH && fake_backlight == 0);
+    app_peek();
+    fake_advance(1);
+    CHECK(fake_backlight > 0 && app_low_power_wanted() && fake_low_power_calls == 1);
+
+    /* un réveil arrêté ramène à l'heure affichée pendant 20 s, même avec « l'écran s'éteint » */
+    setup(1793079900);
+    s = settings_get();
+    s->standby_mode = STANDBY_DEEP;
+    app_ring_now(0);
+    fake_advance(2);
+    fake_low_power_calls = 0;
+    app_alarm_stop();
+    fake_advance(5);
+    CHECK(fake_backlight > 0 && fake_low_power_calls == 0);
+    fake_advance(20);
+    CHECK(fake_low_power_calls == 1 && fake_low_power_level == PLATFORM_LP_DARK);
+
+    /* l'appui long reste un arrêt complet, quel que soit le réglage */
+    for (int mode = STANDBY_CLOCK; mode <= STANDBY_DEEP; mode++) {
+        setup(1793079900);
+        s = settings_get();
+        s->standby_mode = (uint8_t)mode;
+        s->standby_touch = 1;
+        app_radio_on();
+        fake_advance(5);
+        app_deep_off();
+        CHECK(fake_low_power_level == PLATFORM_LP_OFF && fake_backlight == 0 && app_low_power_wanted());
+    }
+
+    /* radio éteinte pendant que le minuteur tourne : l'écran reste allumé pour le montrer, et l'alerte se voit */
+    setup(1793079900);
+    s = settings_get();
+    s->standby_mode = STANDBY_DEEP;
+    app_radio_on();
+    app_timer_start(30);
+    fake_advance(5);
+    fake_low_power_calls = 0;
+    app_toggle();
+    fake_advance(10);
+    CHECK(fake_backlight > 0 && fake_low_power_calls == 0);
+    fake_advance(30);
+    CHECK(app_timer_ringing() && fake_backlight > 0);
+    app_timer_dismiss();
+}
+
 /* Redémarrage du poste : app repart de zéro, la plateforme garde l'heure du dernier réveil déclenché */
 static void reboot(int64_t utc)
 {
@@ -260,6 +354,7 @@ int main(void)
     test_reboot_around_alarm();
     test_time_lost();
     test_ui_hold();
+    test_standby_modes();
     test_next_occurrence();
     test_ring_with_preroll();
     test_tone_fallback();

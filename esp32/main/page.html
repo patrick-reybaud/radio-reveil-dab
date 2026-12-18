@@ -39,7 +39,7 @@ let envoi=false;
 // à l'essai. Le serveur ne traite qu'une requête à la fois : pas de lecture pendant un envoi.
 async function etat(){if(envoi)return;try{
  const r=await fetch('/status',cle()?{headers:{'X-Update-Key':cle()}}:{});const s=await r.json();
- let t='Modem '+s.modem+' · radio '+(s.lien?'reliée':'non reliée')+(s.ip?' · réseau '+s.ssid+' : '+s.ip:'')+
+ let t='Modem '+s.modem+(s.codec?' · codec audio de la carte '+s.codec:'')+' · radio '+(s.lien?'reliée':'non reliée')+(s.ip?' · réseau '+s.ssid+' : '+s.ip:'')+
   (s.total?'\n'+s.quoi+' : '+Math.round(100*s.fait/s.total)+' %':'')+(s.msg?'\n'+s.msg:'');
  if(s.essai)t+=s.cle?'\nNouvelle version du modem confirmée : elle est gardée.'
   :'\nNouvelle version du modem à l\'essai : entrez la clé ci-dessous pour la confirmer, sinon l\'ancienne revient.';

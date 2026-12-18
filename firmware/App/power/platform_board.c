@@ -20,15 +20,21 @@ uint32_t platform_millis(void)
 void platform_backlight(uint8_t percent)
 {
     static int last = -1;
+    /* Veille écran éteint : la dalle dort. Un changement d'éclairage (passage du jour à la nuit)
+     * la rallumerait à moitié ; il sera appliqué à son réveil, power.c fait alors oublier ce niveau. */
+    if (power_screen_asleep()) {
+        last = -1;
+        return;
+    }
     if (percent == last)
         return;
     last = percent;
     display_brightness(percent);
 }
 
-void platform_low_power(bool deep)
+void platform_low_power(platform_lp_t level)
 {
-    power_request(deep);
+    power_request(level);
 }
 
 void platform_set_wakeup(int64_t utc)

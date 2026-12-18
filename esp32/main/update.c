@@ -7,6 +7,7 @@
 
 #include "bt.h"
 #include "btlink_proto.h"
+#include "board.h"
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
 #include "esp_attr.h"
@@ -117,7 +118,7 @@ static esp_err_t page_get(httpd_req_t *req)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char json[400], ssid[33], msg[sizeof prog.msg];
+    char json[448], ssid[33], msg[sizeof prog.msg];
     /* La page envoie la clé dès qu'elle la connaît : c'est cette requête qui confirme une version à
      * l'essai. Sans clé, l'état reste lisible. */
     bool was_trial = trial, with_key = authorized(req);
@@ -131,9 +132,9 @@ static esp_err_t status_get(httpd_req_t *req)
         if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20)
             *p = ' ';
     snprintf(json, sizeof json,
-             "{\"modem\":\"%s\",\"essai\":%s,\"cle\":%s,\"lien\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"quoi\":\"%s\",\"fait\":%lu,\"total\":%lu,\"msg\":\"%s\"}",
-             esp_app_get_description()->version, was_trial ? "true" : "false", with_key ? "true" : "false",
-             link_is_up() ? "true" : "false", ssid, net_ip(), prog.what,
+             "{\"modem\":\"%s\",\"codec\":\"%s\",\"essai\":%s,\"cle\":%s,\"lien\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"quoi\":\"%s\",\"fait\":%lu,\"total\":%lu,\"msg\":\"%s\"}",
+             esp_app_get_description()->version, board_codec_state(), was_trial ? "true" : "false",
+             with_key ? "true" : "false", link_is_up() ? "true" : "false", ssid, net_ip(), prog.what,
              (unsigned long)(prog.what[0] == 'r' ? link_file_done() : prog.done), (unsigned long)prog.total, msg);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, json);

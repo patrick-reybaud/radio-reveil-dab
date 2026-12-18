@@ -58,6 +58,9 @@ main/replay.c  replay : demandes à l'API, téléchargement des émissions ; rpa
 main/chan.c    canaux de données sans perte vers la radio (listes, MP3)
 main/update.c  mode mise à jour : Wi-Fi, serveur web, écriture de la nouvelle version, relais vers la radio
 main/trial.c   mise à l'essai d'une version reçue (logique seule, essayée sur Mac : make -C ../tests/modem)
+main/board.c   organes de la carte que le modem n'utilise pas : son codec audio (ES8388) est mis en veille
+               au démarrage, par quatre écritures sur son bus I2C interne (IO33, IO32) ; depuis la version 0.6.0
+               (essayé sur Mac face à un codec simulé : make -C ../tests/codec)
 main/page.html page web du mode mise à jour
 partitions.csv deux zones d'application, pour revenir à l'ancienne version si la nouvelle ne démarre pas
 ```

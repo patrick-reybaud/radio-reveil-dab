@@ -21,6 +21,7 @@
 #define GRACE_WARM_MS 20000                 /* pré-démarré, ou réception perdue en cours */
 #define MISSED_MAX_S 1800                   /* au-delà, un réveil manqué n'est plus joué */
 #define IDLE_LOW_POWER_MS 20000             /* inactivité en veille avant basse consommation */
+#define DARK_NOW_MS 1000                    /* … et quand l'écran doit s'éteindre dès l'arrêt de la radio */
 #define UNSET_SYNC_PERIOD_MS 600000         /* heure inconnue : une demande au DAB toutes les 10 min */
 #define PREVIEW_MS 2000                     /* durée d'un aperçu de luminosité après le dernier geste */
 #define ACTIVITY_BOOST_MS 20000             /* éclairage relevé après un toucher en veille */
@@ -49,6 +50,7 @@ static struct {
     uint32_t hold_ms;           /* dernier instant où l'interface a retenu la basse consommation */
     bool lp_requested;
     bool deep_off;
+    bool dark_now;              /* radio éteinte par l'utilisateur, réglage « l'écran s'éteint » : sans attendre */
     int backlight;
     int preview_level;          /* aperçu de luminosité en cours (réglages), -1 sinon */
     uint32_t preview_ms;
@@ -130,6 +132,7 @@ static void enter_standby(void)
     st.mode = APP_STANDBY;
     st.preroll_active = false;
     st.lp_requested = false;
+    st.dark_now = false;
     st.activity_ms = platform_millis();
 }
 
@@ -146,6 +149,7 @@ static void fire(int idx)
     st.grace_ms = st.preroll_active ? GRACE_WARM_MS : GRACE_COLD_MS;
     st.preroll_active = false;
     st.deep_off = false;
+    st.dark_now = false;
     st.lp_requested = false;
     st.activity_ms = st.ring_start_ms;
 
@@ -284,6 +288,7 @@ static void tick_kitchen_timer(uint32_t now_ms)
         st.timer_ring_ms = now_ms ? now_ms : 1;
         st.activity_ms = now_ms;
         st.lp_requested = false;
+        st.dark_now = false;        /* l'alerte du minuteur doit se voir */
         /* par-dessus la radio (baissée pendant ce temps), au moins à mi-volume */
         const settings_t *s = settings_get();
         uint8_t vol = s->volume < 50 ? 50 : s->volume;
@@ -316,8 +321,8 @@ static void tick_backlight(uint32_t now_ms)
     int level;
     if (st.preview_level >= 0 && now_ms - st.preview_ms >= PREVIEW_MS)
         st.preview_level = -1;
-    if (st.deep_off)
-        level = 0;
+    if (st.deep_off || (st.dark_now && !st.timer_end_ms && !st.timer_ring_ms))
+        level = 0;      /* écran éteint tout de suite ; power.c l'endort ensuite. Pas si le minuteur tourne : il s'affiche */
     else if (st.preview_level >= 0)
         level = st.preview_level;
     else if (st.mode != APP_STANDBY || now_ms - st.activity_ms < ACTIVITY_BOOST_MS)
@@ -360,14 +365,19 @@ static void tick_low_power(uint32_t now_ms, int64_t now)
 {
     if (st.mode != APP_STANDBY || st.lp_requested || st.preroll_active || st.timer_end_ms || st.timer_ring_ms)
         return;
-    if (now_ms - st.activity_ms < IDLE_LOW_POWER_MS || now_ms - st.hold_ms < IDLE_LOW_POWER_MS)
+    /* 20 s d'horloge avant de dormir ; une seconde seulement quand l'utilisateur vient d'éteindre la
+     * radio avec le réglage « l'écran s'éteint » : le temps que l'interface revienne à l'horloge */
+    uint32_t idle = st.dark_now ? DARK_NOW_MS : IDLE_LOW_POWER_MS;
+    if (now_ms - st.activity_ms < idle || now_ms - st.hold_ms < idle)
         return;
     if (!clock_is_set() && stations_count() && now_ms - st.unset_sync_ms < 100000u)
         return;     /* la recherche de l'heure est en cours : la radio travaille */
     if (st.armed_utc && st.armed_utc - now <= PREROLL_S + 30)
         return;     /* le pré-démarrage est imminent */
     st.lp_requested = true;
-    platform_low_power(settings_get()->standby_mode == STANDBY_DEEP);
+    const settings_t *s = settings_get();
+    platform_low_power(s->standby_mode != STANDBY_DEEP ? PLATFORM_LP_CLOCK
+                       : s->standby_touch ? PLATFORM_LP_DARK_TOUCH : PLATFORM_LP_DARK);
 }
 
 void app_init(void)
@@ -412,6 +422,7 @@ void app_radio_on(void)
     st.mode = APP_RADIO;
     st.preroll_active = false;
     st.deep_off = false;
+    st.dark_now = false;
     st.activity_ms = platform_millis();
     radio_mute(false);
     radio_set_volume(s->volume);
@@ -422,9 +433,13 @@ void app_radio_on(void)
 
 void app_standby(void)
 {
+    bool was_on = st.mode == APP_RADIO;
     if (st.mode == APP_RINGING)
         stop_ringing();
     enter_standby();
+    /* L'utilisateur éteint la radio : avec le réglage « l'écran s'éteint », il s'éteint aussitôt.
+     * Les autres retours en veille (réveil arrêté, rappel, démarrage) gardent leurs 20 s d'horloge. */
+    st.dark_now = was_on && settings_get()->standby_mode == STANDBY_DEEP;
 }
 
 void app_toggle(void)
@@ -446,10 +461,11 @@ void app_deep_off(void)
     app_standby();
     st.snooze_utc = 0;
     st.deep_off = true;
+    st.dark_now = false;
     st.lp_requested = true;
     st.backlight = 0;
     platform_backlight(0);
-    platform_low_power(true);
+    platform_low_power(PLATFORM_LP_OFF);
 }
 
 void app_snooze(void)
@@ -548,6 +564,7 @@ void app_play_station(uint16_t sid)
         st.mode = APP_RADIO;
         st.preroll_active = false;
         st.deep_off = false;
+        st.dark_now = false;
         radio_mute(false);
         radio_set_volume(s->volume);
     }
@@ -610,6 +627,12 @@ void app_user_activity(void)
     st.activity_ms = platform_millis();
     st.lp_requested = false;
     st.deep_off = false;
+    st.dark_now = false;
+}
+
+void app_peek(void)
+{
+    st.dark_now = false;    /* l'éclairage revient, au niveau de la veille ; la veille reste demandée */
 }
 
 bool app_low_power_wanted(void)

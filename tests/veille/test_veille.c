@@ -45,9 +45,12 @@ static int stops_total, load_resyncs;   /* depuis le début : chaque Stop doit f
 void cpuclk_slept(void) { load_resyncs++; }
 static bool wut_ok = true, button, apb4_cut;
 static uint32_t button_until, modem_slow_until;   /* bouton tenu, modem lent à s'éteindre : jusqu'à ce tick */
-enum { EV_RTC, EV_ALARM, EV_TOUCH, EV_BUTTON };
+enum { EV_RTC, EV_ALARM, EV_TOUCH, EV_BUTTON, EV_TAP };   /* EV_BUTTON : bouton tenu ; EV_TAP : appui de 0,2 s */
 static int next_event = EV_RTC, pending_event = -1;
 static int event_after = 15;         /* secondes de Stop avant l'événement */
+static int plan_event, plan_stops;   /* événement qui terminera le n-ième Stop à venir (0 = aucun de prévu) */
+static int peeks, swallows, radio_on_calls, deep_off_calls, ignore_calls;
+static uint32_t tick_at_reset;
 
 static bool audio = true, screen = true, modem = true, lp_wanted, bt_playing, upd_busy;
 static char upd_key[12];
@@ -92,6 +95,10 @@ void HAL_PWREx_EnterSTOPMode(uint32_t r, uint32_t e, uint32_t d)
     CHECK(!audio);                   /* on ne dort pas codec allumé : sa PLL s'arrête */
     CHECK(!modem || tick < modem_slow_until);   /* ni modem allumé, sauf s'il a dépassé son délai */
     int ev = next_event, after = event_after;
+    if (plan_stops > 0 && --plan_stops == 0) {
+        ev = plan_event;
+        after = 5;
+    }
     /* l'alarme RTC tombe d'elle-même si son heure arrive pendant ce Stop */
     if (alarm_utc && alarm_utc - 90 > utc && alarm_utc - 90 <= utc + after) {
         after = (int)(alarm_utc - 90 - utc);
@@ -120,6 +127,10 @@ void host_enable_irq(void)
         button = true;
         exti_pending |= GPIO_PIN_13;
         EXTI15_10_IRQHandler();
+    } else if (ev == EV_TAP) {
+        button_until = tick + 200;
+        exti_pending |= GPIO_PIN_13;
+        EXTI15_10_IRQHandler();
     }
 }
 
@@ -127,6 +138,23 @@ bool app_low_power_wanted(void) { return lp_wanted; }
 void app_user_activity(void) { activities++; lp_wanted = false; }
 bool app_next_alarm(int64_t *u, int *i) { if (alarm_utc && u) *u = alarm_utc; return alarm_utc != 0; }
 void app_display_restored(void) {}
+void app_peek(void) { peeks++; }
+void app_radio_on(void) { radio_on_calls++; }
+/* comme app.c : l'arrêt complet est redemandé ; ici le doigt se lève alors, et un appui bref
+ * relancera le poste au troisième Stop */
+void app_deep_off(void)
+{
+    CHECK(ignore_calls == 1);          /* input.c a été prévenu : la fin de cet appui ne rallumera pas la radio */
+    deep_off_calls++;
+    lp_wanted = true;
+    button = false;
+    plan_event = EV_TAP;
+    plan_stops = 3;
+    power_request(PLATFORM_LP_OFF);
+}
+void display_touch_swallow(void) { swallows++; }
+static bool touch_seen_asleep;       /* le pilote de l'écran a vu un toucher, dalle endormie, entre deux sommeils */
+bool display_touch_asleep(void) { bool t = touch_seen_asleep; touch_seen_asleep = false; return t; }
 void audio_out_power(bool on) { audio_on_calls += on && !audio; audio = on; }
 void btctl_get(btctl_status_t *s) { memset(s, 0, sizeof *s); s->phone = s->phone_playing = bt_playing; }
 bool btlink_suspend(void)
@@ -148,7 +176,7 @@ bool fwupdate_hold(void) { return upd_busy || upd_key[0]; }
 const char *fwupdate_key(void) { return upd_key; }
 void fwupdate_mode(bool on) { if (!on) { upd_key[0] = 0; mode_off_calls++; } }
 void i2c_bus_check(void) { rcc.APB4ENR |= RCC_APB4ENR_RTCAPBEN | RCC_APB4ENR_I2C4EN; }
-void input_ignore_press(void) {}
+void input_ignore_press(void) { ignore_calls++; }
 lv_obj_t *lv_screen_active(void) { return NULL; }
 void lv_obj_invalidate(lv_obj_t *o) {}
 void platform_backlight(uint8_t p) {}
@@ -183,14 +211,22 @@ static void reset(void)
     loop(3);
     CHECK(audio && modem);
     stops = activities = mode_off_calls = 0;
+    peeks = swallows = radio_on_calls = deep_off_calls = ignore_calls = 0;
+    touch_seen_asleep = false;
+    plan_stops = 0;
+    button_until = 0;
+    tick_at_reset = tick;
 }
 
 /* L'application demande la veille, comme app.c après 20 s sans activité */
 static void ask_sleep(void)
 {
     lp_wanted = true;
-    power_request(false);
+    power_request(PLATFORM_LP_CLOCK);
 }
+
+/* Fait tourner la boucle principale jusqu'à ce que la condition soit vraie (dix minutes de boucle au plus) */
+#define RUN_UNTIL(cond) do { int n_ = 0; while (!(cond) && n_++ < 60000) loop(1); CHECK(cond); } while (0)
 
 static void title(const char *t) { printf("— %s\n", t); }
 
@@ -281,7 +317,7 @@ int main(int argc, char **argv)
     reset();
     upd_busy = true;
     lp_wanted = true;
-    power_request(true);
+    power_request(PLATFORM_LP_OFF);
     loop(20);
     app_user_activity();
     loop(5);
@@ -312,7 +348,7 @@ int main(int argc, char **argv)
     title("arrêt complet : le bouton le relance, écran et son rallumés");
     reset();
     lp_wanted = true;
-    power_request(true);
+    power_request(PLATFORM_LP_OFF);
     next_event = EV_BUTTON;
     event_after = 7;
     loop(1);                           /* tout l'arrêt se passe dans cet appel */
@@ -323,7 +359,7 @@ int main(int argc, char **argv)
     reset();
     snprintf(upd_key, sizeof upd_key, "12345678");
     lp_wanted = true;
-    power_request(true);
+    power_request(PLATFORM_LP_OFF);
     next_event = EV_BUTTON;
     loop(1);
     CHECK(mode_off_calls == 1 && stops == 1);
@@ -333,7 +369,7 @@ int main(int argc, char **argv)
     reset();
     alarm_utc = utc + 3600;
     lp_wanted = true;
-    power_request(true);
+    power_request(PLATFORM_LP_OFF);
     loop(1);
     CHECK(stops > 100 && screen && audio);
     CHECK(alarm_utc - utc <= 110 && alarm_utc - utc >= 60);   /* à temps pour le pré-démarrage */
@@ -342,7 +378,7 @@ int main(int argc, char **argv)
     reset();
     alarm_utc = utc + 70;              /* l'alarme RTC est déjà tombée, poste éveillé */
     lp_wanted = true;
-    power_request(true);
+    power_request(PLATFORM_LP_OFF);
     loop(1);
     CHECK(stops == 0 && screen && audio);
     CHECK(utc < alarm_utc);
@@ -353,13 +389,152 @@ int main(int argc, char **argv)
     modem_slow_until = tick + 60000;   /* le modem non plus : 3 s */
     button_until = tick + 12000;       /* et le doigt reste sur le bouton : 10 s */
     lp_wanted = true;
-    power_request(true);
+    power_request(PLATFORM_LP_OFF);
     next_event = EV_BUTTON;
     event_after = 15;
     loop(1);                           /* aucun « chien de garde non rechargé » ne doit s'afficher */
     CHECK(stops == 1 && screen && audio);
     button = false;
     radio_busy_until = modem_slow_until = 0;
+
+    title("écran éteint, le toucher montre l'heure : six secondes d'heure, puis l'écran s'éteint de nouveau");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    plan_event = EV_TOUCH;
+    plan_stops = 3;
+    RUN_UNTIL(peeks == 1);             /* s'endort écran éteint ; au troisième Stop, un toucher */
+    CHECK(stops == 3 && screen && peeks == 1 && swallows == 1);
+    CHECK(!audio && !modem);           /* ni le son ni le modem ne sont rallumés pour si peu */
+    CHECK(activities == 0 && radio_on_calls == 0);
+    loop(550);                         /* 5,5 s : l'heure est toujours affichée */
+    CHECK(stops == 3 && screen && !audio && !modem);
+    plan_event = EV_TAP;               /* puis, écran de nouveau éteint, un appui sur le bouton */
+    plan_stops = 2;
+    RUN_UNTIL(radio_on_calls == 1);
+    CHECK(stops == 5 && screen && radio_on_calls == 1 && activities == 1);
+    lp_wanted = false;                 /* la radio est allumée : plus de veille voulue */
+    loop(3);
+    CHECK(audio && modem && stops == 5);
+
+    title("écran éteint : entre deux sommeils, la boucle principale tourne et l'écran reste éteint");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK);
+    RUN_UNTIL(stops == 4);
+    CHECK(!screen && !audio && !modem && power_screen_asleep());
+    CHECK(tick - tick_at_reset >= 3 * 120);   /* 120 ms d'éveil au moins entre deux Stop : app_tick y passe */
+    lp_wanted = false;                 /* l'application retire sa demande (réveil qui se prépare, notification) */
+    loop(3);
+    CHECK(screen && audio && modem && !power_screen_asleep());
+
+    title("écran éteint, heure affichée par un toucher : un second toucher annule la veille");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    plan_event = EV_TOUCH;
+    plan_stops = 1;
+    RUN_UNTIL(peeks == 1);
+    CHECK(stops == 1 && screen && !audio);
+    loop(100);
+    app_user_activity();               /* le doigt revient sur l'écran, cette fois transmis à l'interface */
+    loop(3);
+    CHECK(audio && modem);
+    loop(1000);                        /* et le poste ne se rendort pas tout seul */
+    CHECK(stops == 1 && screen);
+
+    title("écran éteint sans l'option : le toucher ne réveille pas, le bouton rallume la radio");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK);
+    next_event = EV_TOUCH;             /* un toucher (ici il traverse quand même le Stop simulé) */
+    plan_event = EV_TAP;
+    plan_stops = 4;
+    RUN_UNTIL(radio_on_calls == 1);
+    CHECK(stops == 4 && screen && peeks == 0);
+    lp_wanted = false;
+    loop(3);
+    CHECK(audio && modem);
+
+    title("écran éteint : l'alarme RTC relance le poste 90 s avant le réveil");
+    reset();
+    alarm_utc = utc + 3600;
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    RUN_UNTIL(stops > 100 && screen);
+    CHECK(radio_on_calls == 0 && peeks == 0);
+    CHECK(alarm_utc - utc <= 110 && alarm_utc - utc >= 60);
+    loop(3);
+    CHECK(audio && modem);             /* un réveil muet est le pire défaut : le son est revenu */
+
+    title("écran éteint demandé moins de 90 s avant un réveil : il ne s'endort pas");
+    reset();
+    alarm_utc = utc + 70;
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK);
+    loop(60);
+    CHECK(stops == 0 && screen && audio && modem);
+    CHECK(utc < alarm_utc);
+
+    title("écran éteint, bouton tenu trois secondes : arrêt complet, sans rallumer la radio");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    plan_event = EV_BUTTON;            /* le doigt reste sur le bouton */
+    plan_stops = 2;
+    RUN_UNTIL(deep_off_calls == 1);
+    CHECK(stops == 2 && radio_on_calls == 0 && !screen);
+    loop(1);                           /* l'arrêt complet redemandé : un appui bref le relance ensuite */
+    CHECK(stops == 5 && screen && audio && radio_on_calls == 0);
+
+    title("écran éteint : un appui sur le bouton pendant les préparatifs n'est pas perdu");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    button_until = tick + 400;         /* doigt sur le bouton au moment où l'écran s'éteint */
+    RUN_UNTIL(radio_on_calls == 1);
+    CHECK(stops == 0 && screen);
+    lp_wanted = false;
+    loop(3);
+    CHECK(audio && modem);
+
+    title("écran éteint : bouton enfoncé entre deux sommeils, il est servi sans attendre le réveil suivant");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK);
+    RUN_UNTIL(stops == 2);
+    button_until = tick + 300;         /* le front est passé pendant que la boucle tournait */
+    RUN_UNTIL(radio_on_calls == 1);
+    CHECK(stops == 2 && screen && ignore_calls == 1);
+    lp_wanted = false;
+    loop(3);
+    CHECK(audio && modem);
+
+    title("écran éteint : toucher vu entre deux sommeils, l'heure se montre si l'option est mise, sinon rien");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    RUN_UNTIL(stops == 2);
+    touch_seen_asleep = true;
+    RUN_UNTIL(peeks == 1);
+    CHECK(stops == 2 && screen && !audio && !modem && activities == 0);
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK);
+    RUN_UNTIL(stops == 2);
+    touch_seen_asleep = true;
+    RUN_UNTIL(stops == 5);
+    CHECK(!screen && peeks == 0 && activities == 0 && radio_on_calls == 0);
+
+    title("écran éteint, puis réglage remis sur « l'heure reste affichée » : l'écran revient");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK);
+    RUN_UNTIL(stops == 2);
+    CHECK(!screen);
+    power_request(PLATFORM_LP_CLOCK);
+    RUN_UNTIL(stops == 4);
+    CHECK(screen && !audio);           /* veille à l'heure affichée : écran allumé, son coupé */
 
     CHECK(stops_total > 20 && load_resyncs == stops_total);
     printf(fails ? "\n%d échec(s) sur %d contrôles\n" : "\ntout est bon (%d contrôles)\n", fails ? fails : checks, checks);

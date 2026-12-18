@@ -1,4 +1,8 @@
-/* Gestion de l'énergie (phase 9) : veille et arrêt complet en mode Stop, chien de garde.
+/* Gestion de l'énergie (phase 9) : veilles et arrêt complet en mode Stop, chien de garde.
+ *
+ *  - Veille écran éteint (réglage « en veille, l'écran s'éteint ») : comme l'arrêt complet ci-dessous,
+ *    mais le bouton rallume la radio d'un appui, et, si le réglage le demande, un toucher montre
+ *    l'heure quelques secondes (le tactile réveille alors la carte).
  *
  *  - Veille (radio éteinte, heure affichée) : l'écran garde son image (mode commande DSI), la SDRAM
  *    passe en auto-rafraîchissement et le M7 en Stop. Le RTC le réveille toutes les 15 s (chien de garde, heure à redessiner au changement de minute) ; le bouton Wakeup,
@@ -30,6 +34,8 @@ void platform_amp_force(int mode);
 int platform_amp_forced(void);
 /* Recherche du bruit de fond (platform_noise_modem_off) : tient le modem éteint, poste éveillé */
 void power_modem_test(bool off);
+/* La dalle dort-elle pour la veille écran éteint ? Tant que oui, rien ne doit lui être envoyé. */
+bool power_screen_asleep(void);
 /* Recharge le chien de garde (boucle principale) */
 void power_kick(void);
 /* Vrai si la carte vient de sortir d'un arrêt profond (Standby) */
@@ -41,8 +47,8 @@ void power_enable(bool on);
 uint32_t power_sleep_once(void);
 uint32_t power_test_wut(void);
 
-/* Implémentation de platform.h */
-void power_request(bool deep);
+/* Implémentation de platform.h : `level` est un platform_lp_t */
+void power_request(int level);
 void power_set_alarm(int64_t utc);
 
 #endif

@@ -10,6 +10,7 @@
 #define SETTINGS_BRIGHT_MIN 5     /* rétroéclairage minimal (%), comme DISPLAY_BRIGHTNESS_MIN */
 
 typedef enum { ALARM_SRC_STATION = 0, ALARM_SRC_TONE = 1 } alarm_source_t;
+/* Ce que fait l'écran quand on éteint la radio : il garde l'heure, ou il s'éteint */
 typedef enum { STANDBY_CLOCK = 0, STANDBY_DEEP = 1 } standby_mode_t;
 
 typedef struct {
@@ -44,7 +45,9 @@ typedef struct {
     int8_t eq_bass, eq_treble;          /* graves et aigus, -6 à +6 dB */
     uint8_t eq_loudness;                /* 1 = graves et aigus relevés à bas volume */
     uint8_t cpu_fast;                   /* 1 = processeur toujours à pleine vitesse (cpuclk.h) */
-    uint8_t reserved[10];               /* futurs réglages sans nouvelle migration */
+    /* --- ajout de la version 0.7 --- */
+    uint8_t standby_touch;              /* écran éteint en veille (STANDBY_DEEP) : 1 = un toucher montre l'heure */
+    uint8_t reserved[9];                /* futurs réglages sans nouvelle migration */
 } settings_t;
 
 /* Taille de la version 1 du bloc : les champs v1 ne doivent jamais bouger */

@@ -27,10 +27,12 @@ uint8_t sim_backlight(void)
     return backlight;
 }
 
-void platform_low_power(bool deep)
+void platform_low_power(platform_lp_t level)
 {
+    static const char *const names[] = {"heure affichée", "écran éteint, le toucher montre l'heure",
+                                        "écran éteint, bouton seul", "arrêt complet"};
     if (sim_verbose)
-        printf("[plateforme] basse consommation demandée : %s\n", deep ? "Standby (écran éteint)" : "Stop (heure affichée)");
+        printf("[plateforme] basse consommation demandée : %s\n", names[level]);
 }
 
 void platform_set_wakeup(int64_t utc)

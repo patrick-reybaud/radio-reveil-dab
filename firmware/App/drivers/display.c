@@ -344,6 +344,25 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     lv_display_flush_ready(disp);
 }
 
+/* Le toucher en cours a sorti le poste d'une veille écran éteint pour montrer l'heure : il n'est pas
+ * transmis à l'interface, jusqu'à ce que le doigt se lève */
+static bool touch_swallow;
+/* Un toucher a été vu pendant que la dalle dormait (veille écran éteint, entre deux sommeils du
+ * processeur) : power.c le lit pour montrer l'heure, si le réglage le demande */
+static bool touch_asleep;
+
+void display_touch_swallow(void)
+{
+    touch_swallow = true;
+}
+
+bool display_touch_asleep(void)
+{
+    bool seen = touch_asleep;
+    touch_asleep = false;
+    return seen;
+}
+
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
@@ -354,7 +373,13 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     if (err != BSP_ERROR_NONE)
         i2c_bus_check();
     i2c_bus_unlock();
-    if (err == BSP_ERROR_NONE && st.TouchDetected) {
+    /* Dalle endormie : l'interface ne doit rien recevoir, elle agirait à l'aveugle sur un écran
+     * qu'on ne voit pas. Le toucher est seulement noté, et ignoré jusqu'à ce que le doigt se lève. */
+    if (power_screen_asleep() && err == BSP_ERROR_NONE && st.TouchDetected)
+        touch_asleep = touch_swallow = true;
+    if (touch_swallow && err == BSP_ERROR_NONE && !st.TouchDetected)
+        touch_swallow = false;
+    if (err == BSP_ERROR_NONE && st.TouchDetected && !touch_swallow) {
         cpuclk_touch();
         last_x = st.TouchX;
         last_y = st.TouchY;
@@ -406,8 +431,14 @@ void display_brightness(uint8_t percent)
     if (percent == 0 && brightness > 0) {
         dcs_short(0x28, 0); /* DISPOFF */
     } else if (percent > 0) {
-        if (brightness == 0)
+        if (brightness == 0) {
+            /* Ce que LVGL a dessiné écran éteint n'a pas été envoyé à la dalle (flush_cb), qui
+             * garde sa dernière image : on lui envoie l'image à jour avant de la rallumer, sinon
+             * elle montrerait l'ancienne jusqu'au prochain changement à l'écran. */
+            start_refresh();
+            wait_refresh();
             dcs_short(0x29, 0); /* DISPON */
+        }
         dcs_short(0x51, (uint8_t)(percent * 255 / 100)); /* WRDISBV */
     }
     brightness = percent;

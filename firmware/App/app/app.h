@@ -69,5 +69,8 @@ void app_hold_low_power(void);
 void app_backlight_preview(uint8_t percent);
 /* L'écran vient d'être rallumé hors de app (sortie d'un arrêt complet) : réappliquer l'éclairage */
 void app_display_restored(void);
+/* Veille écran éteint : un toucher vient de réveiller le poste pour montrer l'heure. L'éclairage
+ * revient au niveau de la veille ; la basse consommation reste demandée (power.c y retourne seul). */
+void app_peek(void);
 
 #endif

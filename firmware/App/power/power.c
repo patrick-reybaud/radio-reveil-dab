@@ -30,11 +30,17 @@
 #define ALARM_GUARD_S (90 + WAKE_PERIOD_S + 5)
 
 enum { WAKE_RTC = 1, WAKE_ALARM = 2, WAKE_USER = 4, WAKE_BUTTON = 8 };
+/* Demande en attente : le niveau voulu (platform_lp_t) + 1, 0 = aucune */
+enum { REQ_NONE, REQ_CLOCK, REQ_DARK_TOUCH, REQ_DARK, REQ_OFF };
+#define PEEK_MS 6000            /* écran éteint, un toucher : l'heure reste affichée ce temps-là */
+#define LONG_PRESS_MS 3000      /* bouton tenu : arrêt complet (même durée que input.c) */
 
 extern RTC_HandleTypeDef hrtc;
 static IWDG_HandleTypeDef hiwdg;
 static volatile uint32_t wake_reason;
-static volatile uint8_t request;     /* 0 = rien, 1 = veille, 2 = arrêt profond */
+static volatile uint8_t request;     /* REQ_… */
+static bool peeking;                 /* écran éteint, un toucher vient de montrer l'heure */
+static uint32_t peek_since;
 static bool enabled = true;
 static bool standby_boot;
 static uint32_t awake_since;
@@ -119,10 +125,10 @@ void power_kick(void)
     HAL_IWDG_Refresh(&hiwdg);
 }
 
-void power_request(bool deep)
+void power_request(int level)
 {
-    if (enabled)
-        request = deep ? 2 : 1;
+    if (enabled && level >= PLATFORM_LP_CLOCK && level <= PLATFORM_LP_OFF)
+        request = (uint8_t)(level + 1);
 }
 
 void power_enable(bool on)
@@ -411,9 +417,125 @@ static void deep_off(void)
     LOG("power", "sortie de l'arrêt complet (%s)", why & WAKE_BUTTON ? "bouton" : "alarme");
 }
 
+/* La dalle dort pour la veille écran éteint (display_off fait), d'un passage à l'autre */
+static bool dark;
+
+bool power_screen_asleep(void)
+{
+    return dark;
+}
+
+/* Fin de la veille écran éteint : la dalle se réveille. display_on() laisse l'image éteinte jusqu'au
+ * prochain réglage de l'éclairage : on fait oublier les niveaux mémorisés, sinon un niveau identique
+ * à celui d'avant ne serait jamais renvoyé à la dalle. */
+static void dark_end(void)
+{
+    if (!dark)
+        return;
+    dark = false;
+    display_on();
+    platform_backlight(0);
+    app_display_restored();
+    lv_obj_invalidate(lv_screen_active());
+    awake_since = xTaskGetTickCount();
+}
+
+/* Veille écran éteint, un passage : au plus un mode Stop, puis retour à la boucle principale, comme
+ * dans la veille à l'heure affichée (réveils, remise à l'heure nocturne et sauvegarde des réglages
+ * continuent de tourner entre deux sommeils). La dalle dort, le son, le récepteur et le modem sont
+ * coupés. Ce qui la distingue de l'arrêt complet :
+ *   - le bouton rallume la radio d'un seul appui (tenu LONG_PRESS_MS : arrêt complet) ;
+ *   - si `touch`, toucher l'écran montre l'heure PEEK_MS, puis l'écran s'éteint de nouveau. Le
+ *     contrôleur du tactile reste alimenté quand la dalle dort ; son interruption sort la carte du
+ *     Stop, comme dans la veille à l'heure affichée. */
+static void dark_step(bool touch)
+{
+    uint32_t why = 0;
+    /* Un réveil imminent ne doit pas trouver la carte en Stop. L'application retire d'elle-même sa
+     * demande deux minutes avant ; ceci la double, comme dans l'arrêt complet : l'écran revient. */
+    if (alarm_close()) {
+        why = WAKE_ALARM;
+    } else if (!dark) {
+        if (!announced) {
+            announced = true;
+            LOG("power", "veille, écran éteint%s", touch ? " (un toucher montre l'heure)" : "");
+        }
+        power_kick();
+        audio_out_power(false);
+        audio_cut = true;
+        display_off();
+        dark = true;
+        (void)display_touch_asleep();   /* un toucher noté lors d'une veille précédente ne compte plus */
+        power_kick();
+    }
+    /* Bouton déjà enfoncé (pendant l'extinction de la dalle, ou pendant un tour de boucle entre deux
+     * sommeils) : son front est passé, il ne réveillerait plus la carte. Il compte tout de suite.
+     * De même un toucher vu par le pilote de l'écran pendant que la dalle dormait. */
+    if (!why && button_pressed())
+        why = WAKE_BUTTON;
+    if (!why && display_touch_asleep() && touch)
+        why = WAKE_USER;
+    if (!why) {
+        uint32_t w = stop_once(!touch);
+        awake_since = xTaskGetTickCount();
+        if (w & WAKE_ALARM)
+            why = WAKE_ALARM;
+        else if ((w & WAKE_BUTTON) && button_held(30))
+            why = WAKE_BUTTON;      /* un vrai appui dure : le bouton est encore enfoncé au réveil */
+        else if (touch && (w & WAKE_USER) && !(w & WAKE_BUTTON))
+            why = WAKE_USER;        /* écran (ou joystick) */
+        else
+            return;                 /* réveil du RTC : un tour de boucle, et l'on se rendort */
+    }
+
+    if (why == WAKE_BUTTON) {
+        uint32_t held = 0;
+        while (button_pressed() && held < LONG_PRESS_MS) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            held += 10;
+            if (held % 500 == 0)
+                power_kick();
+        }
+        if (held >= LONG_PRESS_MS) {
+            /* L'arrêt complet, redemandé, attendra le relâchement ; il a sa propre gestion de la
+             * dalle, qui dort déjà */
+            LOG("power", "bouton tenu : arrêt complet");
+            dark = false;
+            request = REQ_NONE;
+            /* input.c n'a pas vu cet appui long : sans cela, le relâchement compterait pour un appui
+             * bref au premier tour de boucle après l'arrêt complet, et rallumerait la radio (à la
+             * sortie par un réveil, une minute et demie avant l'heure) */
+            input_ignore_press();
+            app_deep_off();
+            return;
+        }
+    }
+
+    dark_end();
+    if (why == WAKE_USER) {
+        /* L'heure, quelques secondes. La veille reste demandée : ni le son ni le modem ne sont
+         * rallumés pour si peu. Le toucher qui a réveillé n'est pas transmis à l'interface ; un
+         * second, pendant que l'heure est affichée, est une vraie activité et annule la veille. */
+        peeking = true;
+        peek_since = awake_since;
+        display_touch_swallow();
+        app_peek();
+        return;
+    }
+    request = REQ_NONE;     /* le son et le modem reviennent au passage suivant, par wake_done() */
+    if (why == WAKE_BUTTON) {
+        input_ignore_press();   /* déjà pris en compte ici : pas une seconde fois par input.c */
+        app_user_activity();
+        app_radio_on();
+    }
+    LOG("power", "sortie de la veille écran éteint (%s)", why == WAKE_BUTTON ? "bouton : radio" : "alarme");
+}
+
 void power_poll(void)
 {
     if (!request) {
+        peeking = false;
+        dark_end();          /* veille écran éteint annulée (toucher, réveil qui se prépare, notification) */
         wake_done();
         if (modem_test_off)
             btlink_suspend();    /* recherche du bruit de fond : le modem reste éteint, poste éveillé */
@@ -425,12 +547,14 @@ void power_poll(void)
      * installation imminente ou nouvelle version pas encore confirmée : la demande attend. Un arrêt
      * complet ainsi retardé s'annule si l'on retouche l'écran entre-temps. */
     if (fwupdate_busy()) {
-        if (request == 2 && !app_low_power_wanted())
+        if (!app_low_power_wanted())
             request = 0;
         return;
     }
-    if (request == 2) {
+    if (request == REQ_OFF) {
         request = 0;
+        peeking = false;
+        dark = false;        /* l'arrêt complet endort et réveille la dalle lui-même */
         if (fwupdate_key()[0])
             fwupdate_mode(false);    /* arrêt complet : le mode mise à jour s'arrête avec la radio */
         deep_off();
@@ -455,6 +579,12 @@ void power_poll(void)
     radio_get_status(&rs);
     if (rs.state != RADIO_OFF && rs.state != RADIO_ERROR)
         return;
+    /* Écran éteint, un toucher a montré l'heure : elle reste affichée PEEK_MS */
+    if (peeking) {
+        if (xTaskGetTickCount() - peek_since < pdMS_TO_TICKS(PEEK_MS))
+            return;
+        peeking = false;
+    }
     /* Laisser l'interface finir de dessiner après un réveil (changement de minute) */
     if (xTaskGetTickCount() - awake_since < pdMS_TO_TICKS(120))
         return;
@@ -463,6 +593,11 @@ void power_poll(void)
     if (!btlink_suspend())
         return;
 
+    if (request != REQ_CLOCK) {
+        dark_step(request == REQ_DARK_TOUCH);
+        return;
+    }
+    dark_end();              /* le réglage a changé entre-temps : l'heure reste affichée */
     if (!announced) {
         announced = true;
         LOG("power", "veille basse consommation (Stop)");

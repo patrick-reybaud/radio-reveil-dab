@@ -28,4 +28,9 @@ const char *display_panel_name(void);
 /* Nombre de rafraîchissements DSI effectués (diagnostic). */
 uint32_t display_refresh_count(void);
 
+/* Le toucher en cours n'est pas transmis à l'interface (il vient de réveiller le poste) */
+void display_touch_swallow(void);
+/* Un toucher a-t-il été vu pendant que la dalle dormait ? (lu une fois : la réponse s'efface) */
+bool display_touch_asleep(void);
+
 #endif

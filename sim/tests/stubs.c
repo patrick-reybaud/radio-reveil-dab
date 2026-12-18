@@ -13,6 +13,7 @@ radio_state_t fake_radio_state = RADIO_PLAYING;
 uint16_t fake_playing_sid;
 bool fake_muted, fake_tone;
 int fake_fade_calls, fake_play_calls, fake_low_power_calls;
+int fake_low_power_level = -1, fake_backlight = -1;
 uint8_t fake_volume;
 int64_t fake_wakeup;
 int64_t fake_alarm_mark;
@@ -38,8 +39,8 @@ int64_t clock_last_dab_sync(void) { return fake_dab_sync; }
 
 /* Plateforme */
 uint32_t platform_millis(void) { return fake_ms; }
-void platform_backlight(uint8_t percent) { (void)percent; }
-void platform_low_power(bool deep) { (void)deep; fake_low_power_calls++; }
+void platform_backlight(uint8_t percent) { fake_backlight = percent; }
+void platform_low_power(platform_lp_t level) { fake_low_power_level = (int)level; fake_low_power_calls++; }
 void platform_set_wakeup(int64_t utc) { fake_wakeup = utc; }
 int64_t platform_alarm_mark(void) { return fake_alarm_mark; }
 void platform_set_alarm_mark(int64_t utc) { fake_alarm_mark = utc; }

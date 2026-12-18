@@ -355,7 +355,9 @@ débranché) : endormie, elle tient RST et `esptool` ne peut pas s'y connecter.
       au réveil ;
 - [ ] un réveil programmé sonne, enceinte choisie ;
 - [ ] courant de l'Audio Kit, modem éteint : son codec, son régulateur et ses voyants restent
-      alimentés.
+      alimentés. Depuis le modem 0.6.0, le codec est mis en veille au démarrage (`esp32/main/board.c`) ;
+      tenu en reset, l'ESP32 ne peut plus lui parler ; le codec devrait garder l'état de sa dernière
+      écriture tant que la carte reste alimentée (non vérifié).
 
 ---
 

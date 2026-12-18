@@ -21,6 +21,7 @@ static lv_obj_t *tabview;
 static lv_obj_t *sw_auto, *lbl_sync, *roll_d, *roll_mo, *roll_y, *roll_hh, *roll_mi, *btn_set;
 /* Affichage */
 static lv_obj_t *sl_day, *sl_night, *lbl_day, *lbl_night, *lbl_nfrom, *lbl_nto, *btn_mode[2];
+static lv_obj_t *sw_touch, *lbl_touch;
 /* Son */
 static lv_obj_t *sl_vmax, *lbl_vmax, *sw_click, *dd_ttone, *lbl_eq;
 /* Stations */
@@ -155,6 +156,17 @@ static void display_values(void)
         else
             lv_obj_remove_state(btn_mode[i], LV_STATE_CHECKED);
     }
+    /* « un toucher montre l'heure » n'a de sens que si l'écran s'éteint */
+    bool dark = s->standby_mode == STANDBY_DEEP;
+    if (dark)
+        lv_obj_remove_state(sw_touch, LV_STATE_DISABLED);
+    else
+        lv_obj_add_state(sw_touch, LV_STATE_DISABLED);
+    lv_obj_set_style_text_color(lbl_touch, dark ? UI_COL_TEXT : UI_COL_FAINT, 0);
+    if (s->standby_touch)
+        lv_obj_add_state(sw_touch, LV_STATE_CHECKED);
+    else
+        lv_obj_remove_state(sw_touch, LV_STATE_CHECKED);
 }
 
 static void bright_cb(lv_event_t *e)
@@ -185,6 +197,12 @@ static void mode_cb(lv_event_t *e)
     settings_get()->standby_mode = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
     settings_save();
     display_values();
+}
+
+static void touch_cb(lv_event_t *e)
+{
+    settings_get()->standby_touch = lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED);
+    settings_save();
 }
 
 static lv_obj_t *stepper(lv_obj_t *tab, int x, int y, int code)
@@ -218,25 +236,33 @@ static lv_obj_t *slider_row(lv_obj_t *tab, int y, lv_obj_t **label, int min, int
 static void build_display(lv_obj_t *tab)
 {
     sl_day = slider_row(tab, 0, &lbl_day, SETTINGS_BRIGHT_MIN, 100, bright_cb);
-    sl_night = slider_row(tab, 76, &lbl_night, SETTINGS_BRIGHT_MIN, 100, bright_cb);
+    sl_night = slider_row(tab, 66, &lbl_night, SETTINGS_BRIGHT_MIN, 100, bright_cb);
 
     lv_obj_t *l = ui_label(tab, "Nuit de", &ui_font_20, UI_COL_TEXT);
-    lv_obj_set_pos(l, 0, 172);
-    lbl_nfrom = stepper(tab, 90, 160, 0);
+    lv_obj_set_pos(l, 0, 142);
+    lbl_nfrom = stepper(tab, 90, 130, 0);
     l = ui_label(tab, "à", &ui_font_20, UI_COL_TEXT);
-    lv_obj_set_pos(l, 274, 172);
-    lbl_nto = stepper(tab, 300, 160, 2);
+    lv_obj_set_pos(l, 274, 142);
+    lbl_nto = stepper(tab, 300, 130, 2);
 
-    section(tab, "En veille, l'écran", 236);
+    /* Ce que fait l'écran quand on éteint la radio. « s'éteint » : aussitôt, et le bouton rallume
+     * la radio ; avec l'option, un toucher montre l'heure quelques secondes. */
+    section(tab, "Radio éteinte, l'écran", 192);
     static const char *const modes[2] = { UI_SYM_CLOCK "  affiche l'heure", LV_SYMBOL_POWER "  s'éteint" };
     for (int i = 0; i < 2; i++) {
         btn_mode[i] = ui_btn(tab, modes[i], &ui_font_20, mode_cb, (void *)(uintptr_t)i);
         ui_btn_set_checked_style(btn_mode[i]);
-        lv_obj_set_size(btn_mode[i], (ROW_W - 12) / 2, 56);
-        lv_obj_set_pos(btn_mode[i], i * ((ROW_W - 12) / 2 + 12), 264);
+        lv_obj_set_size(btn_mode[i], (ROW_W - 12) / 2, 48);
+        lv_obj_set_pos(btn_mode[i], i * ((ROW_W - 12) / 2 + 12), 218);
     }
-    l = ui_label(tab, "Appui long sur le bouton bleu : arrêt complet.", &ui_font_16, UI_COL_FAINT);
-    lv_obj_set_pos(l, 0, 336);
+    lbl_touch = ui_label(tab, "Écran éteint : un toucher montre l'heure", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_pos(lbl_touch, 0, 288);
+    sw_touch = lv_switch_create(tab);
+    ui_style_switch(sw_touch);
+    lv_obj_align(sw_touch, LV_ALIGN_TOP_RIGHT, 0, 280);
+    lv_obj_add_event_cb(sw_touch, touch_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    l = ui_label(tab, "Appui long sur le bouton : arrêt complet, seul le bouton relance le poste.", &ui_font_16, UI_COL_FAINT);
+    lv_obj_set_pos(l, 0, 338);
 }
 
 /* --- Son ----------------------------------------------------------------- */

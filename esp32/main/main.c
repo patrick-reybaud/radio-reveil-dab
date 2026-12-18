@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "audio.h"
+#include "board.h"
 #include "bt.h"
 #include "btlink_proto.h"
 #include "esp_app_desc.h"
@@ -129,6 +130,7 @@ static bool nvs_start(void)
 void app_main(void)
 {
     ESP_LOGI(TAG, "modem Bluetooth du radio-réveil, version %s", esp_app_get_description()->version);
+    board_codec_sleep();        /* le codec audio de la carte ne sert pas : éteint tout de suite */
     bool nvs = nvs_start();
     if (!nvs)
         net_no_nvs();

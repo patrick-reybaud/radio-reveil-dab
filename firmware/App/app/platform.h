@@ -9,9 +9,16 @@
 
 uint32_t platform_millis(void);
 void platform_backlight(uint8_t percent);       /* 0 = écran éteint */
-/* Demande d'entrée en basse consommation après le prochain rafraîchissement.
- * deep = false : Stop avec réveil RTC chaque minute ; true : Standby. */
-void platform_low_power(bool deep);
+/* Niveaux de basse consommation, du plus éveillé au plus éteint. Dans tous, le processeur est à
+ * l'arrêt (mode Stop) et l'heure d'un réveil le relance. */
+typedef enum {
+    PLATFORM_LP_CLOCK,      /* l'heure reste affichée ; l'écran, le bouton et le joystick réveillent */
+    PLATFORM_LP_DARK_TOUCH, /* écran éteint ; un toucher montre l'heure quelques secondes, le bouton rallume la radio */
+    PLATFORM_LP_DARK,       /* écran éteint ; seul le bouton rallume la radio */
+    PLATFORM_LP_OFF,        /* arrêt complet (appui long) : seul le bouton réveille, sans rallumer la radio */
+} platform_lp_t;
+/* Demande d'entrée en basse consommation après le prochain rafraîchissement */
+void platform_low_power(platform_lp_t level);
 /* Programme le réveil matériel (RTC) à l'instant UTC donné, 0 = aucun. */
 void platform_set_wakeup(int64_t utc);
 /* Heure UTC du dernier réveil déclenché, gardée d'un redémarrage à l'autre tant que la carte reste

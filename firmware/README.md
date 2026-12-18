@@ -73,7 +73,9 @@ App/clock/           clock_rtc.c (RTC en UTC), tz_europe.c (heure de Paris)
 App/storage/         réglages et stations (blocs CRC), storage_flash.c (journal en flash)
 App/app/             logique applicative portable : modes, réveils, snooze, minuterie
 App/ui/              écrans LVGL et polices
-App/power/           veille Stop, arrêt profond Standby, chien de garde, services platform.h ;
+App/power/           veilles en mode Stop (heure affichée ; écran éteint, que le bouton rallume et qu'un
+                     toucher peut réveiller le temps de montrer l'heure ; arrêt complet), chien de garde,
+                     services platform.h ;
                      cpugov.c (vitesse du cœur selon la charge, logique seule) et cpuclk.c (mesure de la
                      charge, changement d'horloge)
 App/bt/              btlink.c (liaison SPI5 avec le modem Bluetooth ESP32, tâche « btlink »), btlink_proto.h
