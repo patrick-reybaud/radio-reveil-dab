@@ -130,12 +130,14 @@ Elle repart sans appairage, sans réseau Wi-Fi et sans clé de replay : à refai
 
 ## Revenir au micrologiciel précédent
 
-Les deux cartes contenaient le micrologiciel MAPA. Leur mémoire flash a été copiée avant le premier
-chargement (4 Mo, fichiers gardés hors du dépôt : ils contiennent les réglages MAPA) :
+La mémoire flash de chaque carte a été copiée avant son premier chargement (4 Mo, fichiers gardés
+hors du dépôt : ceux des cartes MAPA contiennent leurs réglages) :
 
-- première carte : `../outputs/esp32_audiokit_sauvegarde_2026-12-07.bin` ;
-- seconde carte (adresse finissant par 4a:98, modem depuis le 18/12/2026) :
-  `../outputs/esp32_4a98_flash_avant_2026-12-18.bin`.
+- première carte (micrologiciel MAPA) : `../outputs/esp32_audiokit_sauvegarde_2026-12-07.bin` ;
+- carte à l'adresse finissant par 4a:98 (nœud MAPA, modem depuis le 18/12/2026) :
+  `../outputs/esp32_4a98_flash_avant_2026-12-18.bin` ;
+- carte à l'adresse finissant par cc:d8 (neuve, démonstration d'usine `play_mp3`, modem depuis le
+  18/12/2026) : `../outputs/esp32_ccd8_flash_avant_2026-12-18.bin`.
 
 ```sh
 esptool.py -p /dev/cu.usbserial-0001 -b 460800 write_flash 0 ../outputs/esp32_4a98_flash_avant_2026-12-18.bin
