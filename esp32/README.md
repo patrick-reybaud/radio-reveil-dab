@@ -17,7 +17,8 @@ modem lui-même et la radio.
 La pile Bluetooth est [BTstack](https://github.com/bluekitchen/btstack) (BlueKitchen) : celle
 d'ESP-IDF ne tient qu'un rôle A2DP à la fois. **Licence : BTstack est gratuite pour un usage
 non commercial seulement** ; un produit vendu demande une licence BlueKitchen, ou le retour à
-l'ancien modem, gardé dans [`ancien_bluedroid/`](ancien_bluedroid/LISEZMOI.md).
+l'ancien modem sur la pile d'ESP-IDF (version 0.3.0, un seul rôle à la fois), retiré du dépôt le
+18/12/2026 : `git show 3213a20:esp32/ancien_bluedroid/LISEZMOI.md` le retrouve, avec la marche à suivre.
 
 ## Compiler et programmer
 
@@ -52,7 +53,6 @@ main/bt.c      Bluetooth (BTstack, dans sa propre tâche) : téléphone (A2DP r�
                enceinte (A2DP émetteur, encodage SBC), recherche d'appareils, appairage
 main/audio.c   deux tampons de son : téléphone → radio, radio → enceinte
 components/btstack_config   configuration de BTstack (btstack_config.h)
-ancien_bluedroid/           le modem précédent, sur la pile d'ESP-IDF (un seul rôle à la fois)
 main/net.c     Wi-Fi : réseau de la maison, allumage à la demande, priorité au son Bluetooth
 main/replay.c  replay : demandes à l'API, téléchargement des émissions ; rpapi.c en lit les réponses
 main/chan.c    canaux de données sans perte vers la radio (listes, MP3)

@@ -44,19 +44,11 @@ six pans creux, en M3**, y compris pour l’écran et le haut-parleur : voir « 
 | [radio_reveil_tuner.py](radio_reveil_tuner.py), [radio_lib.py](radio_lib.py) | Construction du modèle, réutilisée par la version basse. |
 | [STM32H747I-DISCO.step](STM32H747I-DISCO.step) | Source Discovery conservée, sans modification. |
 | [bom_radio_reveil.json](bom_radio_reveil.json) | Nomenclature et les onze liens Amazon fournis, source structurée. |
-| [BOM_radio_reveil.xlsx](../outputs/radio-reveil-20261112/BOM_radio_reveil.xlsx) | Nomenclature modifiable, coût des pièces utilisées et achat des lots complets. |
 
 La BOM comporte 44 lignes : cartes et alimentation, audio/RF, câblage, bois et panneaux,
-isolation, visserie, finition, usinage et port. Les lignes M18, l’adhésif du PCB DAB, et M06, la
-doublure isolante, sont à quantité 0 depuis le 6 décembre dans le JSON ; le classeur du
-12 novembre les contient encore. Les lignes M13 (IRM-30 sans cales, M3 × 8) et M15 (entretoises de
-l’ESP32 ramenées à 20 mm) ne sont à jour que dans le JSON.
-Les lignes M12 (vis de la C8, désormais M2,5 × 10) et M14 (rondelles ajoutées au convertisseur)
-sont elles aussi à jour dans le JSON seulement, comme la ligne E15 ajoutée le 6 décembre pour
-l’évent bass-reflex, absente du classeur. Il en va de même des lignes M01 et M02 (coupes droites,
-côtés de 141 mm), M08 à M16 (visserie noire à tête cylindrique, écran et HP en M3) et M20
-(pieds sourcing map), de la ligne E16
-ajoutée pour le bouton de façade et de la ligne M07, la rallonge imprimée, passée à quantité 0. L’écran est inclus avec la Discovery. Les intitulés
+isolation, visserie, finition, usinage et port. Le JSON est la seule source : le classeur du
+12 novembre, périmé sur une quinzaine de lignes, a été retiré du dépôt le 18 décembre
+(`git show 3213a20:outputs/radio-reveil-20261112/BOM_radio_reveil.xlsx` le retrouve). L’écran est inclus avec la Discovery. Les intitulés
 et sept prix communiqués par l’utilisateur le 12 novembre sont consignés avec leur source.
 Le rapprochement de l’embase C8 reste provisoire ; le titre de l’alimentation ne suffit pas à
 confirmer la référence exacte IRM-30-12ST utilisée pour sa CAO.
@@ -77,7 +69,6 @@ Les montants sont lus après l’intitulé de chaque article dans le message uti
 sont pas des prix courants vérifiés sur Amazon. Les 35 autres lignes restent à chiffrer,
 notamment Discovery, convertisseur Bauer, grilles, câble USB, embase C8 et fabrication.
 **Un prix inconnu n’est jamais compté comme zéro ; le coût complet reste « À compléter ».**
-Les cellules jaunes du classeur permettent de saisir les quantités et prix de lots en EUR.
 Le calcul distingue la part utilisée et l’achat des lots complets : deux pièces pour les
 antennes et les grilles, six pour les embases C8. Main-d’œuvre personnelle, outillage et énergie
 ne sont pas valorisés.

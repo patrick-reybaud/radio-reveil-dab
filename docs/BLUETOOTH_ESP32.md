@@ -369,7 +369,8 @@ débranché) : endormie, elle tient RST et `esptool` ne peut pas s'y connecter.
   `g_a2dp_on_init` dans `btc_av.c` et `esp_a2dp_api.c`) : récepteur ou émetteur, pas les deux ;
   le premier modem basculait donc d'un rôle à l'autre en redémarrant (§11).
 - **Licence de BTstack** : gratuite pour un usage non commercial seulement. Pour un produit
-  vendu : licence BlueKitchen, ou retour au modem Bluedroid (`esp32/ancien_bluedroid/`).
+  vendu : licence BlueKitchen, ou retour au modem Bluedroid (retiré du dépôt, dans l'historique :
+  `git show 3213a20:esp32/ancien_bluedroid/LISEZMOI.md`).
 - Le Wi-Fi de l'ESP32 est coupé, sauf pendant une mise à jour (§10) et, depuis la version 0.5.0,
   pendant l'usage du replay, Bluetooth allumé ([`REPLAY_WIFI.md`](REPLAY_WIFI.md)). Les parasites
   éventuels sur le DAB restent à mesurer.
