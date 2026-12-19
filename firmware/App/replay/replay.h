@@ -1,13 +1,16 @@
 /* Écoute en replay des émissions de Radio France, vue de l'interface et de la logique applicative.
  *
- * Deux parties :
+ * Trois parties :
  *   - le catalogue (rpcat.c, commun à la carte et au simulateur) : diffusions d'une journée sur une
- *     station, épisodes passés d'une émission. Le modem interroge l'Open API de Radio France ;
+ *     station, épisodes passés d'une émission, émissions trouvées par une recherche de mots dans
+ *     leur titre. Le modem interroge l'Open API de Radio France ;
  *   - le lecteur (rpplayer.c sur la carte, sim/replay_sim.c dans le simulateur) : lecture, pause,
  *     déplacement. Comme le son du téléphone, il prend la place de la radio, qui reste accordée :
- *     le direct revient aussitôt.
+ *     le direct revient aussitôt ;
+ *   - les émissions favorites (rpfav.c), gardées par la radio avec ses réglages.
  *
- * Toutes ces fonctions sont non bloquantes et appelables depuis la tâche UI. Rien n'est enregistré.
+ * Toutes ces fonctions sont non bloquantes et appelables depuis la tâche UI. Aucun son n'est
+ * enregistré.
  */
 #ifndef REPLAY_H
 #define REPLAY_H
@@ -19,6 +22,10 @@
 #define REPLAY_TITLE_MAX 160
 #define REPLAY_LIST_MAX 160
 #define REPLAY_DAYS 30            /* journées proposées, aujourd'hui comprise */
+#define REPLAY_QUERY_MAX 40       /* octets des mots d'une recherche, zéro final compris */
+#define REPLAY_URL_MAX 160        /* adresse de la page d'une émission, zéro final compris */
+#define REPLAY_STATION_MAX 32     /* nom d'une station, zéro final compris */
+#define REPLAY_FAVS_MAX 24        /* émissions favorites */
 
 typedef struct {
     uint32_t id;                  /* numéro donné par le modem, qui garde l'adresse du fichier */
@@ -35,12 +42,20 @@ typedef enum { REPLAY_LIST_EMPTY, REPLAY_LIST_LOADING, REPLAY_LIST_READY, REPLAY
 
 typedef struct {
     replay_list_state_t state;
-    bool show;                    /* épisodes d'une émission, sinon une journée */
+    bool show;                    /* épisodes d'une émission, sinon une journée ou une recherche */
+    bool find;                    /* émissions trouvées par une recherche : seul leur titre compte,
+                                   * et chacune s'ouvre par replay_open_show() */
+    bool truncated;               /* recherche : il y en avait davantage, les mots sont trop vagues */
+    uint16_t scanned;             /* recherche en cours : émissions déjà passées en revue */
+    char query[REPLAY_QUERY_MAX];
     int day;                      /* journée affichée : 0 = aujourd'hui, 1 = hier… */
     uint16_t count;               /* éléments lisibles par replay_item() */
     uint16_t hidden;              /* diffusions que Radio France ne propose pas à la réécoute */
     bool more;                    /* liste d'épisodes : il y en a de plus anciens */
     char show_name[REPLAY_SHOW_MAX];
+    char show_url[REPLAY_URL_MAX];    /* épisodes : adresse de l'émission, celle qui la désigne dans
+                                       * les favoris. Vide tant que le modem ne l'a pas donnée, et
+                                       * toujours avec un module d'avant la version 0.7.1 */
     const char *error;            /* texte à afficher si state = FAILED */
     uint32_t list;                /* numéro de la liste : tant qu'il ne change pas, les éléments
                                    * déjà lus restent, d'autres s'ajoutent à la suite */
@@ -55,6 +70,11 @@ bool replay_has_catalog(uint16_t sid, const char *label);
 void replay_open_day(uint16_t sid, const char *label, int day);
 /* Affiche les épisodes de l'émission de cet élément, les plus récents d'abord */
 void replay_open_show(const replay_item_t *it);
+/* Affiche les émissions de la station dont le titre contient ces mots (accents et majuscules sans
+ * importance, chaque mot pouvant n'être qu'un début : « affaire sens » trouve « Affaires
+ * sensibles »). Le modem lit d'abord la liste des émissions de la station, ce qui prend de dix à
+ * trente secondes la première fois ; les émissions trouvées s'affichent au fur et à mesure. */
+void replay_open_find(uint16_t sid, const char *label, const char *query);
 /* Épisodes plus anciens, ou nouvel essai après un échec */
 void replay_more(void);
 /* Revient de la liste d'épisodes à la journée */
@@ -64,6 +84,26 @@ uint32_t replay_day_start(int day);
 
 void replay_list(replay_list_t *st);
 bool replay_item(int index, replay_item_t *out);
+
+/* --- Émissions favorites --------------------------------------------------------------------- */
+
+/* Une émission qu'on veut retrouver d'un geste. Son adresse (celle de sa page chez Radio France)
+ * la désigne : c'est par elle que le modem redemande ses épisodes, des jours plus tard. */
+typedef struct {
+    char title[REPLAY_SHOW_MAX];
+    char station[REPLAY_STATION_MAX];   /* station où elle a été trouvée, pour l'affichage */
+    char url[REPLAY_URL_MAX];
+} replay_fav_t;
+
+int replay_fav_count(void);
+bool replay_fav_get(int index, replay_fav_t *out);      /* dans l'ordre où elles ont été ajoutées */
+bool replay_fav_is(const char *url);
+/* Ajoute l'émission, ou met à jour son titre si elle y est déjà. false : la liste est pleine, ou
+ * l'adresse est vide ou trop longue. Écrit aussitôt en mémoire permanente. */
+bool replay_fav_add(const char *title, const char *station, const char *url);
+void replay_fav_remove(const char *url);
+/* Affiche les épisodes d'une émission favorite, les plus récents d'abord */
+void replay_open_fav(const replay_fav_t *fav);
 
 /* --- Lecteur --------------------------------------------------------------------------------- */
 

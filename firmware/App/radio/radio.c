@@ -3,6 +3,8 @@
  *  tâche radio : USB/C100, FIC (services, heure), MSC → superframes → AU → tampon différé ; scan
  *  tâche audio : tampon différé → FAAD2 → PCM → SAI ; PAD (DLS, DL+, diaporama) au moment de
  *                l'écoute, pour que l'écran suive le son ; sonnerie de secours ; montée du volume.
+ *                Le PCM est aussi couché sur la bande des effets (fx.h) ; quand un effet est demandé,
+ *                c'est la tête de lecture de cette bande qui alimente la sortie.
  *
  * L'interface n'appelle que les fonctions radio_* : les commandes passent par une file vers la
  * tâche radio, l'état se lit par copie sous verrou.
@@ -19,6 +21,7 @@
 #include "c100.h"
 #include "clock.h"
 #include "dab.h"
+#include "fx.h"
 #include "log.h"
 #include "neaacdec.h"
 #include "queue.h"
@@ -57,6 +60,8 @@ static volatile bool ov_on, ov_restart;
 static volatile uint8_t ov_tone;
 static volatile uint32_t ov_until;     /* échéance en ticks, 0 = sans fin */
 static volatile bool paused;
+static volatile bool live_req;         /* retour au direct demandé : traité par la tâche audio */
+static volatile int32_t seek_req;      /* saut demandé, en secondes (cumul) : de même */
 static volatile bool new_station;      /* la tâche audio doit repartir de zéro */
 static volatile bool playing;          /* flux DAB+ en cours d'écriture dans le tampon différé */
 
@@ -608,13 +613,110 @@ static void overlay_fill(void)
     }
 }
 
+/* Effets (fx.h) : tampon de sortie court, pour que le geste s'entende aussitôt, et bande décodée
+ * une demi-seconde en avance sur la tête de lecture */
+#define FX_RING_MS 50
+#define FX_AHEAD_MS 500
+static int16_t fx_buf[256 * 2];
+
+static NeAACDecHandle dec;
+static int cur_fmt = -1;
+static uint32_t frames_per_au = 1920, out_rate = 48000;
+
+/* Décode l'AU suivante de la file différée. Retourne le nombre de trames stéréo, et dans *pcm le son,
+ * valable jusqu'à l'appel suivant ; 0 s'il n'y a rien à lire (*empty vrai) ou si l'AU est inutilisable. */
+static uint32_t decode_next(int16_t **pcm_out, bool *empty)
+{
+    uint8_t f;
+    uint16_t len = ts_read(au_buf, &f);
+    *empty = !len;
+    if (!len)
+        return 0;
+    if (f != cur_fmt) {
+        if (dec)
+            NeAACDecClose(dec);
+        dec = NeAACDecOpen();
+        NeAACDecConfigurationPtr cfg = NeAACDecGetCurrentConfiguration(dec);
+        cfg->outputFormat = FAAD_FMT_16BIT;
+        cfg->downMatrix = 0;
+        NeAACDecSetConfiguration(dec, cfg);
+        uint8_t asc[4];
+        size_t n = dab_sf_asc(&formats[f], asc);
+        unsigned long rate;
+        unsigned char ch;
+        if ((signed char)NeAACDecInit2(dec, asc, (unsigned long)n, &rate, &ch) < 0) {
+            LOG("audio", "FAAD2 refuse le format %02x", f);
+            vTaskDelay(pdMS_TO_TICKS(100));
+            return 0;
+        }
+        cur_fmt = f;
+        out_rate = formats[f].out_rate;
+        frames_per_au = 960 * (formats[f].sbr ? 2 : 1);
+        audio_out_set_rate(out_rate);
+        if (fx_rate() != out_rate)
+            fx_tape_reset(out_rate);    /* la bande est à la fréquence de sortie */
+        LOG("audio", "décodeur : %lu Hz, %u canaux (ASC %u octets)", rate, ch, (unsigned)n);
+    }
+    NeAACDecFrameInfo info;
+    int16_t *pcm = NeAACDecDecode(dec, &info, au_buf, len);
+    dab_pad_feed_au(&pad, au_buf, len);
+    if (info.error || !pcm || !info.samples)
+        return 0;
+    uint32_t frames = info.samples / info.channels;
+    if (frames > 2048)
+        frames = 2048;
+    if (info.channels == 1) {
+        for (uint32_t i = 0; i < frames; i++)
+            stereo[2 * i] = stereo[2 * i + 1] = pcm[i];
+        pcm = stereo;
+    }
+    *pcm_out = pcm;
+    return frames;
+}
+
+/* La bande des effets et la file différée vont ensemble : la bande est ce que le décodeur a tiré de
+ * la file, dans l'ordre. Deux règles la tiennent juste. Quand le lecteur de la file recule pour
+ * décoder de nouveau ce qui n'a pas été entendu (pause), la bande recule d'autant de trames. Quand
+ * il saute ailleurs (retour au direct, saut au-delà de ce que la bande contient), la bande est
+ * coupée : la suite n'est plus dans la continuité de ce qui précède, et rien n'y retourne. */
+
+/* Le lecteur de la file saute ailleurs : le son en attente est jeté, la bande est coupée */
+static void drop_and_cut(void)
+{
+    audio_out_trim(0);
+    audio_out_flush();
+    fx_tape_cut();
+}
+
+/* Saut de `seconds` secondes (négatif : en arrière) dans l'écoute de la radio */
+static void do_seek(int32_t seconds, bool fx_on)
+{
+    int32_t fpa = (int32_t)frames_per_au, rate = (int32_t)out_rate;
+    if (fx_on) {
+        /* Effets en service : la tête saute sur la bande, sans rien décoder de nouveau, tant que la
+         * bande contient l'endroit visé. Au-delà, la file différée fait le reste du chemin : la tête
+         * est alors au bout de la bande (en avant) ou à `fx_ahead()` trames de lui (en arrière). */
+        int32_t rest = fx_jump(seconds * rate);
+        if (rest > 0) {
+            uint32_t skip = (uint32_t)(rest / fpa), d = ts_delay_aus();
+            ts_seek_back(d > skip ? d - skip : 0);
+            fx_tape_cut();
+        } else if (rest < 0) {
+            ts_seek_back(ts_delay_aus() + (fx_ahead() + (uint32_t)-rest) / frames_per_au);
+            fx_tape_cut();
+        }
+        return;
+    }
+    /* Le son en attente dans le tampon de sortie n'a pas été entendu : il compte dans le retard */
+    int32_t back = (int32_t)ts_delay_aus() + (int32_t)(audio_out_level() / frames_per_au) - seconds * rate / fpa;
+    drop_and_cut();
+    ts_seek_back(back > 0 ? (uint32_t)back : 0);
+}
+
 static void audio_task(void *arg)
 {
     (void)arg;
-    NeAACDecHandle dec = NULL;
-    int cur_fmt = -1;
-    uint32_t frames_per_au = 1920, out_rate = 48000;
-    bool prebuffer = true, was_tone = false, was_paused = false;
+    bool prebuffer = true, was_tone = false, was_paused = false, fx_on = false;
     enum { SRC_RADIO, SRC_PHONE, SRC_REPLAY } src = SRC_RADIO;
     uint32_t last_reg = 0;
     dab_pad_init(&pad, &(dab_pad_callbacks_t){on_dls, on_slide, NULL});
@@ -628,6 +730,8 @@ static void audio_task(void *arg)
                 audio_out_flush();
                 audio_out_regulate(0, 0);
                 was_tone = true;
+                fx_on = false;
+                fx_disengage();
             }
             tone_fill();
             vTaskDelay(pdMS_TO_TICKS(10));
@@ -637,6 +741,7 @@ static void audio_task(void *arg)
             /* après une sonnerie (minuteur), la radio reprend en direct */
             audio_out_flush();
             ts_seek_back(0);
+            fx_tape_cut();
             was_tone = false;
             prebuffer = true;
         }
@@ -651,6 +756,8 @@ static void audio_task(void *arg)
                 audio_out_regulate(0, 0);
                 audio_out_set_rate(48000);
                 src = want;
+                fx_on = false;      /* les effets ne portent que sur la radio */
+                fx_disengage();
                 LOG("audio", "source : %s", src == SRC_PHONE ? "Bluetooth" : "replay");
             }
             if (src == SRC_PHONE)
@@ -666,6 +773,7 @@ static void audio_task(void *arg)
             audio_out_regulate(0, 0);
             audio_out_set_rate(out_rate);
             ts_seek_back(0);
+            fx_tape_cut();
             src = SRC_RADIO;
             prebuffer = true;
             LOG("audio", "source : radio");
@@ -678,16 +786,118 @@ static void audio_task(void *arg)
             cur_fmt = -1;
             prebuffer = true;
             paused = false;
+            /* la bande des effets repart vide : boucle et lecture à l'envers tombent d'elles-mêmes */
+            fx_on = false;
+            fx_disengage();
+            fx_tape_reset(out_rate);
+            live_req = false;
+            seek_req = 0;
+        }
+
+        /* Demandes de l'interface : retour au direct, saut de quelques secondes */
+        if (live_req) {
+            live_req = false;
+            ts_seek_back(0);
+            paused = false;
+            if (fx_on)
+                fx_tape_cut();      /* les 50 ms en attente finissent de jouer */
+            else
+                drop_and_cut();
+        }
+        if (seek_req) {
+            taskENTER_CRITICAL();
+            int32_t seconds = seek_req;
+            seek_req = 0;
+            taskEXIT_CRITICAL();
+            do_seek(seconds, fx_on);
+        }
+
+        /* Effets : la sortie est alimentée par la tête de lecture de la bande, la bande par le
+         * décodeur, une demi-seconde en avance. La pause y arrête la tête, et la file différée garde
+         * le retard pris, quel que soit l'effet. */
+        if (fx_wanted()) {
+            if (!fx_on) {
+                /* Le son qui attend dans le tampon de sortie (0,3 s) retarderait chaque geste : on
+                 * n'en garde que 50 ms, et la tête se place sur la bande là où il s'arrête. Cela ne
+                 * s'entend pas. */
+                fx_set_hold(paused);
+                fx_engage(audio_out_trim(out_rate * FX_RING_MS / 1000));
+                fx_on = true;
+                was_paused = false;
+                /* le moteur attend lui-même d'avoir de quoi tenir : une attente en cours ici ne
+                 * doit pas ressurgir, périmée, quand il rendra la main */
+                prebuffer = false;
+                LOG("audio", "effets : en service");
+            }
+            fx_set_hold(paused);
+            fx_set_reserve(ts_delay_aus() * frames_per_au);
+            while (audio_out_level() < out_rate * FX_RING_MS / 1000) {
+                fx_render(fx_buf, 256);
+                audio_out_write(fx_buf, 256);
+            }
+            bool idle = true;
+            if (fx_ahead() < out_rate * FX_AHEAD_MS / 1000) {
+                int16_t *pcm;
+                bool empty;
+                uint32_t frames = decode_next(&pcm, &empty);
+                if (frames)
+                    fx_tape_write(pcm, frames);
+                idle = empty;
+            }
+            uint32_t now = xTaskGetTickCount();
+            if (now - last_reg >= 100) {
+                last_reg = now;
+                /* Retard sur le direct : ce qui attend en sortie, sur la bande et dans la file */
+                uint32_t total = audio_out_level() + fx_ahead() + ts_delay_aus() * frames_per_au;
+                bool live = total < out_rate / 1000 * 2 * LIVE_LATENCY_MS;
+                if (live && playing && fx_steady())
+                    audio_out_regulate(total, out_rate * LIVE_LATENCY_MS / 1000);
+                else
+                    audio_out_regulate(0, 0);
+                LOCK();
+                status.paused = paused;
+                status.delay_s = live && !paused ? 0 : total / out_rate;
+                status.buffer_s = ts_buffered_aus() * frames_per_au / out_rate;
+                UNLOCK();
+            }
+            /* La main aux autres tâches à chaque tour, même quand la bande est à remplir : l'écran
+             * doit pouvoir lire le doigt, la radio recevoir. Un tour décode 40 ms de son : avec 1 ms
+             * de pause, la bande se remplit encore plusieurs fois plus vite qu'elle ne se lit. */
+            vTaskDelay(pdMS_TO_TICKS(idle ? 2 : 1));
+            continue;
+        }
+        if (fx_on) {
+            fx_on = false;
+            uint32_t ahead = fx_ahead();
+            if (!paused && ahead <= out_rate * 3 / 2 && audio_out_free() > ahead + 4096) {
+                /* Ce qui est décodé devant la tête passe tel quel dans le tampon de sortie : la sortie
+                 * des effets ne s'entend pas non plus */
+                uint32_t n;
+                while ((n = fx_drain(fx_buf, 256)) != 0)
+                    audio_out_write(fx_buf, n);
+            } else {
+                /* Tête loin du bout de la bande (pause, retour d'une lecture à l'envers) : ce qui
+                 * n'a pas été entendu sera décodé de nouveau. La file différée recule d'un nombre
+                 * entier d'unités, la bande d'autant de trames. */
+                uint32_t back = (ahead + (paused ? 0 : audio_out_level())) / frames_per_au;
+                audio_out_trim(0);
+                audio_out_flush();
+                fx_tape_rewind(back * frames_per_au);
+                ts_seek_back(ts_delay_aus() + back);
+            }
+            fx_disengage();
+            LOG("audio", "effets : hors service");
         }
 
         if (paused) {
             if (!was_paused) {
                 /* On reprendra exactement là où l'on s'est arrêté : le PCM déjà décodé est jeté,
-                 * le lecteur du tampon différé recule d'autant */
-                uint32_t pcm = audio_out_level();
+                 * le lecteur du tampon différé recule d'autant, et la bande des effets avec lui */
+                uint32_t back = audio_out_trim(0) / frames_per_au;
                 audio_out_flush();
                 audio_out_regulate(0, 0);
-                ts_seek_back(ts_delay_aus() + pcm / frames_per_au);
+                fx_tape_rewind(back * frames_per_au);
+                ts_seek_back(ts_delay_aus() + back);
                 was_paused = true;
             }
             /* l'interface doit voir la pause et le retard qui grandit */
@@ -720,51 +930,19 @@ static void audio_task(void *arg)
         }
 
         if (audio_out_level() < target && audio_out_free() > 4096) {
-            uint8_t f;
-            uint16_t len = ts_read(au_buf, &f);
-            if (!len) {
-                if (audio_out_level() == 0 && playing)
-                    prebuffer = true;   /* plus rien : on rebufferise pour éviter les hachures */
-                vTaskDelay(pdMS_TO_TICKS(10));
-                continue;
-            }
-            if (f != cur_fmt) {
-                if (dec)
-                    NeAACDecClose(dec);
-                dec = NeAACDecOpen();
-                NeAACDecConfigurationPtr cfg = NeAACDecGetCurrentConfiguration(dec);
-                cfg->outputFormat = FAAD_FMT_16BIT;
-                cfg->downMatrix = 0;
-                NeAACDecSetConfiguration(dec, cfg);
-                uint8_t asc[4];
-                size_t n = dab_sf_asc(&formats[f], asc);
-                unsigned long rate;
-                unsigned char ch;
-                if ((signed char)NeAACDecInit2(dec, asc, (unsigned long)n, &rate, &ch) < 0) {
-                    LOG("audio", "FAAD2 refuse le format %02x", f);
-                    vTaskDelay(pdMS_TO_TICKS(100));
-                    continue;
+            int16_t *pcm;
+            bool empty;
+            uint32_t frames = decode_next(&pcm, &empty);
+            if (!frames) {
+                if (empty) {
+                    if (audio_out_level() == 0 && playing)
+                        prebuffer = true;   /* plus rien : on rebufferise pour éviter les hachures */
+                    vTaskDelay(pdMS_TO_TICKS(10));
                 }
-                cur_fmt = f;
-                out_rate = formats[f].out_rate;
-                frames_per_au = 960 * (formats[f].sbr ? 2 : 1);
-                audio_out_set_rate(out_rate);
-                LOG("audio", "décodeur : %lu Hz, %u canaux (ASC %u octets)", rate, ch, (unsigned)n);
-            }
-            NeAACDecFrameInfo info;
-            int16_t *pcm = NeAACDecDecode(dec, &info, au_buf, len);
-            dab_pad_feed_au(&pad, au_buf, len);
-            if (info.error || !pcm || !info.samples)
                 continue;
-            uint32_t frames = info.samples / info.channels;
-            if (frames > 2048)
-                frames = 2048;
-            if (info.channels == 1) {
-                for (uint32_t i = 0; i < frames; i++)
-                    stereo[2 * i] = stereo[2 * i + 1] = pcm[i];
-                pcm = stereo;
             }
             audio_out_write(pcm, frames);
+            fx_tape_write(pcm, frames);     /* et sur la bande des effets, pour qui voudra y revenir */
         } else {
             vTaskDelay(pdMS_TO_TICKS(10));
         }
@@ -804,6 +982,7 @@ void radio_init(void)
     status.volume = volume;
     radio_eq_update();
     ts_init();
+    fx_init();
     slide_init();
     xTaskCreate(radio_task, "radio", 2048, NULL, 4, NULL);
     /* FAAD2 place de gros tableaux sur la pile (SBR + PS : X_left/X_right ≈ 40 Kio, plus
@@ -844,6 +1023,7 @@ void radio_play(uint16_t sid)
 void radio_stop(void)
 {
     tone_on = false;
+    fx_reset();     /* un effet ne survit pas à l'extinction : la radio se rallume toujours normale */
     replay_off();
     send(CMD_STOP, 0, false);
 }
@@ -889,22 +1069,18 @@ void radio_resume(void)
     paused = false;
 }
 
+/* Le retour au direct et les sauts déplacent le lecteur de la file différée et, effets en service, la
+ * tête de la bande : c'est la tâche audio qui les fait, entre deux blocs de son. */
 void radio_go_live(void)
 {
-    ts_seek_back(0);
-    audio_out_flush();
-    paused = false;
+    live_req = true;
 }
 
 void radio_seek(int32_t seconds)
 {
-    /* AU de 40 ms en HE-AAC 48 kHz, 20 ms en AAC */
-    uint32_t au_ms = 40;
-    int32_t back = (int32_t)ts_delay_aus() - seconds * 1000 / (int32_t)au_ms;
-    if (back < 0)
-        back = 0;
-    audio_out_flush();
-    ts_seek_back((uint32_t)back);
+    taskENTER_CRITICAL();
+    seek_req += seconds;
+    taskEXIT_CRITICAL();
 }
 
 void radio_scan_start(bool reset)

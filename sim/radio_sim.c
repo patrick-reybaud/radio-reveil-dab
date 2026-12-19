@@ -4,6 +4,10 @@
  * (scan réel fait avec le dongle à Marseille). Les états évoluent avec le temps : démarrage
  * du dongle, accord, écoute ; le texte DLS change toutes les 15 s ; une image de diaporama
  * est générée ; la recherche parcourt les canaux de la bande III.
+ *
+ * La radio s'entend : un air synthétique, ou le fichier désigné par SIM_WAV (16 bits, 48 kHz), passe
+ * par le moteur d'effets de la carte (App/audio/fx.c) comme le fait sa tâche audio. Pause, différé,
+ * sauts de 10 s et effets s'essaient donc à l'oreille sur le Mac.
  */
 #include <ctype.h>
 #include <math.h>
@@ -12,6 +16,7 @@
 #include <string.h>
 
 #include "clock.h"
+#include "fx.h"
 #include "platform.h"
 #include "radio.h"
 #include "replay.h"
@@ -56,8 +61,6 @@ static radio_status_t rs;
 static uint32_t phase_until;        /* fin de l'état transitoire en cours */
 static uint32_t playing_since;
 static uint32_t tune_ms;
-static uint32_t pause_ms;
-static uint32_t base_delay_s;
 static uint32_t next_dls_ms;
 static int song;
 static bool tone;
@@ -72,6 +75,151 @@ static bool have_slide;
 void radio_sim_fast(bool f)
 {
     fast = f;
+}
+
+/* --- Son de la radio, par le moteur d'effets ------------------------------------------------ */
+
+#define SND_RATE 48000
+#define SND_AU 1920                 /* trames par unité décodée, comme en HE-AAC à 48 kHz */
+#define SND_LIVE (SND_RATE * FX_LIVE_MS / 1000)
+
+static SDL_AudioDeviceID audio_dev;
+static bool snd_on;                 /* une station est en écoute */
+static uint64_t snd_src;            /* trames de la source déjà couchées sur la bande */
+static uint64_t snd_sent;           /* trames émises par « l'émetteur » : il avance au rythme de l'écoute */
+static double snd_key = 1.0;        /* transposition de l'air, selon la station */
+static int16_t *snd_wav;
+static uint64_t snd_wav_frames;
+static uint32_t snd_pump_ms;
+
+static void snd_lock(void)
+{
+    if (audio_dev)
+        SDL_LockAudioDevice(audio_dev);
+}
+
+static void snd_unlock(void)
+{
+    if (audio_dev)
+        SDL_UnlockAudioDevice(audio_dev);
+}
+
+/* Air synthétique : accords tenus, notes piquées, un souffle rythmé. De quoi entendre une hauteur
+ * qui change, un sens de lecture, une boucle. */
+static void snd_source(uint64_t i, int16_t *l, int16_t *r)
+{
+    if (snd_wav) {
+        *l = snd_wav[2 * (i % snd_wav_frames)];
+        *r = snd_wav[2 * (i % snd_wav_frames) + 1];
+        return;
+    }
+    static const double chords[4][3] = {{220.0, 261.63, 329.63}, {174.61, 220.0, 261.63},
+                                        {196.0, 246.94, 293.66}, {164.81, 207.65, 246.94}};
+    static const double melody[8] = {659.25, 587.33, 523.25, 587.33, 659.25, 783.99, 659.25, 493.88};
+    double t = (double)i / SND_RATE, beat = t * 2.0, w = 2 * M_PI * snd_key * t;
+    int bar = (int)(t / 2.0) % 4, note = (int)beat % 8;
+    double v = 0, nt = beat - floor(beat);
+    for (int k = 0; k < 3; k++)
+        v += 0.12 * sin(w * chords[bar][k]) + 0.04 * sin(2 * w * chords[bar][k]);
+    double m = exp(-nt * 5.0) * (sin(w * melody[note]) + 0.3 * sin(3 * w * melody[note]));
+    uint32_t h = (uint32_t)i * 2654435761u;
+    h ^= h >> 13;
+    double hat = (nt > 0.5 && nt < 0.56) ? ((double)(h & 0xFFFF) / 32768.0 - 1.0) * 0.12 : 0;
+    *l = (int16_t)lrint(20000.0 * (v + 0.30 * m + hat));
+    *r = (int16_t)lrint(20000.0 * (v + 0.22 * m - hat));
+}
+
+static void snd_load_wav(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t h[12];
+    uint16_t ch = 0, bits = 0;
+    uint32_t sr = 0;
+    if (!f || fread(h, 1, 12, f) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) {
+        printf("[radio] SIM_WAV : %s n'est pas un fichier WAV lisible\n", path);
+        if (f)
+            fclose(f);
+        return;
+    }
+    for (uint8_t c[8]; fread(c, 1, 8, f) == 8;) {
+        uint32_t len = c[4] | c[5] << 8 | c[6] << 16 | (uint32_t)c[7] << 24;
+        if (!memcmp(c, "fmt ", 4)) {
+            uint8_t b[16];
+            if (len < 16 || fread(b, 1, 16, f) != 16)
+                break;
+            ch = (uint16_t)(b[2] | b[3] << 8);
+            sr = b[4] | b[5] << 8 | b[6] << 16 | (uint32_t)b[7] << 24;
+            bits = (uint16_t)(b[14] | b[15] << 8);
+            fseek(f, (long)(len - 16 + (len & 1)), SEEK_CUR);
+        } else if (!memcmp(c, "data", 4)) {
+            if (bits != 16 || sr != SND_RATE || (ch != 1 && ch != 2)) {
+                printf("[radio] SIM_WAV : il faut du 16 bits à 48 kHz, mono ou stéréo\n");
+                break;
+            }
+            uint64_t n = len / (2u * ch);
+            if (n > (uint64_t)SND_RATE * 600)
+                n = (uint64_t)SND_RATE * 600;
+            int16_t *raw = malloc(n * 2 * ch), *pcm = malloc(n * 4);
+            n = fread(raw, 2u * ch, n, f);
+            for (uint64_t i = 0; i < n; i++) {
+                pcm[2 * i] = raw[i * ch];
+                pcm[2 * i + 1] = raw[i * ch + ch - 1];
+            }
+            free(raw);
+            if (n > SND_RATE) {
+                snd_wav = pcm;
+                snd_wav_frames = n;
+                printf("[radio] la radio joue %s (%.0f s, en boucle)\n", path, (double)n / SND_RATE);
+            }
+            break;
+        } else {
+            fseek(f, (long)(len + (len & 1)), SEEK_CUR);
+        }
+    }
+    fclose(f);
+}
+
+static uint64_t snd_waiting(void)   /* reçu de l'émetteur, pas encore décodé : la file différée */
+{
+    return snd_sent > snd_src ? snd_sent - snd_src : 0;
+}
+
+/* Ce que fait la tâche audio de la carte, effets en service : la bande reçoit le son une demi-seconde
+ * en avance sur la tête, pas plus vite que l'émetteur ne l'envoie, et la tête alimente la sortie.
+ * `out` peut être NULL (pas de sortie son : captures d'écran). */
+static void snd_pump(int16_t *out, uint32_t frames)
+{
+    static int16_t au[SND_AU * 2], sink[1024 * 2];
+    while (frames) {
+        uint32_t n = frames < 1024 ? frames : 1024;
+        snd_sent += n;
+        while (fx_ahead() < SND_RATE / 2 && snd_waiting() >= SND_AU) {
+            for (uint32_t i = 0; i < SND_AU; i++)
+                snd_source(snd_src + i, &au[2 * i], &au[2 * i + 1]);
+            fx_tape_write(au, SND_AU);
+            snd_src += SND_AU;
+        }
+        uint64_t q = snd_waiting();
+        fx_set_reserve(q > 1u << 30 ? 1u << 30 : (uint32_t)q);
+        fx_set_hold(rs.paused);
+        fx_render(out ? out : sink, n);
+        if (out)
+            out += 2 * n;
+        frames -= n;
+    }
+}
+
+static void snd_start(void)
+{
+    snd_lock();
+    fx_tape_reset(SND_RATE);
+    fx_engage(0);
+    snd_src = 0;
+    snd_sent = SND_LIVE;
+    snd_key = pow(2.0, (double)(rs.sid % 7) / 12.0);
+    snd_pump_ms = platform_millis();
+    snd_on = true;
+    snd_unlock();
 }
 
 /* --- Catalogue (stations.json) ------------------------------------------- */
@@ -221,6 +369,9 @@ static void seed_presets(void)
 
 void radio_init(void)
 {
+    fx_init();
+    if (getenv("SIM_WAV"))
+        snd_load_wav(getenv("SIM_WAV"));
     stations_init();
     load_catalog();
     if (stations_count() == 0 && catalog_n) {
@@ -280,12 +431,15 @@ static void next_text(uint32_t now)
     next_dls_ms = now + 15000;
 }
 
+static bool audio_open(void);
+
 static void start_playing(uint32_t now)
 {
     rs.state = RADIO_PLAYING;
     playing_since = tune_ms = now;
-    base_delay_s = 0;
     rs.paused = false;
+    audio_open();
+    snd_start();
     have_slide = false;
     rs.slide_seq++;
     song = (int)(rs.sid % (SONG_COUNT + 1));
@@ -363,8 +517,19 @@ static void update(void)
     if (rs.state == RADIO_PLAYING) {
         uint32_t buffered = (now - tune_ms) / 1000;
         rs.buffer_s = buffered > 24 * 60 ? 24 * 60 : buffered;
-        uint32_t d = base_delay_s + (rs.paused ? (now - pause_ms) / 1000 : 0);
-        rs.delay_s = d > rs.buffer_s ? rs.buffer_s : d;
+        /* Sans sortie son (captures d'écran), le moteur avance ici, au rythme de l'horloge */
+        if (!audio_dev && snd_on) {
+            uint32_t ms = now - snd_pump_ms;
+            snd_pump(NULL, (ms > 500 ? 500 : ms) * (SND_RATE / 1000));
+        }
+        snd_pump_ms = now;
+        /* Retard sur le direct : ce qui attend sur la bande et dans la file, comme sur la carte */
+        snd_lock();
+        uint64_t late = snd_waiting() + fx_ahead();
+        snd_unlock();
+        rs.delay_s = !rs.paused && late < 2 * SND_LIVE ? 0 : (uint32_t)(late / SND_RATE);
+        if (rs.buffer_s < rs.delay_s)
+            rs.buffer_s = rs.delay_s;
     } else {
         rs.buffer_s = rs.delay_s = 0;
     }
@@ -420,6 +585,10 @@ void radio_play(uint16_t sid)
 void radio_stop(void)
 {
     replay_off();
+    fx_reset();
+    snd_lock();
+    snd_on = false;
+    snd_unlock();
     if (rs.state != RADIO_OFF && sim_verbose)
         printf("[radio] arrêt\n");
     rs.state = RADIO_OFF;
@@ -466,37 +635,42 @@ void radio_pause(void)
     update();
     if (rs.state != RADIO_PLAYING || rs.paused)
         return;
-    rs.paused = true;
-    pause_ms = platform_millis();
+    rs.paused = true;       /* la tête de la bande s'arrête (snd_pump) ; l'émetteur, lui, continue */
 }
 
 void radio_resume(void)
 {
     update();
-    if (!rs.paused)
-        return;
-    base_delay_s = rs.delay_s;
     rs.paused = false;
 }
 
 void radio_go_live(void)
 {
+    snd_lock();
     rs.paused = false;
-    base_delay_s = 0;
+    snd_src = snd_sent;     /* la file différée saute au direct… */
+    fx_tape_cut();          /* … et la bande est coupée, la tête à son bout */
+    snd_unlock();
     rs.delay_s = 0;
 }
 
 void radio_seek(int32_t seconds)
 {
     update();
-    int32_t d = (int32_t)rs.delay_s - seconds;
-    if (d < 0)
-        d = 0;
-    if (d > (int32_t)rs.buffer_s)
-        d = (int32_t)rs.buffer_s;
-    base_delay_s = (uint32_t)d;
-    if (rs.paused)
-        pause_ms = platform_millis();
+    snd_lock();
+    int32_t rest = fx_jump(seconds * SND_RATE);
+    if (rest > 0) {
+        /* en avant, plus loin que ce qui est décodé : la file différée saute le reste */
+        uint64_t q = snd_waiting();
+        snd_src += (uint64_t)rest < q ? (uint64_t)rest : q;
+        fx_tape_cut();
+    } else if (rest < 0) {
+        /* en arrière, plus loin que ce que la bande contient : la file différée recule d'autant */
+        uint64_t back = fx_ahead() + (uint64_t)-rest;
+        snd_src = snd_src > back ? snd_src - back : 0;
+        fx_tape_cut();
+    }
+    snd_unlock();
 }
 
 void radio_scan_start(bool reset)
@@ -528,8 +702,7 @@ void radio_sync_time(void)
         printf("[radio] remise à l'heure par le DAB (simulée)\n");
 }
 
-/* Sonneries jouées sur la sortie audio du Mac (SDL) : on les entend dans le simulateur */
-static SDL_AudioDeviceID audio_dev;
+/* Radio et sonneries jouées sur la sortie audio du Mac (SDL) : on les entend dans le simulateur */
 static tone_gen_t snd_main, snd_ov;
 static volatile bool snd_main_on, snd_ov_on;
 static volatile float snd_ov_gain;
@@ -546,6 +719,15 @@ static void audio_cb(void *ud, Uint8 *stream, int len)
     int16_t *out = (int16_t *)stream;
     uint32_t frames = (uint32_t)len / 4;
     memset(stream, 0, (size_t)len);
+    if (snd_on) {
+        /* La radio : le moteur avance même quand une sonnerie la remplace ou qu'elle est muette */
+        snd_pump(out, frames);
+        float g = rs.muted || snd_main_on ? 0.0f : vol_to_gain(rs.volume);
+        if (snd_ov_on)
+            g *= 0.25f;     /* elle s'efface sous le minuteur, comme sur la carte */
+        for (uint32_t i = 0; i < 2 * frames; i++)
+            out[i] = (int16_t)((float)out[i] * g);
+    }
     if (snd_main_on)
         tone_render(&snd_main, out, frames, vol_to_gain(rs.volume ? rs.volume : 30));
     if (snd_ov_on && snd_ov_until && (int32_t)(platform_millis() - snd_ov_until) >= 0)
@@ -566,7 +748,7 @@ static bool audio_open(void)
     want.freq = 48000;
     want.format = AUDIO_S16SYS;
     want.channels = 2;
-    want.samples = 1024;
+    want.samples = 512;     /* 11 ms : le scratch doit répondre au doigt */
     want.callback = audio_cb;
     audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (audio_dev)

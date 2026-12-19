@@ -7,7 +7,8 @@ Fait tourner l'interface LVGL (`firmware/App/ui`) et la logique applicative
 brew install sdl2 cmake ninja
 cmake -B build -G Ninja && ninja -C build
 ./build/radio_sim                 # fenêtre 800×480, la souris joue le rôle du doigt
-(cd build && ctest)               # tests : fuseau horaire (vs zoneinfo), réveils
+SIM_RADIO=1 ./build/radio_sim     # radio allumée d'emblée : on l'entend, avec ses effets
+(cd build && ctest)               # tests : fuseau horaire (vs zoneinfo), réveils, toucher (20 s)
 ./screenshots.sh                  # captures de tous les écrans dans screenshots/
 ```
 
@@ -17,22 +18,37 @@ Capture d'une séquence : `SIM_TAP="400,412" SIM_SHOTS=0,200,400,800 ./build/rad
 lance le minuteur, `SIM_SID=F201` écoute cette station, `SIM_LIVE=1` laisse l'écran `radio` en
 direct au lieu de le mettre en pause). Écran `replay` ; `SIM_REPLAY=play`, `pause` ou `load` : une
 émission en écoute. Écrans Bluetooth : `settings_bt`, `bt_scan`. Égaliseur : `eq`. Recherche du
-bruit de fond du haut-parleur : `bruit`. Mise à jour sans fil : `maj`
+bruit de fond du haut-parleur : `bruit`. Effets sur la radio : `fx`. Mise à jour sans fil : `maj`
 (`SIM_MAJ=start`, `transfer`, `save`, `install`, `error`, `old`, `refused`, `essai` ou `module`
-fige un état).
+fige un état ; `nowifi`, `injoignable` : le réseau de la maison manque ; `ancien` : module d'avant
+la 0.7.0, avec son point d'accès). Mises à jour par GitHub :
+`github` (`SIM_GITHUB=nouvelle`, `module`, `echec`, `refus` ou `ancien` : ce que répond le module
+simulé). Wi-Fi : `settings_wifi`, `wifi` (choix du réseau), `clavier`
+(`SIM_WIFI=aucun`, `ancien`, `relie`, `echec` ou `essai` ; `SIM_WIFI_VITE=1` : la liste des réseaux
+est là tout de suite). Recherche du replay : `replay_find` ; émissions favorites : `replay_favs`.
+Un doigt qui glisse : `SIM_TAP="300,300>300,120"` (`>` répétable ; `300,300+600` : il y reste
+600 ms ; `SIM_HOLD=1` : il reste posé pour la capture) ; avec `SIM_DEBUG=1`, la capture dit combien de
+sons de touche ont été joués.
 
 Clavier : flèches = joystick (haut/bas volume, gauche/droite présélection), Entrée = pause /
 reprise (ou snooze), W = bouton Wakeup (Maj+W = appui long), R = déclencher le réveil 1,
 Échap = quitter. L'éclairage est simulé en assombrissant la fenêtre.
+
+La radio s'entend : un air synthétique, ou le fichier donné par `SIM_WAV=<fichier.wav>` (16 bits,
+48 kHz, lu en boucle), passe par le moteur d'effets de la carte (`App/audio/fx.c`), nourri comme le
+fait sa tâche audio. La pause, le retard sur le direct, les sauts de 10 s et la fenêtre « Effets »
+(vitesse, envers, boucle, scratch à la souris sur le disque, Ambient) s'essaient donc à l'oreille.
+L'égaliseur du haut-parleur, lui, n'est pas appliqué.
 
 Au premier lancement, les stations viennent de `dab_test/stations.json`. Les réglages
 sont gardés dans `~/.radio-reveil-sim/` (ou `$RADIO_SIM_DIR`).
 
 | Fichier | Rôle |
 |---|---|
-| `radio_sim.c` | API `radio.h` simulée : démarrage, accord, DLS, diaporama, différé, scan |
+| `radio_sim.c` | API `radio.h` simulée : démarrage, accord, DLS, diaporama, différé, scan ; son de la radio par le moteur d'effets |
 | `bt_sim.c` | API `btctl.h` simulée : `SIM_BT=phone` (téléphone qui joue), `SIM_BT=speaker` (enceinte reliée) ou `SIM_BT=both` (les deux) ; la recherche fait apparaître quatre appareils un à un |
-| `replay_sim.c` | faux modem pour le catalogue du replay (`App/replay/rpcat.c`, le vrai) et lecteur simulé ; `SIM_REPLAY_FAIL=WIFI` fait échouer les listes |
+| `replay_sim.c` | faux modem pour le catalogue du replay (`App/replay/rpcat.c`, le vrai), recherche par mots comprise, et lecteur simulé ; `SIM_REPLAY_FAIL=WIFI` fait échouer les listes |
+| `wifi_sim.c` | API `wifictl.h` simulée : six réseaux apparaissent un à un ; une connexion aboutit en 3 s, sauf avec le mot de passe « mauvais123 » (refusé) |
 | `clock_sim.c` | heure du Mac + réglage manuel |
 | `platform_sim.c` | temps, éclairage, journal de la basse consommation et du réveil RTC |
 | `storage_file.c` | stockage des réglages et des stations dans des fichiers |

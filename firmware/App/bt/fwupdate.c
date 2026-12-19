@@ -38,10 +38,13 @@ static struct {
     uint32_t last_pct;
     TickType_t last_data;  /* dernier octet reçu : un transfert qui s'arrête est abandonné */
     volatile TickType_t reboot_at;
+    volatile bool defer;   /* redémarrage remis : voir fwupdate_defer() */
     char last[48];        /* dernier résultat, pour la console */
     char error[48];       /* dernier échec, pour l'écran */
     /* mode mise à jour, annoncé par le modem */
     bool served;          /* sa page est en ligne */
+    bool v2;              /* modem sans point d'accès : la page est sur le réseau de la maison */
+    bool no_wifi, wifi_failed;
     char ssid[33], ap_ip[16], lan_ip[16];
     char modem_new[16];   /* version que le modem a confirmée pendant le mode */
     bool modem_trial, modem_refused, modem_boot_old;
@@ -119,6 +122,7 @@ void fwupdate_mode(bool on)
         up.served = false;
         up.error[0] = up.modem_new[0] = up.lan_ip[0] = 0;
         up.modem_trial = up.modem_refused = false;
+        up.v2 = up.no_wifi = up.wifi_failed = false;
         up.mode_since = xTaskGetTickCount();
         UNLOCK();
     }
@@ -162,6 +166,11 @@ void fwupdate_ui_alive(void)
         NVIC_SystemReset();
 }
 
+void fwupdate_defer(bool defer)
+{
+    up.defer = defer;
+}
+
 void fwupdate_get(fwupdate_info_t *info)
 {
     memset(info, 0, sizeof *info);
@@ -177,6 +186,9 @@ void fwupdate_get(fwupdate_info_t *info)
     memcpy(info->ssid, up.ssid, sizeof info->ssid);
     memcpy(info->ap_ip, up.ap_ip, sizeof info->ap_ip);
     memcpy(info->lan_ip, up.lan_ip, sizeof info->lan_ip);
+    info->lan_only = up.v2;
+    info->no_wifi = up.no_wifi;
+    info->wifi_failed = up.wifi_failed;
     info->percent = up.size ? (uint8_t)((uint64_t)up.got * 100u / up.size) : 0;
     memcpy(info->error, up.error, sizeof info->error);
     memcpy(info->modem_new, up.modem_new, sizeof info->modem_new);
@@ -211,8 +223,12 @@ void fwupdate_link_up(void)
     }
 }
 
-/* Annonces du modem : « UPDATE AP <réseau> <adresse> », « UPDATE STA <adresse> » (ou ECHEC),
- * « ERR UPDATE <cause> », et pour sa propre mise à jour « UPDATE TRIAL <version> » (version reçue, à
+/* Annonces du modem. À partir de sa version 0.7.0 : « UPDATE V2 » (il n'ouvre pas de point d'accès,
+ * sa page est sur le réseau de la maison), puis « UPDATE STA <adresse> » (ou ECHEC : réseau
+ * injoignable) ou « UPDATE NOWIFI » (aucun réseau réglé). Avant : « UPDATE AP <réseau> <adresse> »,
+ * son point d'accès, et « UPDATE STA <adresse> » s'il connaît aussi le réseau de la maison. Un modem
+ * récent envoie encore « UPDATE AP », pour les radios anciennes : il n'en est pas tenu compte après
+ * « UPDATE V2 ». Puis « ERR UPDATE <cause> », et pour sa propre mise à jour « UPDATE TRIAL <version> » (version reçue, à
  * l'essai), « UPDATE MODEM OK <version> » (confirmée : la page a été rouverte avec elle),
  * « UPDATE MODEM REFUSED » (l'ancienne est revenue), « UPDATE WARN … » (chargeur sans retour). */
 static void mode_event(const char *m)
@@ -225,6 +241,26 @@ static void mode_event(const char *m)
             up.modem_trial = false;
             up.modem_refused = true;
         }
+        /* ce n'est peut-être plus la même version : il redira comment il sert sa page */
+        up.v2 = up.no_wifi = up.wifi_failed = false;
+        up.served = false;
+        up.lan_ip[0] = 0;
+        UNLOCK();
+        return;
+    }
+    if (!strcmp(m, "UPDATE V2")) {
+        LOCK();
+        up.v2 = true;
+        up.served = key[0] && up.lan_ip[0];
+        UNLOCK();
+        return;
+    }
+    if (!strcmp(m, "UPDATE NOWIFI")) {
+        LOCK();
+        up.no_wifi = true;
+        up.wifi_failed = false;
+        up.lan_ip[0] = 0;
+        up.served = up.served && !up.v2;
         UNLOCK();
         return;
     }
@@ -249,7 +285,7 @@ static void mode_event(const char *m)
     }
     if (!strncmp(m, "UPDATE AP ", 10)) {
         const char *ip = strrchr(m + 10, ' ');
-        if (!ip)
+        if (!ip || up.v2)
             return;
         LOCK();
         snprintf(up.ssid, sizeof up.ssid, "%.*s", (int)(ip - (m + 10)), m + 10);
@@ -257,7 +293,14 @@ static void mode_event(const char *m)
         up.served = key[0] != 0;
         UNLOCK();
     } else if (!strncmp(m, "UPDATE STA ", 11)) {
-        SET(lan_ip, m[11] >= '0' && m[11] <= '9' ? m + 11 : "");
+        bool ok = m[11] >= '0' && m[11] <= '9';
+        LOCK();
+        snprintf(up.lan_ip, sizeof up.lan_ip, "%s", ok ? m + 11 : "");
+        up.wifi_failed = !ok;
+        up.no_wifi = false;      /* relié ou injoignable : il y a bien un réseau réglé */
+        if (up.v2)
+            up.served = ok && key[0];
+        UNLOCK();
     } else if (!strncmp(m, "UPDATE MODEM OK ", 16)) {
         LOCK();
         snprintf(up.modem_new, sizeof up.modem_new, "%s", m + 16);
@@ -619,7 +662,7 @@ void fwupdate_poll(bool link_up)
         LOG("maj", "pas de fichier depuis %d min", MODE_IDLE_MS / 60000);
         fwupdate_mode(false);
     }
-    if (up.reboot_at && (int32_t)(now - up.reboot_at) >= 0) {
+    if (up.reboot_at && !up.defer && (int32_t)(now - up.reboot_at) >= 0) {
         LOG("maj", "redémarrage");
         vTaskDelay(pdMS_TO_TICKS(50));
         NVIC_SystemReset();

@@ -19,6 +19,7 @@
 #include "platform.h"
 #include "replay.h"
 #include "rpplayer.h"
+#include "storage_backend.h"
 
 TickType_t test_ticks = 1000;
 static int fails;
@@ -50,6 +51,26 @@ int64_t clock_utc(void) { return utc0 + test_ticks / 1000; }
 void clock_set_utc(int64_t u, uint16_t ms, bool d) { (void)u, (void)ms, (void)d; }
 uint32_t platform_millis(void) { return test_ticks; }
 
+/* ------------------------------------------------ mémoire permanente */
+static uint8_t stored[8][8192];
+static size_t stored_len[8];
+static int store_writes;
+size_t storage_read(store_key_t key, void *buf, size_t max)
+{
+    size_t n = stored_len[key] < max ? stored_len[key] : max;
+    memcpy(buf, stored[key], n);
+    return n;
+}
+bool storage_write(store_key_t key, const void *buf, size_t len)
+{
+    if (len > sizeof stored[0])
+        return false;
+    memcpy(stored[key], buf, len);
+    stored_len[key] = len;
+    store_writes++;
+    return true;
+}
+
 /* ------------------------------------------------ modem d'essai */
 static uint8_t *mp3;
 static uint32_t mp3_len;
@@ -71,6 +92,25 @@ static bool net_down_, modem_absent;
 static char event[48];
 static const char *api_fail;
 static uint32_t next_id = 5000, api_ms = 3000;
+static char find_q[48];
+static bool modem_old;
+static char url_in[160], url_asked[160];     /* adresse reçue par morceaux ; celle de la dernière liste par adresse */
+static int url_drop;                         /* 1 : la suite de l'adresse se perd ; 2 : toute l'adresse */
+
+/* Vingt épisodes d'une émission, précédés de son adresse comme le fait le module 0.7.1 */
+static void episodes(const char *url, const char *cursor, unsigned gen)
+{
+    li.len = 0;
+    int page = !strcmp(cursor, "-") ? 0 : 1;
+    if (!modem_old)
+        li.len += (uint32_t)sprintf(li.text + li.len, "U\t%s\n", url);
+    for (int i = 0; i < 20; i++)
+        li.len += (uint32_t)sprintf(li.text + li.len, "I\t%u\t%lu\t%u\t1\t\tÉpisode %d\n", next_id++,
+                                    (unsigned long)(utc0 - 86400 * (page * 20 + i)), 3000, page * 20 + i);
+    li.len += (uint32_t)sprintf(li.text + li.len, "N\t2\t%s\n", page ? "" : "MjA=");
+    li.done = 0, li.due = test_ticks + api_ms, li.gen = (uint8_t)gen;
+    chan_open(BL_CH_LIST, li.gen);
+}
 
 bool btlink_send(const char *t)
 {
@@ -105,15 +145,52 @@ bool btlink_send(const char *t)
         }
         li.done = 0, li.due = test_ticks + api_ms, li.gen = (uint8_t)gen;
         chan_open(BL_CH_LIST, li.gen);
-    } else if (sscanf(t, "RP SHOW %lu %23s %u", &id, c, &gen) == 3) {
+    } else if (modem_old && (!strncmp(t, "RP FQ ", 6) || !strncmp(t, "RP FIND ", 8))) {
+        /* modem d'avant la version 0.7.0 : « ERR commande inconnue », et rien d'autre */
+    } else if (!strncmp(t, "RP FQ ", 6)) {
+        snprintf(find_q, sizeof find_q, "%s", t + 6);
+    } else if (sscanf(t, "RP FIND %31s %u", s, &gen) == 2) {
+        /* le modem lit la liste des émissions par pages : les trouvées partent au fil de l'eau */
         li.len = 0;
-        int page = !strcmp(c, "-") ? 0 : 1;
-        for (int i = 0; i < 20; i++)
-            li.len += (uint32_t)sprintf(li.text + li.len, "I\t%u\t%lu\t%u\t1\t\tÉpisode %d\n", next_id++,
-                                        (unsigned long)(utc0 - 86400 * (page * 20 + i)), 3000, page * 20 + i);
-        li.len += (uint32_t)sprintf(li.text + li.len, "N\t2\t%s\n", page ? "" : "MjA=");
+        int found = 0;
+        for (int i = 0; i < 300 && !(api_fail && i == 150); i++) {
+            char name[40];
+            snprintf(name, sizeof name, "%s numéro %d", i % 3 ? "Histoire" : "Chronique", i);
+            if (strstr(name, find_q) && found < 60) {
+                li.len += (uint32_t)sprintf(li.text + li.len, "S\t%u\t%s\n", next_id++, name);
+                found++;
+            }
+            if (i % 100 == 99)
+                li.len += (uint32_t)sprintf(li.text + li.len, "P\t%d\n", i + 1);
+        }
+        if (api_fail)
+            li.len += (uint32_t)sprintf(li.text + li.len, "E\t%s\n", api_fail);
+        else
+            li.len += (uint32_t)sprintf(li.text + li.len, "N\t0\t%s\n", found == 60 ? "+" : "");
         li.done = 0, li.due = test_ticks + api_ms, li.gen = (uint8_t)gen;
         chan_open(BL_CH_LIST, li.gen);
+    } else if (modem_old && (!strncmp(t, "RP U", 4) || !strncmp(t, "RP SHOWU ", 9))) {
+        /* module d'avant la 0.7.1 : il ne connaît pas les émissions désignées par leur adresse */
+    } else if (!strncmp(t, "RP U= ", 6) || !strncmp(t, "RP U+ ", 6)) {
+        if (url_drop == 2 || (url_drop && t[4] == '+'))
+            return true;
+        size_t n = t[4] == '=' ? 0 : strlen(url_in);
+        snprintf(url_in + n, sizeof url_in - n, "%s", t + 6);
+    } else if (sscanf(t, "RP SHOWU %u %23s %u", &h, c, &gen) == 3) {
+        if (strlen(url_in) == h) {
+            snprintf(url_asked, sizeof url_asked, "%s", url_in);
+            episodes(url_in, c, gen);
+        } else {
+            li.len = (uint32_t)sprintf(li.text, "E\tGONE\n");
+            li.done = 0, li.due = test_ticks + api_ms, li.gen = (uint8_t)gen;
+            chan_open(BL_CH_LIST, li.gen);
+        }
+        url_in[0] = 0;          /* comme le vrai modem : l'adresse ne sert qu'une fois */
+    } else if (sscanf(t, "RP SHOW %lu %23s %u", &id, c, &gen) == 3) {
+        /* l'adresse de l'émission dépend du numéro de l'élément : 5003 → …/emission-5003 */
+        char url[64];
+        snprintf(url, sizeof url, "https://www.radiofrance.fr/franceinter/podcasts/emission-%lu", id);
+        episodes(url, c, gen);
     }
     return true;
 }
@@ -405,6 +482,217 @@ static void test_lists(void)
     CHECK((int64_t)replay_day_start(0) == 1797382800 - 21 * 3600);
 }
 
+/* Recherche par mots : les émissions trouvées s'affichent, chacune s'ouvre sur ses épisodes */
+static void test_find(void)
+{
+    replay_list_t l;
+    replay_item_t a, b;
+    printf("recherche\n");
+    utc0 = 1797442200 - test_ticks / 1000;
+    replay_open_day(0xF201, "FRANCE INTER", 0);
+    run(40000);
+    n_sent = 0;
+    replay_open_find(0xF201, "FRANCE INTER", "Chronique numéro 1");
+    replay_list(&l);
+    CHECK(l.find && !l.show && l.state == REPLAY_LIST_LOADING && l.count == 0 && !strcmp(l.query, "Chronique numéro 1"));
+    CHECK(n_sent == 2 && !strcmp(sent[0], "RP FQ Chronique numéro 1") && !strncmp(sent[1], "RP FIND FRANCEINTER ", 20));
+    run(4000);
+    replay_list(&l);
+    /* 12, 15, 18 et les numéros 102 à 198 qui se divisent par 3 */
+    printf("   « %s » : %u émissions, %u passées en revue\n", l.query, l.count, l.scanned);
+    CHECK(l.state == REPLAY_LIST_READY && l.find && l.count == 3 + 33 && l.scanned == 300 && !l.truncated && !l.more);
+    CHECK(replay_item(0, &a) && !strcmp(a.title, "Chronique numéro 12") && a.has_show && a.id && !a.dur_s);
+    /* une émission trouvée s'ouvre sur ses épisodes ; au retour, la recherche est encore là */
+    replay_open_show(&a);
+    run(4000);
+    replay_list(&l);
+    CHECK(l.show && !l.find && l.state == REPLAY_LIST_READY && l.count == 20 && !strcmp(l.show_name, "Chronique numéro 12"));
+    CHECK(replay_item(0, &b) && !strcmp(b.show, "Chronique numéro 12") && !b.has_show && b.dur_s == 3000);
+    n_sent = 0;
+    replay_open_find(0xF201, "FRANCE INTER", "Chronique numéro 1");
+    replay_list(&l);
+    CHECK(l.find && l.state == REPLAY_LIST_READY && l.count == 36 && n_sent == 0);     /* gardée */
+    /* trop de réponses : seules les premières viennent, et l'écran le dit */
+    replay_open_find(0xF201, "FRANCE INTER", "Histoire");
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 60 && l.truncated);
+    /* rien de trouvé */
+    replay_open_find(0xF201, "FRANCE INTER", "Zèbre");
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 0 && !l.truncated && l.scanned == 300);
+    /* le réseau tombe en route : ce qui est trouvé reste affiché, « Réessayer » refait la recherche */
+    api_fail = "WIFI";
+    replay_open_find(0xF201, "FRANCE INTER", "Chronique");
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_FAILED && l.count == 50 && l.error && strstr(l.error, "Wi-Fi"));
+    api_fail = NULL;
+    replay_more();
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 60 && l.truncated);
+    /* les épisodes demandés pendant qu'une recherche tourne l'interrompent ; elle est refaite au retour */
+    replay_open_find(0xF201, "FRANCE INTER", "numéro 7");
+    run(500);
+    replay_open_show(&a);
+    run(4000);
+    replay_list(&l);
+    CHECK(l.show && l.state == REPLAY_LIST_READY);
+    replay_open_find(0xF201, "FRANCE INTER", "numéro 7");
+    run(4000);
+    replay_list(&l);
+    CHECK(l.find && l.state == REPLAY_LIST_READY && l.count == 11 && replay_item(0, &b) && !strcmp(b.title, "Histoire numéro 7"));
+    /* la journée reprend sa place, sans rien redemander */
+    n_sent = 0;
+    replay_open_day(0xF201, "FRANCE INTER", 0);
+    replay_list(&l);
+    CHECK(!l.find && !l.show && l.state == REPLAY_LIST_READY && l.count > 0 && n_sent == 0);
+    /* un modem ancien ne connaît pas la recherche : pas de réponse, la liste finit en échec */
+    modem_old = true;
+    replay_open_find(0xF201, "FRANCE INTER", "ancien");
+    run(90000);
+    replay_list(&l);
+    CHECK(l.find && l.state == REPLAY_LIST_FAILED && l.count == 0);
+    modem_old = false;
+}
+
+/* Émissions favorites : gardées par la radio, rouvertes par leur adresse */
+static void test_favs(void)
+{
+    replay_list_t l;
+    replay_item_t a, b;
+    replay_fav_t f;
+    char url[REPLAY_URL_MAX];
+    printf("favoris\n");
+    utc0 = 1797442200 - test_ticks / 1000;
+    CHECK(replay_fav_count() == 0 && !replay_fav_get(0, &f) && !replay_fav_is(""));
+    /* les épisodes d'une émission arrivent avec son adresse */
+    replay_open_day(0xF201, "FRANCE INTER", 0);
+    run(40000);
+    CHECK(replay_item(3, &a));
+    replay_open_show(&a);
+    replay_list(&l);
+    CHECK(l.show && !l.show_url[0]);                 /* pas encore connue : pas de touche « Favori » */
+    run(4000);
+    replay_list(&l);
+    snprintf(url, sizeof url, "https://www.radiofrance.fr/franceinter/podcasts/emission-%lu", (unsigned long)a.id);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 20 && !strcmp(l.show_url, url));
+    /* ajoutée, écrite aussitôt, relue telle quelle ; une seconde fois ne la double pas */
+    store_writes = 0;
+    CHECK(replay_fav_add(l.show_name, "FRANCE INTER", l.show_url) && replay_fav_is(url) && replay_fav_count() == 1);
+    CHECK(replay_fav_add(l.show_name, "FRANCE INTER", l.show_url) && replay_fav_count() == 1 && store_writes == 2);
+    CHECK(replay_fav_get(0, &f) && !strcmp(f.title, a.show) && !strcmp(f.station, "FRANCE INTER") && !strcmp(f.url, url));
+    CHECK(stored_len[STORE_FAVS] == 16 + 4 + sizeof f);      /* une seule émission écrite, pas la table entière */
+    CHECK(!replay_fav_add("Sans adresse", "FRANCE INTER", "") && !replay_fav_add("", "FRANCE INTER", "https://x"));
+    /* la liste est bornée, et retirer une émission referme le rang */
+    char u[REPLAY_URL_MAX], longue[REPLAY_URL_MAX + 8];
+    for (int i = 1; i < REPLAY_FAVS_MAX; i++) {
+        snprintf(u, sizeof u, "https://www.radiofrance.fr/franceculture/podcasts/numero-%d", i);
+        CHECK(replay_fav_add("Autre émission", "FRANCE CULTURE", u));
+    }
+    CHECK(replay_fav_count() == REPLAY_FAVS_MAX && !replay_fav_add("De trop", "FIP", "https://www.radiofrance.fr/fip/x"));
+    memset(longue, 'a', sizeof longue - 1);
+    longue[sizeof longue - 1] = 0;
+    replay_fav_remove("https://www.radiofrance.fr/franceculture/podcasts/numero-1");
+    CHECK(replay_fav_count() == REPLAY_FAVS_MAX - 1 && !replay_fav_add("Trop longue", "FIP", longue));
+    CHECK(replay_fav_get(1, &f) && strstr(f.url, "numero-2") && replay_fav_get(0, &f) && !strcmp(f.url, url));
+    replay_fav_remove("https://inconnue");
+    CHECK(replay_fav_count() == REPLAY_FAVS_MAX - 1);
+
+    /* ouverte depuis les favoris alors que ses épisodes sont encore en mémoire : rien n'est redemandé */
+    replay_open_day(0xF202, "FRANCE CULTURE", 0);
+    run(40000);
+    n_sent = 0;
+    replay_open_fav(&f);
+    replay_list(&l);
+    CHECK(l.show && l.state == REPLAY_LIST_READY && l.count == 20 && n_sent == 0 && !strcmp(l.show_url, url));
+    /* une autre, jamais ouverte : son adresse part par morceaux de 40 caractères, puis la demande */
+    replay_fav_t g = {.title = "La Série documentaire", .station = "FRANCE CULTURE",
+                      .url = "https://www.radiofrance.fr/franceculture/podcasts/lsd-la-serie-documentaire"};
+    n_sent = 0;
+    url_asked[0] = 0;
+    replay_open_fav(&g);
+    replay_list(&l);
+    CHECK(l.show && l.state == REPLAY_LIST_LOADING && !strcmp(l.show_name, g.title) && !strcmp(l.show_url, g.url));
+    CHECK(n_sent == 3 && !strcmp(sent[0], "RP U= https://www.radiofrance.fr/franceculture") &&
+          !strcmp(sent[1], "RP U+ /podcasts/lsd-la-serie-documentaire") && !strncmp(sent[2], "RP SHOWU 75 - ", 14));
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 20 && l.more && !strcmp(url_asked, g.url));
+    CHECK(replay_item(0, &b) && !strcmp(b.show, g.title) && !b.has_show && b.dur_s == 3000);
+    /* épisodes plus anciens : par l'adresse encore, avec la suite */
+    n_sent = 0;
+    replay_more();
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 40 && !l.more && n_sent == 3 && !strncmp(sent[2], "RP SHOWU 75 MjA= ", 17));
+    /* un morceau d'adresse perdu en route : le modem refuse, « Réessayer » la renvoie entière */
+    replay_fav_t h = {.title = "Sur les épaules de Darwin", .station = "FRANCE INTER",
+                      .url = "https://www.radiofrance.fr/franceinter/podcasts/sur-les-epaules-de-darwin"};
+    url_drop = 1;
+    replay_open_fav(&h);
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_FAILED && l.count == 0);
+    url_drop = 0;
+    replay_more();
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 20 && !strcmp(url_asked, h.url));
+    /* toute l'adresse perdue, et la précédente avait la même longueur : le modem ne la ressert pas */
+    replay_fav_t h2 = {.title = "Sur les épaules de Newton", .station = "FRANCE INTER",
+                       .url = "https://www.radiofrance.fr/franceinter/podcasts/sur-les-epaules-de-newton"};
+    CHECK(strlen(h2.url) == strlen(h.url));
+    url_drop = 2;
+    url_asked[0] = 0;
+    replay_open_fav(&h2);
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_FAILED && l.count == 0 && !url_asked[0]);
+    url_drop = 0;
+    replay_more();
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 20 && !strcmp(url_asked, h2.url));
+    /* le modem redémarre : ses numéros ne valent plus rien, l'émission se redemande par son adresse,
+     * qu'elle soit venue des favoris ou d'une journée */
+    CHECK(!replay_link_event("HELLO bt_modem 0.7.1 cablage A"));
+    replay_list(&l);
+    CHECK(l.show && l.state == REPLAY_LIST_FAILED && l.count == 0);
+    replay_more();
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 20);
+    replay_open_day(0xF201, "FRANCE INTER", 0);
+    run(40000);
+    CHECK(replay_item(2, &a));
+    replay_open_show(&a);
+    run(4000);
+    replay_list(&l);
+    snprintf(url, sizeof url, "%s", l.show_url);
+    CHECK(l.state == REPLAY_LIST_READY && url[0]);
+    CHECK(!replay_link_event("HELLO bt_modem 0.7.1 cablage A"));
+    n_sent = 0;
+    url_asked[0] = 0;
+    replay_more();
+    run(4000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 20 && !strcmp(url_asked, url) && !strncmp(sent[0], "RP U= ", 6));
+    /* module d'avant la 0.7.1 : pas d'adresse, donc pas de touche « Favori » ; le reste marche */
+    modem_old = true;
+    replay_open_day(0xF201, "FRANCE INTER", 1);
+    run(40000);
+    CHECK(replay_item(1, &a));
+    a.show[0] = 'Z';                                 /* une émission pas encore en mémoire */
+    replay_open_show(&a);
+    run(4000);
+    replay_list(&l);
+    CHECK(l.show && l.state == REPLAY_LIST_READY && l.count == 20 && !l.show_url[0]);
+    modem_old = false;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -425,6 +713,8 @@ int main(int argc, char **argv)
     test_play();
     test_trouble();
     test_lists();
+    test_find();
+    test_favs();
     printf(fails ? "%d échecs\n" : "replay : tout passe\n", fails);
     return fails != 0;
 }

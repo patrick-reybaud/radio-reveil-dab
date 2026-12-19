@@ -15,6 +15,17 @@ et « Revenir au direct ». La pause reste à sa place, et le joystick recule ou
 radio reste accordée : le direct revient aussitôt. Changer de station, se mettre en veille ou un
 réveil arrêtent le replay. Un téléphone qui joue passe devant ; le replay attend.
 
+**Recherche par mots** (radio 0.8.0, module 0.7.0) : la loupe de l'écran Replay ouvre le clavier
+tactile. Un ou plusieurs mots du titre d'une émission, sans souci des accents ni des majuscules ;
+chaque mot peut n'être qu'un début. Les émissions trouvées s'ouvrent sur leurs épisodes. La
+recherche porte sur la station du catalogue, celle qu'on écoutait.
+
+**Émissions favorites** (radio 0.8.1, module 0.7.1) : l'écran des épisodes d'une émission a une
+touche « ★ Favori » ; la touche ★ de l'écran Replay ouvre la liste des favorites, de toutes les
+stations. La radio garde la liste (24 au plus) avec l'adresse de la page de chaque émission ; c'est
+par cette adresse que le module redemande ses épisodes. Un module plus ancien ne donne pas cette
+adresse : la touche « ★ Favori » n'apparaît pas.
+
 FIP et Mouv' n'ont pas de grille dans l'API : pas de touche Replay.
 
 ## 2. Ce que Radio France propose
@@ -32,9 +43,27 @@ Les journaux, la matinale, *La Terre au carré*, *Le 13/14* ou *Le téléphone s
 *Affaires sensibles* ni la plupart des humoristes : Radio France les garde pour son application. La
 liste indique combien de diffusions manquent.
 
+Mesuré le 19 décembre 2026 :
+
+| Demande | Résultat |
+|---|---|
+| *Affaires sensibles*, 40 dernières diffusions (18 jours) | **2** avec fichier (18 décembre, 27 novembre) |
+| Recherche | l'API n'en a pas ; `shows(station)` rend les émissions par 100 : 1 517 pour France Inter, 16 demandes, 19 Ko chacune |
+| Flux podcast public d'*Affaires sensibles* (`radiofrance-podcast.net/podcast09/podcast_<identifiant>.xml`) | 166 épisodes sur trois mois, dont 165 en AAC (M4A) et 1 en MP3 |
+| Même flux pour *Le Masque et la Plume*, *La Terre au carré*, *Grand bien vous fasse* | 50 sur 51, 87 sur 89 et 37 sur 38 en M4A |
+| Adresse de ce flux | absente de l'API (le champ `podcast` répond par une erreur) ; elle figure dans la page web de l'émission |
+| « Mon petit France Inter » | absente de l'API et du DAB+ ; flux en direct `icecast.radiofrance.fr/monpetitfranceinter-midfi.mp3` |
+
+Pour lire ces épisodes-là, il faudrait donc aller chercher l'adresse du flux dans la page de
+l'émission et lire du M4A : le décodeur AAC est déjà dans la radio (DAB+), pas la lecture du
+fichier M4A. Pour « Mon petit France Inter », il faudrait l'écoute d'un flux en direct par le
+Wi-Fi. Ni l'un ni l'autre n'est fait.
+
 **Conditions** : 1 000 demandes par jour. La demande de clé annonçait un seul appareil, un usage non
 commercial, et des émissions lues sans être conservées. Le code s'y tient : rien n'est écrit en
 mémoire permanente, et une journée déjà vue n'est pas redemandée (7 demandes par journée ouverte).
+Une recherche coûte la lecture de la liste des émissions de la station, une fois par mise en marche
+du module (16 demandes pour France Inter) ; les recherches suivantes n'en coûtent aucune.
 
 ## 3. Répartition entre les deux cartes
 
@@ -71,9 +100,12 @@ Il reste 5,4 Ko d'IRAM libres (18 Ko avant) et 33 % de la zone d'application.
 
 1. Charger les deux micrologiciels : modem 0.5.0 (supprimer `esp32/sdkconfig` avant de compiler),
    radio 0.5.0 ou plus. Les deux vont ensemble ; avec un seul des deux, tout marche sauf le replay.
-2. Donner la clé au modem, poste allumé : `dab_test/.venv/bin/python tools/replay_key.py`. Elle est
-   lue dans `.radiofrance_local`, exclu de git, et ne s'affiche pas.
-3. Le réseau Wi-Fi est celui déjà enregistré pour les mises à jour.
+2. Régler le réseau Wi-Fi sur l'écran de la radio : Réglages → Wi-Fi → « Choisir un réseau ». C'est
+   le seul endroit où il se règle, et le même réseau sert aux mises à jour.
+3. Donner la clé au modem : Réglages → Infos → « Mise à jour sans fil », ouvrir la page à l'adresse
+   affichée, y coller la clé (« Clé Radio France, pour le replay »). La page dit si Radio France
+   l'accepte. Sur table, par câble : `dab_test/.venv/bin/python tools/replay_key.py`, qui la lit
+   dans `.radiofrance_local`, exclu de git, sans l'afficher.
 
 ## 6. Essais
 
@@ -84,7 +116,12 @@ Faits sur Mac (`make -C tests/replay`, simulateur) :
   interruption du son, coupure définitive, Wi-Fi lent ;
 - catalogue : ordre, tranches, reprise d'une journée interrompue, 30 journées de suite, changements
   d'heure ;
-- demandes du modem envoyées telles quelles à la vraie API, réponses lues par son code.
+- demandes du modem envoyées telles quelles à la vraie API, réponses lues par son code ;
+- recherche : comparaison des titres sans accents, pages de la liste des émissions, résultats au
+  fil de l'eau, recherche gardée, interrompue, échouée puis refaite, module ancien qui ne la
+  connaît pas ;
+- réglage du Wi-Fi (`make -C tests/wifi`) : le code de la radio face à celui du modem, noms de 32
+  octets et mots de passe de 64, espaces et signes compris, un message perdu à chaque place.
 
 À vérifier sur les cartes :
 
@@ -94,4 +131,6 @@ Faits sur Mac (`make -C tests/replay`, simulateur) :
 - [ ] erreurs DAB Wi-Fi allumé et éteint (`status`, compteurs AU et Reed-Solomon) ;
 - [ ] téléphone qui joue, puis reprise du replay ;
 - [ ] charge du STM32 (`tasks`, `perf`) et fluidité d'une longue liste ;
-- [ ] mise à jour sans fil, dont le code Wi-Fi a été déplacé dans `net.c`.
+- [ ] mise à jour sans fil, dont le code Wi-Fi a été déplacé dans `net.c` ;
+- [ ] recherche des réseaux et connexion depuis l'écran, Bluetooth allumé ; page de mise à jour
+      servie sans point d'accès ; durée de la première recherche d'émissions.

@@ -49,7 +49,8 @@ Les commandes passent par le port série du ST-LINK (`../tools/cmd.sh "<commande
 | `settime AAAA-MM-JJ HH:MM`, `bright <0-100>`, `tasks` | réglage manuel de l'heure, éclairage, tâches FreeRTOS |
 | `lp on\|off`, `sleep`, `wut`, `ulpm on\|off`, `audio on\|off`, `deepoff <s>` | essais de la basse consommation (`deepoff` : arrêt complet avec réveil RTC après s secondes ; `rtc` : lecture du RTC) |
 | `amp`, `amp on`, `amp off`, `amp auto` | ampli du haut-parleur : état et niveau de sa commande D8 ; forcé allumé ou éteint pour les essais du shield ; retour au pilotage normal |
-| `update`, `update on`, `update off`, `update flash` | mise à jour sans fil : état (dernière réception, version à l'essai ou adoptée, chargeur capable ou non de revenir en arrière) ; lance le mode comme le bouton « Mise à jour sans fil » des réglages (le modem allume son Wi-Fi et sa page web, la clé s'affiche) ; l'arrête ; essai d'écriture et de relecture de la flash externe |
+| `update check`, `update install`, `update cancel` | versions publiées sur GitHub : chercher, installer, abandonner (`App/bt/majauto.c`) ; `update` dit où l'on en est |
+| `update`, `update on`, `update off`, `update flash` | mise à jour sans fil : état (dernière réception, version à l'essai ou adoptée, chargeur capable ou non de revenir en arrière) ; lance le mode comme « Par la page web » dans la fenêtre « Mises à jour » (le modem allume son Wi-Fi et sa page web, la clé s'affiche) ; l'arrête ; essai d'écriture et de relecture de la flash externe |
 | `replay`, `replay list`, `replay play <n>`, `replay seek <s>`, `replay pause`, `resume`, `stop`, `replay key <clé>` | replay de Radio France : état, liste affichée à l'écran, lecture ; `key` donne au modem la clé de l'API (ou `tools/replay_key.py`) |
 | `perf` | réactivité de l'interface : tours de boucle, écart maximal, durée maximale du rendu LVGL |
 | `cpu`, `cpu 400`, `cpu 200`, `cpu auto` | vitesse du cœur et charge mesurée (dernière fenêtre, maximum depuis la lecture précédente, accélérations demandées par la charge) ; vitesse imposée pour un essai ; retour au choix selon la charge |
@@ -68,7 +69,9 @@ App/dab/             bibliothèque DAB portable : FIC, superframes, Reed-Solomon
 App/audio/           audio_out.c (SAI1 → WM8994, volume numérique, dérive par PLL2), timeshift.c,
                      eq.c (égaliseur du haut-parleur : somme des deux voies, filtres, limiteur ;
                      préréglages eq_presets.h générés par ../tools/egalisation.py ; étude : ../docs/EGALISEUR.md),
-                     amp.c (commande du 12 V de l'ampli)
+                     amp.c (commande du 12 V de l'ampli),
+                     fx.c (effets sur la radio : bande des 21 dernières secondes, tête de lecture à
+                     vitesse et sens variables, boucle, scratch, mode Ambient ; ../docs/EFFETS.md)
 App/clock/           clock_rtc.c (RTC en UTC), tz_europe.c (heure de Paris)
 App/storage/         réglages et stations (blocs CRC), storage_flash.c (journal en flash)
 App/app/             logique applicative portable : modes, réveils, snooze, minuterie
@@ -82,8 +85,10 @@ App/power/           veilles en mode Stop (heure affichée ; écran éteint, que
 App/bt/              btlink.c (liaison SPI5 avec le modem Bluetooth ESP32, tâche « btlink »), btlink_proto.h
                      (format des paquets, commun avec ../esp32), btaudio.c et resample.c (son du téléphone),
                      btspk.c (son vers une enceinte), btctl.c (état Bluetooth pour l'interface, API
-                     btctl.h, simulée par ../sim/bt_sim.c), fwupdate.c et fw_stage.h (mise à jour sans fil : sauvegarde de la
-                     version en place, réception, mise à l'essai ; API fwupdate.h, simulée par ../sim/maj_sim.c) ;
+                     btctl.h, simulée par ../sim/bt_sim.c), wifictl.c (réseau Wi-Fi du modem, réglé sur
+                     l'écran : API wifictl.h, simulée par ../sim/wifi_sim.c), fwupdate.c et fw_stage.h (mise à jour sans fil : sauvegarde de la
+                     version en place, réception, mise à l'essai ; API fwupdate.h, simulée par ../sim/maj_sim.c),
+                     majauto.c (versions publiées sur GitHub : quand chercher, quand installer) ;
                      étude : ../docs/BLUETOOTH_ESP32.md
 App/replay/          émissions en replay : rpcat.c (catalogue, partagé avec le simulateur), rpplayer.c (MP3,
                      minimp3), rpchan.c (réception des données du modem) ; API replay.h ; étude : ../docs/REPLAY_WIFI.md
@@ -129,17 +134,28 @@ Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H
   charge réelle, à relever en écoute HE-AAC v2 avec diaporama.
 - **Égaliseur et somme des deux voies** (0.6.0) dans l'interruption de la sortie audio, en
   flottants simple précision : `../docs/EGALISEUR.md`. Essai : `make -C ../tests/egaliseur`.
+- **Effets sur la radio** (0.8.0) : le son décodé est aussi couché sur une bande en SDRAM ; quand un
+  effet est demandé, la tâche audio alimente la sortie par la tête de lecture de cette bande, avec
+  un tampon de sortie ramené à 50 ms. Hors effets, le chemin du son est celui d'avant. Le retour au
+  direct et les sauts sont faits par la tâche audio. `../docs/EFFETS.md` ; essai :
+  `make -C ../tests/effets`, qui fait aussi tourner la tâche audio elle-même (son texte est extrait
+  de `radio.c`, à partir du commentaire « Effets (fx.h) : tampon de sortie court » : ne pas le
+  déplacer sans adapter le Makefile). **Jamais tourné sur la carte.**
 - **FAAD2 reçoit l'AudioSpecificConfig** (`dab_sf_asc`) et non de l'ADTS : seul l'ASC signale
   les trames de 960 échantillons du DAB+.
 - **Volume numérique** dans l'interruption DMA : le codec reste à volume fixe, car son bus I2C4
   est partagé avec le tactile (pas d'accès concurrent depuis deux tâches).
 - **ULPM désactivé** en veille : la sortie d'ULPM après un mode Stop échoue (rafraîchissement DSI
   bloqué). Le lien reste dans l'état LP-11, le gain perdu est faible. À reprendre (`ulpm on`).
-- **Toucher** : le drapeau `PRESS_LOCK` de LVGL est retiré de tous les objets (sauf curseurs et
-  rouleaux) par un thème dérivé, pour qu'un doigt qui glisse hors d'un bouton annule le clic. Le
+- **Toucher** : un doigt qui glisse hors d'un bouton annule l'appui, avec 24 points de marge
+  (`press_check`, `App/ui/ui.c`), sauf sur les curseurs, les molettes et les objets marqués
+  `UI_FLAG_DRAG`. Le drapeau `PRESS_LOCK` de LVGL est gardé : sans lui, le bouton voisin prendrait
+  l'appui. Il ne peut d'ailleurs pas être retiré par un thème, le constructeur de LVGL le remet
+  ensuite. Essai : `sim/tests/test_touch.py`. Le
   tactile est lu toutes les 10 ms, l'I2C4 tourne à 400 kHz, et la tâche radio attend l'USB sur
   notification d'interruption au lieu de boucler. Un son de touche (désactivable dans Réglages ›
-  Son) est mixé dans la sortie audio dès l'appui, seulement sur les boutons, commandes et objets
+  Son) est mixé dans la sortie audio dès l'appui (au relâchement dans une liste qui défile ou sur une
+  molette), seulement sur les boutons, commandes et objets
   marqués `UI_FLAG_CLICK_ZONE` (rangées, cartes) : pas sur le fond d'un écran ni d'une fenêtre.
 - **Notifications** (`ui_toast`) : chaque écran leur réserve une place (`ui_notif_slot`) où elles
   remplacent l'heure (radio), le titre (menus) ou s'insèrent entre l'heure et la date (veille).
@@ -161,7 +177,8 @@ Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H
 - **Mise à jour sans fil, boîtier fermé** : lancée à l'écran (Réglages → Infos), transportée par le
   Wi-Fi du modem. La version en place est sauvegardée en flash externe avant d'être remplacée ; la
   nouvelle est à l'essai jusqu'à ce que l'interface tourne et que le modem réponde, sinon le chargeur
-  remet la sauvegarde (trois démarrages, ou B1 tenu 5 s à la mise sous tension). Le chargeur se
+  remet la sauvegarde (trois démarrages, ou B1 tenu 5 s à la mise sous tension). Depuis la 0.9.0, la
+  radio trouve elle-même les versions publiées sur GitHub (`make -C tests/majauto`). Le chargeur se
   flashe par câble (`scripts/flash/flash.sh --boot`) et ne se met pas à jour sans fil. Essai sur Mac,
   coupures de courant comprises : `make -C tests/btmaj`. Veille de la radio et réveils :
   `make -C tests/veille`. Revue complète du 18/12/2026, corrections et points ouverts :

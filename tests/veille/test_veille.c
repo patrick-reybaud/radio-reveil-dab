@@ -175,6 +175,10 @@ bool fwupdate_busy(void) { return upd_busy; }
 bool fwupdate_hold(void) { return upd_busy || upd_key[0]; }
 const char *fwupdate_key(void) { return upd_key; }
 void fwupdate_mode(bool on) { if (!on) { upd_key[0] = 0; mode_off_calls++; } }
+static bool gh_hold;                  /* recherche ou installation d'une version publiée sur GitHub */
+static int gh_cancels;
+bool majauto_hold(void) { return gh_hold; }
+void majauto_cancel(void) { gh_cancels += gh_hold; gh_hold = false; }
 void i2c_bus_check(void) { rcc.APB4ENR |= RCC_APB4ENR_RTCAPBEN | RCC_APB4ENR_I2C4EN; }
 void input_ignore_press(void) { ignore_calls++; }
 lv_obj_t *lv_screen_active(void) { return NULL; }
@@ -203,6 +207,8 @@ static void reset(void)
     lp_wanted = bt_playing = upd_busy = button = apb4_cut = false;
     wut_ok = true;
     upd_key[0] = 0;
+    gh_hold = false;
+    gh_cancels = 0;
     radio = RADIO_OFF;
     alarm_utc = 0;
     next_event = EV_RTC;
@@ -312,6 +318,71 @@ int main(int argc, char **argv)
     upd_key[0] = 0;
     loop(40);
     CHECK(stops >= 1);
+
+    title("recherche d'une nouvelle version en veille : le module se rallume, le son non, puis tout se rendort");
+    reset();
+    ask_sleep();
+    loop(60);
+    CHECK(!modem && !audio);
+    gh_hold = true;                    /* majauto.c, au passage entre deux sommeils */
+    n = stops;
+    loop(6000);                        /* une minute */
+    CHECK(modem && !audio && screen && stops <= n + 1);
+    gh_hold = false;
+    n = stops;
+    loop(40);
+    CHECK(!modem && stops > n);
+
+    title("la même, écran éteint : il le reste ; un toucher montre l'heure");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    loop(60);
+    CHECK(!screen && !modem);
+    gh_hold = true;
+    n = stops;
+    loop(3000);
+    CHECK(modem && !screen && !audio && stops <= n + 1);
+    touch_seen_asleep = true;
+    loop(2);
+    CHECK(screen && peeks == 1 && swallows == 1 && modem && !audio && activities == 0);
+    loop(300);
+    CHECK(screen);
+    loop(400);                         /* six secondes d'heure, pas toute la durée de la recherche */
+    CHECK(!screen && modem && !audio);
+    touch_seen_asleep = true;
+    loop(2);
+    CHECK(screen && peeks == 2);
+    gh_hold = false;
+    loop(700);
+    CHECK(!screen && !modem);          /* elle a fini : l'écran s'éteint de nouveau */
+
+    title("la même, sans l'option du toucher : l'écran reste éteint");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK);
+    loop(60);
+    gh_hold = true;
+    loop(100);
+    touch_seen_asleep = true;
+    loop(100);
+    CHECK(!screen && peeks == 0 && modem);
+
+    title("recherche en cours, un réveil se prépare : le poste revient tout de suite");
+    lp_wanted = false;
+    radio = RADIO_PLAYING;
+    loop(3);
+    CHECK(screen && audio && modem);
+
+    title("arrêt complet pendant une recherche : elle est abandonnée");
+    reset();
+    gh_hold = true;
+    plan_event = EV_TAP;
+    plan_stops = 3;
+    lp_wanted = true;
+    power_request(PLATFORM_LP_OFF);
+    loop(5);
+    CHECK(gh_cancels == 1 && stops == 3 && screen && audio);
 
     title("arrêt complet retardé par un transfert : annulé si l'on retouche l'écran");
     reset();

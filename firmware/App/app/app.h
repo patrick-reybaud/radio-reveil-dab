@@ -59,6 +59,16 @@ int64_t app_alarm_next_utc(const alarm_t *alarm, int64_t after);
 /* Activité utilisateur (toucher, joystick) : réveille l'éclairage en veille. */
 void app_user_activity(void);
 
+/* Heures où le poste n'entreprend rien de lui-même : la nuit des réglages de l'affichage, ou de 20 h à
+ * 9 h si aucune nuit n'y est réglée */
+bool app_quiet_hours(int64_t utc);
+/* Temps écoulé depuis le dernier geste de l'utilisateur, veille comprise */
+uint32_t app_idle_ms(void);
+/* Un réveil ou le minuteur sonne, le minuteur tourne, ou un réveil (rappel compris) tombe dans moins de
+ * `margin_s` secondes */
+bool app_alarm_near(int margin_s);
+/* Redémarrer maintenant ferait perdre une sonnerie, un rappel ou le minuteur, gardés en mémoire vive */
+bool app_restart_unwelcome(void);
 /* La basse consommation demandée (platform_low_power) est-elle toujours voulue ? Non dès qu'on
  * touche l'écran ou qu'un réveil se prépare. */
 bool app_low_power_wanted(void);

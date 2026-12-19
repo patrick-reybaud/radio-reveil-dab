@@ -18,6 +18,11 @@ uint32_t platform_millis(void)
     return (uint32_t)xTaskGetTickCount();
 }
 
+uint32_t platform_uptime_ms(void)
+{
+    return (uint32_t)xTaskGetTickCount() + power_slept_ms();
+}
+
 void platform_backlight(uint8_t percent)
 {
     static int last = -1;
@@ -60,6 +65,11 @@ void platform_set_alarm_mark(int64_t utc)
 const char *platform_version(void)
 {
     return FW_VERSION " (" __DATE__ ")";
+}
+
+const char *platform_version_number(void)
+{
+    return FW_VERSION;
 }
 
 void platform_click(void)

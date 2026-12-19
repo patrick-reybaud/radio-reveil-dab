@@ -423,6 +423,15 @@ uint32_t audio_out_write(const int16_t *frames, uint32_t n)
     return n;
 }
 
+uint32_t audio_out_trim(uint32_t keep)
+{
+    taskENTER_CRITICAL();
+    uint32_t level = ring_wr - ring_rd, drop = level > keep ? level - keep : 0;
+    ring_wr -= drop;
+    taskEXIT_CRITICAL();
+    return drop;
+}
+
 void audio_out_flush(void)
 {
     taskENTER_CRITICAL();

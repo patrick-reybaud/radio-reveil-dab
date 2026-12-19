@@ -57,6 +57,8 @@ main/net.c     Wi-Fi : réseau de la maison, allumage à la demande, priorité a
 main/replay.c  replay : demandes à l'API, téléchargement des émissions ; rpapi.c en lit les réponses
 main/chan.c    canaux de données sans perte vers la radio (listes, MP3)
 main/update.c  mode mise à jour : Wi-Fi, serveur web, écriture de la nouvelle version, relais vers la radio
+main/majnet.c  mise à jour depuis GitHub : lit la dernière version publiée et en télécharge les fichiers
+main/majfiche.c  sa fiche signée : lecture, contrôle de la signature (clé publique : maj_cle.pem)
 main/trial.c   mise à l'essai d'une version reçue (logique seule, essayée sur Mac : make -C ../tests/modem)
 main/board.c   organes de la carte que le modem n'utilise pas : son codec audio (ES8388) est mis en veille
                au démarrage, par quatre écritures sur son bus I2C interne (IO33, IO32) ; depuis la version 0.6.0
@@ -86,9 +88,13 @@ affiché par la radio précédé de « ← ».
 | `SINK DISCONNECT` | `SINK OFF` | déconnecte le téléphone (« Revenir à la radio ») |
 | `AVRC PLAY` / `PAUSE` / `NEXT` / `PREV` | — | commande le lecteur du téléphone |
 | `STAT` | `STAT bt=<0/1> spk=<0 libre, 1 connexion, 2 reliée> tel=<0/1> scan=<0/1> tas=<octets libres>` | |
-| `UPDATE ON <clé>` | `UPDATE AP <nom> 192.168.4.1`, puis `UPDATE STA <adresse>` | mode mise à jour : le modem redémarre sans Bluetooth, ouvre son point d'accès (mot de passe : la clé) et rejoint le réseau enregistré. La radio l'envoie par sa commande `update on` |
+| `UPDATE ON <clé>` | `UPDATE V2`, puis `UPDATE STA <adresse>` (ou `UPDATE STA ECHEC`, ou `UPDATE NOWIFI`) | mode mise à jour : le modem redémarre sans Bluetooth et rejoint le réseau de la maison ; il n'ouvre pas de point d'accès. `UPDATE NOWIFI` : aucun réseau réglé ; `ECHEC` : réseau injoignable, nouvel essai toutes les 15 s. Il envoie aussi `UPDATE AP <nom> <adresse>` pour les radios d'avant la 0.8.0, qui n'affichent l'adresse qu'après cette annonce ; les radios récentes n'en tiennent pas compte après `UPDATE V2` |
 | `UPDATE OFF` | `UPDATE OFF` | le modem redémarre et revient au Bluetooth |
-| — | `UPDATE TRIAL <version>`, puis `UPDATE MODEM OK <version>` ou `UPDATE MODEM REFUSED` | version du modem reçue à l'instant, à l'essai ; confirmée (la page a été rouverte avec la clé) ; ou l'ancienne est revenue |
+| — | `UPDATE TRIAL <version>`, puis `UPDATE MODEM OK <version>` ou `UPDATE MODEM REFUSED` | version du modem reçue à l'instant, à l'essai ; confirmée (elle a retrouvé GitHub, ou la page a été rouverte avec la clé) ; ou l'ancienne est revenue |
+| `MAJ CHECK` | `MAJ R <version> <taille>`, `MAJ M <version> <taille>`, `MAJ N= <note>`, `MAJ N+ <suite>`, puis `MAJ OK` | versions de la radio et du module publiées sur GitHub, fiche vérifiée |
+| `MAJ GET M` | `MAJ P <pour cent>`, puis `MAJ DONE M` | mode mise à jour lancé : installe la version publiée du module, qui redémarre à l'essai |
+| `MAJ GET R <version en place>` | les messages `FILE …` | mode mise à jour lancé : passe à la radio sa version publiée |
+| — | `MAJ ERR <cause>` | `NOWIFI`, `WIFI`, `NET` (GitHub), `NONE` (rien de publié), `FICHE`, `SIGN`, `OLD` (pas plus récente), `FILE`, `RADIO`, `BUSY`, `MODE` |
 | `UPDATE REVERT` | `UPDATE REVERT OK` | mode lancé : le modem reprend la version de son autre zone, à l'essai |
 | — | `ERR UPDATE <cause>`, `UPDATE WARN chargeur sans retour`, `ERR NVS`, `ERR BT arrets repetes` | mode impossible à démarrer ; chargeur flashé sans retour arrière ; mémoire des réglages inutilisable ; Bluetooth laissé éteint après trois arrêts sur erreur |
 | `RP KEY <clé>`, `RP KEY -` | `RP KEY OK` | garde en NVS la clé de l'Open API de Radio France, ou l'oublie ; `tools/replay_key.py` l'envoie sans l'afficher |
@@ -97,24 +103,38 @@ affiché par la radio précédé de « ← ».
 | `RP PLAY <n°> <seconde> <flux>` | `RP INFO <flux> <octets> <octets/s>`, puis le MP3 ; ou `RP ERR <flux> <code>` | télécharge la diffusion à partir de cette seconde |
 | `RP STOP`, `RP OFF` | `NET OFF` si le Wi-Fi était allumé | arrête l'écoute ; `RP OFF` (veille) coupe aussi le Wi-Fi |
 | `RP STAT` | `RP STAT cle=<0/1> api=<demandes> ram=<octets> ext=<octets>` | |
-| `WIFI <nom> <mot de passe>`, `WIFI -` | `WIFI enregistre <nom>` | enregistre le réseau de la maison (aussi possible depuis la page web), ou l'oublie |
+| `WSTAT` | `WCFG 1 <nom>` ou `WCFG 0`, `WKEY <0/1>`, puis `NET STA <adresse>` ou `NET OFF` | réseau enregistré, clé de l'Open API présente, état du Wi-Fi |
+| `WSCAN` | `WFOUND <dBm> <0/1 mot de passe> <nom>` par réseau, puis `WSCAN END <nombre>` ; `WSCAN ERR` | réseaux à portée, du plus fort au plus faible, 16 au plus. Allume le Wi-Fi au besoin |
+| `WSET S <nom>`, `WSET P <morceau>`…, `WSET GO <n> <p> <crc>` | `WSET OK` puis `WCFG 1 <nom>`, ou `WSET ERR <cause>` ; ensuite comme `WJOIN` | enregistre le réseau choisi sur l'écran de la radio. Nom et mot de passe partent en plusieurs messages (`wcfg.h`) ; longueurs et CRC font refuser un envoi dont un message s'est perdu |
+| `WSET -` | `WSET OK`, `WCFG 0` | oublie le réseau |
+| `WJOIN` | `WJOIN OK <adresse>` ou `WJOIN FAIL <PASS, ABSENT, AUTRE ou AUCUN>` | essaie le réseau enregistré (30 s au plus) |
+| `RP FQ <mots>` puis `RP FIND <station> <flux>` | liste (voir plus bas) | émissions de la station dont le titre contient ces mots. L'API n'a pas de recherche : le modem lit la liste des émissions (cent par demande) et la garde tant qu'il reste allumé |
+| `RP U= <morceau>`, `RP U+ <morceau>`…, puis `RP SHOWU <longueur> <suite ou -> <flux>` | liste | épisodes de l'émission désignée par l'adresse de sa page (émission favorite, gardée par la radio). L'adresse part par morceaux de 40 caractères ; si sa longueur n'est pas celle annoncée, la liste répond `E GONE` |
 
 Les listes du replay passent par le canal de données n° 1, en texte, une ligne par diffusion,
 champs séparés par des tabulations : `I n° début durée épisodes? émission titre`, puis
-`N <diffusions sans fichier> <suite>` ou `E <code>`. Codes d'erreur : `NOKEY`, `KEY` (refusée),
+`N <diffusions sans fichier> <suite>` ou `E <code>`. Une liste d'épisodes commence par
+`U <adresse de la page de l'émission>`. Une recherche rend `S n° titre` par émission
+trouvée, `P <émissions passées en revue>` après chaque page lue, puis `N 0 <+ s'il y en avait plus de 60>`.
+Codes d'erreur : `NOKEY`, `KEY` (refusée),
 `QUOTA`, `NOWIFI` (aucun réseau enregistré), `WIFI` (injoignable), `API`, `GONE` (numéro oublié),
 `FILE`, `MEM` (pas de mémoire externe).
 
 ## Mettre à jour sans fil
 
-Sur la radio : Réglages → Infos → « Mise à jour sans fil » (ou `update on` sur sa console). Puis la
-page `http://192.168.4.1` (réseau « Tuner-1975 », mot de passe : la clé affichée), ou depuis le
-réseau de la maison :
+Sur la radio : Réglages → Infos → « Mise à jour sans fil » (ou `update on` sur sa console). Le
+modem rejoint le réseau de la maison, réglé dans Réglages → Wi-Fi, et la radio affiche l'adresse de
+sa page et la clé de la session. Il n'ouvre plus de réseau à lui. La même page reçoit la clé de
+l'Open API de Radio France (`POST /rpkey`, le corps est la clé). Depuis ce réseau :
 
 ```sh
 curl -H "X-Update-Key: <clé>" --data-binary @build/bt_modem.bin http://<adresse>/esp32
 curl -H "X-Update-Key: <clé>" --data-binary @../firmware/build/radio_reveil.bin http://<adresse>/radio
 ```
+
+Depuis le module 0.8.0 et la radio 0.9.0, le poste va aussi chercher ses versions sur GitHub, sans
+ordinateur : [`../docs/MISE_A_JOUR_0.9.md`](../docs/MISE_A_JOUR_0.9.md). Le téléchargement s'essaie sur
+un ESP32 émulé : [`../tests/majqemu`](../tests/majqemu/README.md).
 
 Détail et mesures : [`../docs/BLUETOOTH_ESP32.md`](../docs/BLUETOOTH_ESP32.md), §10.
 

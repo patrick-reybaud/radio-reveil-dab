@@ -32,11 +32,13 @@ static const char *TAG = "replay";
 #define WIFI_IDLE_MS 120000      /* Wi-Fi coupé après ce temps sans demande ni écoute */
 #define URL_MAX 320
 #define STORE 1024               /* émissions dont on garde l'adresse : une dizaine de journées */
+#define REPLAY_TITLE 160         /* titre d'une ligne de liste */
+#define SHOW_URL 160             /* adresse de la page d'une émission, zéro final compris */
 
 /* Adresses des émissions annoncées à la radio, qui ne connaît que leur numéro */
 typedef struct {
     uint32_t id, duration;
-    char url[URL_MAX], show_url[160];
+    char url[URL_MAX], show_url[SHOW_URL];
 } entry_t;
 static entry_t *store;
 static uint32_t next_id;
@@ -44,10 +46,13 @@ static SemaphoreHandle_t store_lock;
 
 typedef struct {
     bool show;                   /* épisodes d'une émission, sinon tranche de grille */
+    bool find;                   /* recherche d'émissions par mots */
+    bool by_url;                 /* épisodes : l'émission est désignée par `url`, non par `id` */
     char station[32];
     int64_t start, end;
     uint32_t id;
     char cursor[24];
+    char url[SHOW_URL];
     uint8_t gen;
 } job_t;
 
@@ -62,6 +67,13 @@ static volatile bool listing, playing;
 static volatile TickType_t last_use;
 static char api_key[64];
 static uint32_t api_calls;
+/* Clé collée dans la page web : ce qu'en dit Radio France */
+enum { KEY_UNCHECKED, KEY_CHECKING, KEY_ACCEPTED, KEY_REFUSED, KEY_NO_ANSWER };
+static volatile uint8_t key_state;
+static char find_query[48];              /* mots à chercher (« RP FQ »), pour le « RP FIND » qui suit */
+/* Adresse d'une émission favorite, reçue par morceaux (« RP U= » puis « RP U+ ») pour le
+ * « RP SHOWU » qui suit : la radio la garde, le modem ne retient rien d'une veille à l'autre */
+static char show_url_in[SHOW_URL];
 static volatile bool key_changed;        /* la connexion ouverte porte encore l'ancienne clé */
 static bool started;
 
@@ -95,6 +107,7 @@ static bool key_save(const char *k)
     nvs_close(h);
     strlcpy(api_key, ok ? k : "", sizeof api_key);
     key_changed = true;
+    key_state = KEY_UNCHECKED;
     return ok;
 }
 
@@ -248,7 +261,7 @@ static char *api_post(const char *body, uint8_t gen, const char **err)
 static void run_job(const job_t *j)
 {
     const char *err = NULL;
-    char body[512], line[64], show_url[160] = "", *json = NULL;
+    char body[512], line[64], show_url[SHOW_URL] = "", *json = NULL;
     bool ok = false;
     emit_t e = {.gen = j->gen};
     rpapi_result_t res = {0};
@@ -257,10 +270,14 @@ static void run_job(const job_t *j)
     } else if (!key_load()) {
         err = "NOKEY";
     } else if (j->show) {
-        xSemaphoreTake(store_lock, portMAX_DELAY);
-        if (store[j->id % STORE].id == j->id)
-            strlcpy(show_url, store[j->id % STORE].show_url, sizeof show_url);
-        xSemaphoreGive(store_lock);
+        if (j->by_url) {
+            strlcpy(show_url, j->url, sizeof show_url);
+        } else {
+            xSemaphoreTake(store_lock, portMAX_DELAY);
+            if (store[j->id % STORE].id == j->id)
+                strlcpy(show_url, store[j->id % STORE].show_url, sizeof show_url);
+            xSemaphoreGive(store_lock);
+        }
         if (!rpapi_show_query(body, sizeof body, show_url, j->cursor))
             err = "GONE";
     } else if (!rpapi_day_query(body, sizeof body, j->station, j->start, j->end)) {
@@ -274,6 +291,12 @@ static void run_job(const job_t *j)
             json = api_post(body, j->gen, &err);
     }
     if (json) {
+        if (j->show) {
+            /* l'adresse de l'émission d'abord : c'est elle que la radio garde dans ses favoris */
+            out(j->gen, "U\t");
+            out(j->gen, show_url);
+            out(j->gen, "\n");
+        }
         ok = j->show ? rpapi_show_parse(json, emit, &e, &res) : rpapi_day_parse(json, j->start, j->end, emit, &e, &res);
         if (!ok) {
             err = "API";
@@ -291,15 +314,155 @@ static void run_job(const job_t *j)
         chan_finish(BL_CH_LIST, j->gen);
 }
 
+/* ---------------------------------------------------------------- recherche par mots */
+
+/* L'Open API n'a pas de recherche. Le modem lit donc la liste des émissions de la station, cent par
+ * demande (une quinzaine de demandes pour France Inter), et cherche dans les titres. La liste est
+ * gardée tant que le modem reste allumé : les recherches suivantes ne demandent plus rien. Les
+ * émissions trouvées partent au fil de la lecture. */
+#define IDX_BYTES (384u * 1024u)
+#define IDX_SHOWS 4096
+#define IDX_PAGES 45
+#define FIND_MAX 60              /* émissions rendues par recherche */
+
+static struct {
+    char station[32];
+    char *text;                  /* « titre\0adresse\0 », à la suite */
+    uint32_t *at;                /* début de chaque émission dans `text` */
+    uint32_t used;
+    uint16_t count, pages;
+    bool complete;
+    char cursor[RPAPI_CURSOR_MAX];   /* page suivante à demander */
+} idx;
+
+typedef struct {
+    uint8_t gen;
+    int found;
+    bool full;                   /* plus de FIND_MAX émissions : la suite n'est pas rendue */
+    char q[64];
+} find_t;
+
+static void find_emit(find_t *f, const char *title, const char *url)
+{
+    char folded[200], show[REPLAY_TITLE], line[REPLAY_TITLE + 32];
+    rpapi_fold(folded, sizeof folded, title);
+    if (!rpapi_match(folded, f->q))
+        return;
+    if (f->found >= FIND_MAX) {
+        f->full = true;
+        return;
+    }
+    f->found++;
+    xSemaphoreTake(store_lock, portMAX_DELAY);
+    uint32_t id = next_id++;
+    entry_t *s = &store[id % STORE];
+    s->id = id;
+    s->duration = 0;
+    s->url[0] = 0;               /* une émission, pas un fichier : seuls ses épisodes se demandent */
+    strlcpy(s->show_url, url, sizeof s->show_url);
+    xSemaphoreGive(store_lock);
+    rpapi_clean(show, sizeof show, title);
+    snprintf(line, sizeof line, "S\t%" PRIu32 "\t%s\n", id, show);
+    out(f->gen, line);
+}
+
+static void idx_add(void *ctx, const char *title, const char *url)
+{
+    size_t a = strlen(title) + 1, b = strlen(url) + 1;
+    if (b > sizeof ((entry_t *)0)->show_url)
+        return;
+    if (idx.count >= IDX_SHOWS || idx.used + a + b > IDX_BYTES) {
+        idx.complete = true;     /* liste démesurée : on s'en tient au début */
+        return;
+    }
+    idx.at[idx.count++] = idx.used;
+    memcpy(idx.text + idx.used, title, a);
+    memcpy(idx.text + idx.used + a, url, b);
+    idx.used += (uint32_t)(a + b);
+    find_emit(ctx, title, url);
+}
+
+static void run_find(const job_t *j)
+{
+    find_t f = {.gen = j->gen};
+    const char *err = NULL;
+    char body[320], line[64];
+    rpapi_fold(f.q, sizeof f.q, find_query);
+    if (!idx.text) {
+        idx.text = ext_malloc(IDX_BYTES);
+        idx.at = ext_malloc(IDX_SHOWS * sizeof *idx.at);
+    }
+    if (!store || !idx.text || !idx.at) {
+        err = "MEM";
+    } else if (!key_load()) {
+        err = "NOKEY";
+    } else if (!f.q[0]) {
+        err = "API";
+    } else if (strcmp(idx.station, j->station)) {
+        idx.count = idx.pages = 0;
+        idx.used = 0;
+        idx.complete = false;
+        idx.cursor[0] = 0;
+        strlcpy(idx.station, j->station, sizeof idx.station);
+    }
+    /* ce qui est déjà connu, puis la suite de la liste, page par page */
+    for (int i = 0; !err && i < idx.count && list_gen == j->gen; i++) {
+        const char *title = idx.text + idx.at[i];
+        find_emit(&f, title, title + strlen(title) + 1);
+    }
+    while (!err && !idx.complete && list_gen == j->gen) {
+        char next[RPAPI_CURSOR_MAX];
+        int n = 0;
+        if (!rpapi_shows_query(body, sizeof body, j->station, idx.cursor)) {
+            err = "API";
+            break;
+        }
+        net_result_t r = net_up(20000);
+        if (r != NET_OK) {
+            err = net_error(r);
+            break;
+        }
+        char *json = api_post(body, j->gen, &err);
+        if (!json)
+            break;
+        err = NULL;
+        bool ok = rpapi_shows_parse(json, idx_add, &f, &n, next, sizeof next);
+        if (!ok)
+            ESP_LOGW(TAG, "réponse inattendue : %.160s", json);
+        free(json);
+        if (!ok) {
+            err = "API";
+            break;
+        }
+        strlcpy(idx.cursor, next, sizeof idx.cursor);
+        if (!next[0] || ++idx.pages >= IDX_PAGES)
+            idx.complete = true;
+        /* avancement : la radio sait que le modem cherche encore */
+        snprintf(line, sizeof line, "P\t%u\n", idx.count);
+        out(j->gen, line);
+    }
+    if (list_gen != j->gen)
+        return;
+    if (err)
+        snprintf(line, sizeof line, "E\t%s\n", err);
+    else
+        snprintf(line, sizeof line, "N\t0\t%s\n", f.full ? "+" : "");
+    if (out(j->gen, line))
+        chan_finish(BL_CH_LIST, j->gen);
+}
+
 static void list_task(void *arg)
 {
-    job_t j;
+    static job_t j;              /* hors de la pile : la demande porte l'adresse d'une émission */
     for (;;) {
         if (xQueueReceive(job_q, &j, pdMS_TO_TICKS(1000)) == pdTRUE) {
             if (j.gen != list_gen)
                 continue;
             listing = true;
-            run_job(&j);
+            if (j.find)
+                run_find(&j);
+            else
+                run_job(&j);
             last_use = xTaskGetTickCount();
             listing = false;
         } else if (!playing && xTaskGetTickCount() - last_use > pdMS_TO_TICKS(WIFI_IDLE_MS)) {
@@ -570,9 +733,11 @@ void replay_init(void)
 
 bool replay_command(const char *cmd)
 {
-    job_t j = {0};
+    /* hors de la pile : la demande porte l'adresse d'une émission. Une seule tâche appelle ici. */
+    static job_t j;
     play_t p = {0};
-    unsigned gen, hours;
+    memset(&j, 0, sizeof j);
+    unsigned gen, hours, len;
     if (strncmp(cmd, "RP ", 3))
         return false;
     if (!strncmp(cmd, "RP KEY ", 7)) {
@@ -597,7 +762,22 @@ bool replay_command(const char *cmd)
         return true;
     }
     start();
-    if (sscanf(cmd, "RP DAY %31s %" SCNd64 " %u %u", j.station, &j.start, &hours, &gen) == 4) {
+    if (!strncmp(cmd, "RP FQ ", 6)) {         /* mots de la recherche qui suit */
+        strlcpy(find_query, cmd + 6, sizeof find_query);
+        return true;
+    }
+    if (!strncmp(cmd, "RP U= ", 6)) {         /* adresse de l'émission du « RP SHOWU » qui suit */
+        strlcpy(show_url_in, cmd + 6, sizeof show_url_in);
+        return true;
+    }
+    if (!strncmp(cmd, "RP U+ ", 6)) {
+        strlcat(show_url_in, cmd + 6, sizeof show_url_in);
+        return true;
+    }
+    if (sscanf(cmd, "RP FIND %31s %u", j.station, &gen) == 2) {
+        j.find = true;
+        j.gen = (uint8_t)gen;
+    } else if (sscanf(cmd, "RP DAY %31s %" SCNd64 " %u %u", j.station, &j.start, &hours, &gen) == 4) {
         j.end = j.start + (int64_t)hours * 3600;
         j.gen = (uint8_t)gen;
     } else if (sscanf(cmd, "RP SHOW %" SCNu32 " %23s %u", &j.id, j.cursor, &gen) == 3) {
@@ -605,6 +785,16 @@ bool replay_command(const char *cmd)
         j.gen = (uint8_t)gen;
         if (!strcmp(j.cursor, "-"))
             j.cursor[0] = 0;
+    } else if (sscanf(cmd, "RP SHOWU %u %23s %u", &len, j.cursor, &gen) == 3) {
+        j.show = j.by_url = true;
+        j.gen = (uint8_t)gen;
+        if (!strcmp(j.cursor, "-"))
+            j.cursor[0] = 0;
+        /* un morceau manquant : adresse vide, la liste répond « GONE » et la radio redemande.
+         * L'adresse ne sert qu'une fois : celle d'une demande ne peut pas passer pour la suivante */
+        if (strlen(show_url_in) == len)
+            strlcpy(j.url, show_url_in, sizeof j.url);
+        show_url_in[0] = 0;
     } else if (sscanf(cmd, "RP PLAY %" SCNu32 " %" SCNu32 " %u", &p.id, &p.sec, &gen) == 3) {
         p.gen = (uint8_t)gen;
         play_gen = p.gen;
@@ -618,4 +808,77 @@ bool replay_command(const char *cmd)
     chan_open(BL_CH_LIST, j.gen);
     xQueueOverwrite(job_q, &j);
     return true;
+}
+
+/* ---------------------------------------------------------------- pour la page web et le Wi-Fi */
+
+bool replay_key_present(void)
+{
+    return key_load();
+}
+
+bool replay_key_set(const char *k)
+{
+    return key_save(k);
+}
+
+/* Une demande minime à l'Open API : la clé est-elle acceptée ? */
+static void key_check_task(void *arg)
+{
+    static const char body[] = "{\"query\":\"{ brand(id: FRANCEINTER) { title } }\"}";
+    esp_http_client_config_t cfg = {
+        .url = API_URL,
+        .method = HTTP_METHOD_POST,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 15000,
+    };
+    int status = 0;
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (c) {
+        esp_http_client_set_header(c, "Content-Type", "application/json");
+        esp_http_client_set_header(c, "x-token", api_key);
+        esp_http_client_set_post_field(c, body, (int)strlen(body));
+        if (esp_http_client_perform(c) == ESP_OK)
+            status = esp_http_client_get_status_code(c);
+        esp_http_client_cleanup(c);
+    }
+    if (status)
+        api_calls++;
+    ESP_LOGI(TAG, "clé de l'Open API : statut %d", status);
+    if (key_state == KEY_CHECKING)       /* sinon elle a encore changé entre-temps */
+        key_state = status == 200 ? KEY_ACCEPTED : status == 401 || status == 403 ? KEY_REFUSED : KEY_NO_ANSWER;
+    vTaskDelete(NULL);
+}
+
+void replay_key_check(void)
+{
+    if (!key_load() || key_state == KEY_CHECKING)
+        return;
+    key_state = KEY_CHECKING;
+    if (xTaskCreatePinnedToCore(key_check_task, "rp_cle", 8192, NULL, 4, NULL, 1) != pdPASS)
+        key_state = KEY_NO_ANSWER;
+}
+
+const char *replay_key_text(void)
+{
+    if (!key_load())
+        return "absente";
+    switch (key_state) {
+    case KEY_CHECKING: return "enregistrée, vérification en cours";
+    case KEY_ACCEPTED: return "enregistrée, acceptée par Radio France";
+    case KEY_REFUSED: return "enregistrée, mais refusée par Radio France";
+    case KEY_NO_ANSWER: return "enregistrée, non vérifiée (Radio France injoignable)";
+    default: return "enregistrée";
+    }
+}
+
+void replay_net_watch(void)
+{
+    start();
+    last_use = xTaskGetTickCount();
+}
+
+void replay_net_used(void)
+{
+    last_use = xTaskGetTickCount();
 }

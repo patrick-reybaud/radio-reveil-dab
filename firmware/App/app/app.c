@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "clock.h"
+#include "fx.h"
 #include "platform.h"
 #include "radio.h"
 #include "settings.h"
@@ -47,6 +48,7 @@ static struct {
     uint32_t timer_end_ms;      /* minuteur de cuisine, 0 = arrêté */
     uint32_t timer_ring_ms;     /* début de la sonnerie du minuteur, 0 = ne sonne pas */
     uint32_t activity_ms;
+    uint32_t activity_up;       /* le même instant, en temps qui ne s'arrête pas en veille */
     uint32_t hold_ms;           /* dernier instant où l'interface a retenu la basse consommation */
     bool lp_requested;
     bool deep_off;
@@ -60,6 +62,12 @@ static struct {
     bool clock_was_set;
     uint32_t unset_sync_ms;     /* dernière demande d'heure au DAB, heure inconnue */
 } st;
+
+static void note_activity(uint32_t now_ms)
+{
+    st.activity_ms = now_ms;
+    st.activity_up = platform_uptime_ms();
+}
 
 static int64_t max64(int64_t a, int64_t b)
 {
@@ -133,7 +141,7 @@ static void enter_standby(void)
     st.preroll_active = false;
     st.lp_requested = false;
     st.dark_now = false;
-    st.activity_ms = platform_millis();
+    note_activity(platform_millis());
 }
 
 static void fire(int idx)
@@ -144,6 +152,7 @@ static void fire(int idx)
         stop_ringing();
     st.mode = APP_RINGING;
     st.ring_idx = idx;
+    fx_reset();     /* un réveil sonne toujours avec le son normal, quel que soit l'effet laissé en route */
     st.ring_start_ms = platform_millis();
     st.silent_since = st.ring_start_ms;
     st.grace_ms = st.preroll_active ? GRACE_WARM_MS : GRACE_COLD_MS;
@@ -151,7 +160,7 @@ static void fire(int idx)
     st.deep_off = false;
     st.dark_now = false;
     st.lp_requested = false;
-    st.activity_ms = st.ring_start_ms;
+    note_activity(st.ring_start_ms);
 
     uint16_t sid = alarm_sid(a);
     if (!sid) {
@@ -286,7 +295,7 @@ static void tick_kitchen_timer(uint32_t now_ms)
     if (st.timer_end_ms && (int32_t)(now_ms - st.timer_end_ms) >= 0) {
         st.timer_end_ms = 0;
         st.timer_ring_ms = now_ms ? now_ms : 1;
-        st.activity_ms = now_ms;
+        note_activity(now_ms);
         st.lp_requested = false;
         st.dark_now = false;        /* l'alerte du minuteur doit se voir */
         /* par-dessus la radio (baissée pendant ce temps), au moins à mi-volume */
@@ -308,8 +317,36 @@ static bool is_night(int hour)
     return hour >= s->night_from && hour < s->night_to;
 }
 
-/* Éclairage : en veille, le réglage jour ou nuit ; radio allumée, sonnerie ou toucher
- * récent : plein éclairage le jour, au moins 40 % la nuit. */
+bool app_quiet_hours(int64_t utc)
+{
+    const settings_t *s = settings_get();
+    struct tm l;
+    clock_local(utc, &l);
+    if (s->night_from == s->night_to)
+        return l.tm_hour < 9 || l.tm_hour >= 20;
+    return is_night(l.tm_hour);
+}
+
+uint32_t app_idle_ms(void)
+{
+    return platform_uptime_ms() - st.activity_up;
+}
+
+bool app_alarm_near(int margin_s)
+{
+    return st.mode == APP_RINGING || st.timer_end_ms || st.timer_ring_ms ||
+           (st.armed_utc && st.armed_utc - clock_utc() < margin_s);
+}
+
+bool app_restart_unwelcome(void)
+{
+    return app_alarm_near(120) || st.snooze_utc;
+}
+
+/* Éclairage : en veille, le réglage jour ou nuit ; radio allumée ou sonnerie : plein éclairage le
+ * jour, au moins 40 % la nuit. Un toucher en veille relève l'éclairage pour 20 s, le jour
+ * seulement : la nuit, l'heure qu'on réveille s'affiche au niveau de nuit réglé, sans éblouir.
+ * Seul le minuteur de cuisine qui sonne le relève encore la nuit : son alerte doit se voir. */
 static void tick_backlight(uint32_t now_ms)
 {
     settings_t *s = settings_get();
@@ -318,6 +355,8 @@ static void tick_backlight(uint32_t now_ms)
     bool night = is_night(l.tm_hour);
     int idle = night ? s->bright_night : s->bright_day;
     int active = night ? (s->bright_night > 40 ? s->bright_night : 40) : 100;
+    bool raised = st.mode != APP_STANDBY ||
+                  (now_ms - st.activity_ms < ACTIVITY_BOOST_MS && (!night || st.timer_ring_ms));
     int level;
     if (st.preview_level >= 0 && now_ms - st.preview_ms >= PREVIEW_MS)
         st.preview_level = -1;
@@ -325,7 +364,7 @@ static void tick_backlight(uint32_t now_ms)
         level = 0;      /* écran éteint tout de suite ; power.c l'endort ensuite. Pas si le minuteur tourne : il s'affiche */
     else if (st.preview_level >= 0)
         level = st.preview_level;
-    else if (st.mode != APP_STANDBY || now_ms - st.activity_ms < ACTIVITY_BOOST_MS)
+    else if (raised)
         level = active > idle ? active : idle;
     else
         level = idle;
@@ -391,7 +430,7 @@ void app_init(void)
     st.wakeup_set = -1;
     st.sync_yday = -1;
     st.preview_level = -1;
-    st.activity_ms = platform_millis();
+    note_activity(platform_millis());
     st.hold_ms = st.activity_ms - IDLE_LOW_POWER_MS;
     /* les réveils sont armés au premier app_tick, rattrapage compris (tick_alarms) */
 }
@@ -423,7 +462,7 @@ void app_radio_on(void)
     st.preroll_active = false;
     st.deep_off = false;
     st.dark_now = false;
-    st.activity_ms = platform_millis();
+    note_activity(platform_millis());
     radio_mute(false);
     radio_set_volume(s->volume);
     uint16_t sid = resolve_sid(0);
@@ -538,7 +577,7 @@ void app_timer_dismiss(void)
     radio_overlay(0, 0, 0);
     /* Compte comme une activité : sinon, en veille, la basse consommation pouvait démarrer au
      * tick suivant, avant que l'écran ne retire l'alerte (il fallait toucher une seconde fois) */
-    st.activity_ms = platform_millis();
+    note_activity(platform_millis());
     st.lp_requested = false;
 }
 
@@ -568,7 +607,7 @@ void app_play_station(uint16_t sid)
         radio_mute(false);
         radio_set_volume(s->volume);
     }
-    st.activity_ms = platform_millis();
+    note_activity(platform_millis());
     radio_play(sid);
     if (s->last_sid != sid) {
         s->last_sid = sid;
@@ -624,7 +663,7 @@ void app_volume_step(int delta)
 
 void app_user_activity(void)
 {
-    st.activity_ms = platform_millis();
+    note_activity(platform_millis());
     st.lp_requested = false;
     st.deep_off = false;
     st.dark_now = false;

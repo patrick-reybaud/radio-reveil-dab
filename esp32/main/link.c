@@ -590,6 +590,11 @@ void link_event(const char *fmt, ...)
         ESP_LOGW(TAG, "événement perdu (file pleine) : %s", m);
 }
 
+bool link_event_room(unsigned n)
+{
+    return ev_q && uxQueueSpacesAvailable(ev_q) >= n;
+}
+
 void link_wait_command(char *buf)
 {
     xQueueReceive(cmd_q, buf, portMAX_DELAY);

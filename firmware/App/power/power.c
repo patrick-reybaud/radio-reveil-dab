@@ -12,6 +12,7 @@
 #include "i2c_bus.h"
 #include "log.h"
 #include "main.h"
+#include "majauto.h"
 #include "platform.h"
 #include "radio.h"
 #include "stm32h747i_discovery_sdram.h"
@@ -440,6 +441,22 @@ static void dark_end(void)
     awake_since = xTaskGetTickCount();
 }
 
+/* Son coupé, dalle endormie */
+static void dark_begin(bool touch)
+{
+    if (!announced) {
+        announced = true;
+        LOG("power", "veille, écran éteint%s", touch ? " (un toucher montre l'heure)" : "");
+    }
+    power_kick();
+    audio_out_power(false);
+    audio_cut = true;
+    display_off();
+    dark = true;
+    (void)display_touch_asleep();   /* un toucher noté lors d'une veille précédente ne compte plus */
+    power_kick();
+}
+
 /* Veille écran éteint, un passage : au plus un mode Stop, puis retour à la boucle principale, comme
  * dans la veille à l'heure affichée (réveils, remise à l'heure nocturne et sauvegarde des réglages
  * continuent de tourner entre deux sommeils). La dalle dort, le son, le récepteur et le modem sont
@@ -456,17 +473,7 @@ static void dark_step(bool touch)
     if (alarm_close()) {
         why = WAKE_ALARM;
     } else if (!dark) {
-        if (!announced) {
-            announced = true;
-            LOG("power", "veille, écran éteint%s", touch ? " (un toucher montre l'heure)" : "");
-        }
-        power_kick();
-        audio_out_power(false);
-        audio_cut = true;
-        display_off();
-        dark = true;
-        (void)display_touch_asleep();   /* un toucher noté lors d'une veille précédente ne compte plus */
-        power_kick();
+        dark_begin(touch);
     }
     /* Bouton déjà enfoncé (pendant l'extinction de la dalle, ou pendant un tour de boucle entre deux
      * sommeils) : son front est passé, il ne réveillerait plus la carte. Il compte tout de suite.
@@ -555,6 +562,7 @@ void power_poll(void)
         request = 0;
         peeking = false;
         dark = false;        /* l'arrêt complet endort et réveille la dalle lui-même */
+        majauto_cancel();        /* recherche d'une nouvelle version en cours : abandonnée */
         if (fwupdate_key()[0])
             fwupdate_mode(false);    /* arrêt complet : le mode mise à jour s'arrête avec la radio */
         deep_off();
@@ -565,6 +573,23 @@ void power_poll(void)
      * tombe ici ; le son est rallumé au passage suivant, par wake_done(). */
     if (!app_low_power_wanted()) {
         request = 0;
+        return;
+    }
+    /* Recherche d'une nouvelle version, ou installation automatique : le module est rallumé s'il
+     * dormait, et la radio ne s'endort pas. L'écran reste comme il est ; éteint, un toucher montre
+     * l'heure comme d'habitude, six secondes. */
+    if (majauto_hold()) {
+        btlink_resume();
+        if (dark && request == REQ_DARK_TOUCH && display_touch_asleep()) {
+            dark_end();
+            peeking = true;
+            peek_since = xTaskGetTickCount();
+            display_touch_swallow();
+            app_peek();
+        } else if (peeking && xTaskGetTickCount() - peek_since >= pdMS_TO_TICKS(PEEK_MS)) {
+            peeking = false;
+            dark_begin(true);
+        }
         return;
     }
     /* Mode mise à jour lancé : pas de veille, le modem doit pouvoir passer un fichier */

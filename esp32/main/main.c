@@ -3,7 +3,8 @@
  * L'ESP32 est l'esclave SPI du STM32H747 de la radio : il reçoit ses commandes et lui renvoie
  * des événements, dans les paquets décrits par firmware/App/bt/btlink_proto.h, qui portent aussi
  * le son. Il donne à la radio le Bluetooth (bt.c), l'écoute en replay par le Wi-Fi (replay.c) et
- * la mise à jour sans fil (update.c). Étude : docs/BLUETOOTH_ESP32.md.
+ * la mise à jour sans fil (update.c) ; le réseau Wi-Fi se règle sur l'écran de la radio (wifi.c).
+ * Étude : docs/BLUETOOTH_ESP32.md.
  *
  * Boîtier fermé, tout ce que le modem peut encore recevoir passe par la liaison avec la radio et par
  * son mode mise à jour. Le démarrage est donc fait pour les atteindre quoi qu'il arrive : une mémoire
@@ -25,11 +26,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "majnet.h"
 #include "mbedtls/platform.h"
 #include "net.h"
 #include "nvs_flash.h"
 #include "replay.h"
 #include "update.h"
+#include "wifi.h"
 #include "sdkconfig.h"
 
 #ifndef CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC
@@ -160,11 +163,11 @@ void app_main(void)
     for (;;) {
         link_wait_command(cmd);
         /* un mot de passe ou une clé ne sont pas écrits dans les traces */
-        ESP_LOGI(TAG, "commande : %s", !strncmp(cmd, "WIFI ", 5) ? "WIFI ..." : !strncmp(cmd, "RP KEY ", 7) ? "RP KEY ..."
+        ESP_LOGI(TAG, "commande : %s", !strncmp(cmd, "WSET ", 5) ? "WSET ..." : !strncmp(cmd, "RP KEY ", 7) ? "RP KEY ..."
                                        : !strncmp(cmd, "UPDATE ON ", 10) ? "UPDATE ON ..." : cmd);
         if (!strcmp(cmd, "HELLO"))
             link_hello();
-        else if (update_command(cmd) || replay_command(cmd))
+        else if (update_command(cmd) || majnet_command(cmd) || replay_command(cmd) || wifi_command(cmd))
             ;
         else if (!bt_allowed && !strcmp(cmd, "BT ON"))
             link_event(nvs ? "ERR BT arrets repetes" : "ERR NVS");

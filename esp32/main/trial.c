@@ -49,9 +49,9 @@ trial_verdict_t trial_step(trial_t *t, uint32_t now_s, const trial_input_t *in)
         if (in->mode_failed)
             return refuse(t, "le mode mise à jour s'est arrêté");
         if (in->off_asked)
-            return refuse(t, "mode arrêté avant que la page soit rouverte");
+            return refuse(t, "mode arrêté avant la preuve");
         if (waited >= TRIAL_CLIENT_S)
-            return refuse(t, "personne n'a rouvert la page");
+            return refuse(t, "ni GitHub ni la page n'ont pu être retrouvés");
         break;
     case TRIAL_OVER:
         break;

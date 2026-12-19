@@ -5,7 +5,6 @@
 #include "app.h"
 #include "clock.h"
 #include "platform.h"
-#include "src/themes/lv_theme_private.h"
 #include "settings.h"
 #include "stations.h"
 #include "ui_priv.h"
@@ -117,6 +116,9 @@ lv_obj_t *ui_screen_create(void)
     lv_obj_set_style_text_color(scr, UI_COL_TEXT, 0);
     lv_obj_set_style_text_font(scr, &ui_font_20, 0);
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    /* LVGL verrouille l'appui sur tous les objets sauf les écrans : sans cela, un doigt posé dans le
+     * vide puis glissé sur un bouton le déclencherait */
+    lv_obj_add_flag(scr, LV_OBJ_FLAG_PRESS_LOCK);
     return scr;
 }
 
@@ -541,6 +543,8 @@ void ui_show(ui_scr_t scr)
     case UI_SCR_SCAN: scr_scan_enter(); break;
     case UI_SCR_REPLAY: scr_replay_enter(); break;
     case UI_SCR_REPLAY_SHOW: scr_replay_show_enter(); break;
+    case UI_SCR_REPLAY_FIND: scr_replay_find_enter(); break;
+    case UI_SCR_REPLAY_FAVS: scr_replay_favs_enter(); break;
     default: break;
     }
     lv_screen_load(screens[scr]);
@@ -560,18 +564,75 @@ void ui_home(void)
 
 /* --- Comportement du toucher ---------------------------------------------- */
 
-/* Thème appliqué à chaque objet créé, après le thème par défaut. LVGL donne à tous les objets
- * le drapeau PRESS_LOCK : un bouton reste « appuyé » même si le doigt glisse dehors, et le clic
- * part au relâchement. On le retire, sauf aux curseurs et rouleaux qu'on fait glisser : un
- * doigt qui quitte le bouton annule alors le clic. */
-static lv_theme_t touch_theme;
+/* Un doigt qui quitte le bouton annule l'appui, même s'il y revient.
+ *
+ * LVGL donne à chaque objet le drapeau PRESS_LOCK : le bouton garde l'appui où que le doigt glisse,
+ * et le clic part au relâchement. Retirer ce drapeau ne convient pas : LVGL donnerait alors l'appui
+ * au bouton voisin sur lequel le doigt arrive, et le déclencherait. On garde donc le verrou, et c'est
+ * ici que l'appui est annulé : l'objet reçoit PRESS_LOST (il s'éteint), puis plus rien de cet appui,
+ * ni appui long ni clic. Un défilement peut toujours commencer.
+ *
+ * La marge laisse au doigt de quoi trembler au bord d'une petite touche (2,5 mm sur cette dalle).
+ * Un interrupteur se fait aussi glisser du doigt : il en a davantage en largeur. Les curseurs, les
+ * molettes et le disque des effets (UI_FLAG_DRAG) suivent le doigt où qu'il aille. */
+#define LEAVE_MARGIN 24
+#define LEAVE_MARGIN_SWITCH 90
 
-static void touch_theme_apply(lv_theme_t *th, lv_obj_t *obj)
+static lv_obj_t *pressed;       /* objet de l'appui en cours (comparé, jamais suivi) */
+static bool press_left;         /* le doigt l'a quitté : l'appui est annulé */
+
+static bool finger_outside(const lv_obj_t *obj, const lv_indev_t *indev)
 {
-    (void)th;
-    if (lv_obj_check_type(obj, &lv_slider_class) || lv_obj_check_type(obj, &lv_roller_class))
-        return;
-    lv_obj_remove_flag(obj, LV_OBJ_FLAG_PRESS_LOCK);
+    if (lv_obj_check_type(obj, &lv_slider_class) || lv_obj_check_type(obj, &lv_roller_class) ||
+        lv_obj_has_flag(obj, UI_FLAG_DRAG))
+        return false;
+    lv_area_t a;
+    lv_point_t p;
+    lv_obj_get_click_area(obj, &a);
+    lv_area_increase(&a, lv_obj_check_type(obj, &lv_switch_class) ? LEAVE_MARGIN_SWITCH : LEAVE_MARGIN, LEAVE_MARGIN);
+    lv_indev_get_point(indev, &p);
+    return p.x < a.x1 || p.x > a.x2 || p.y < a.y1 || p.y > a.y2;
+}
+
+/* Le doigt a-t-il quitté l'objet appuyé ? Si oui pour la première fois, l'appui est annulé */
+static bool press_check(lv_obj_t *obj, lv_indev_t *indev)
+{
+    if (!obj || !indev || obj != pressed)
+        return false;
+    if (press_left || lv_indev_get_scroll_obj(indev) || !finger_outside(obj, indev))
+        return press_left;
+    press_left = true;
+    /* la liste d'un menu déroulant n'oublie l'option appuyée que si un défilement commence */
+    if (lv_obj_check_type(obj, &lv_dropdownlist_class)) {
+        lv_obj_send_event(obj, LV_EVENT_SCROLL_BEGIN, NULL);
+        lv_obj_send_event(obj, LV_EVENT_SCROLL_END, NULL);
+    }
+    lv_obj_send_event(obj, LV_EVENT_PRESS_LOST, indev);
+    return true;
+}
+
+static void pressing_cb(lv_event_t *e)
+{
+    press_check(lv_event_get_current_target(e), lv_event_get_indev(e));
+}
+
+/* LVGL n'annonce PRESSING qu'à l'objet appuyé, pas au toucher : on s'y abonne au premier appui */
+static void press_watch(lv_obj_t *obj)
+{
+    pressed = obj;
+    press_left = false;
+    for (uint32_t i = 0; i < lv_obj_get_event_count(obj); i++)
+        if (lv_event_dsc_get_cb(lv_obj_get_event_dsc(obj, i)) == pressing_cb)
+            return;
+    lv_obj_add_event_cb(obj, pressing_cb, LV_EVENT_PRESSING, NULL);
+}
+
+/* Relâchement et clic : arrêtés ici si l'appui est annulé, l'objet n'en saura rien */
+static void indev_end_cb(lv_event_t *e)
+{
+    lv_indev_t *indev = lv_event_get_target(e);
+    if (press_check(lv_event_get_param(e), indev))
+        lv_indev_stop_processing(indev);
 }
 
 /* Seuls les vrais boutons et commandes font un son : pas le fond d'un écran ou d'une fenêtre
@@ -586,25 +647,101 @@ static bool interactive(lv_obj_t *obj)
            lv_obj_has_flag(obj, UI_FLAG_CLICK_ZONE);
 }
 
-/* Son de touche dès l'appui (avant le relâchement) : retour immédiat */
+/* L'appui sur cet objet peut-il n'être que le début d'un défilement ? Oui dans une liste qui
+ * déborde (rangée, ou la liste même d'un menu déroulant) : la même recherche que LVGL
+ * (lv_indev_find_scroll_obj), qui remonte les parents tant que le défilement leur est transmis.
+ * Oui aussi sur une molette, qu'on fait tourner du doigt. */
+static bool may_scroll(lv_obj_t *obj)
+{
+    if (lv_obj_check_type(obj, &lv_roller_class))
+        return true;
+    for (; obj; obj = lv_obj_get_parent(obj)) {
+        if (lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLLABLE)) {
+            lv_dir_t dir = lv_obj_get_scroll_dir(obj);
+            if ((dir & LV_DIR_VER) && (lv_obj_get_scroll_top(obj) > 0 || lv_obj_get_scroll_bottom(obj) > 0))
+                return true;
+            if ((dir & LV_DIR_HOR) && (lv_obj_get_scroll_left(obj) > 0 || lv_obj_get_scroll_right(obj) > 0))
+                return true;
+        }
+        if (!lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLL_CHAIN_HOR) && !lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLL_CHAIN_VER))
+            break;
+    }
+    return false;
+}
+
+/* Son de touche. Sur un bouton, dès l'appui (avant le relâchement) : retour immédiat. Dans une
+ * liste qui défile ou sur une molette, l'appui ne dit pas encore si l'on choisit ou si l'on fait
+ * défiler : le son attend le relâchement, et ne vient que si l'on n'a pas fait défiler. */
+#define CLICK_MOVE_MAX 10       /* pixels : au-delà, le doigt a fait tourner la molette */
+static lv_obj_t *click_wait;    /* objet appuyé dont le son attend, sinon NULL */
+static lv_point_t click_at;
+
 static void indev_pressed_cb(lv_event_t *e)
 {
     app_user_activity();    /* sans attendre ui_tick : l'appui peut suivre de peu une sonnerie */
-    if (!settings_get()->key_click_off && interactive(lv_event_get_param(e)))
+    lv_obj_t *obj = lv_event_get_param(e);
+    press_watch(obj);
+    click_wait = NULL;
+    if (settings_get()->key_click_off || !interactive(obj))
+        return;
+    if (!may_scroll(obj)) {
         platform_click();
+        return;
+    }
+    click_wait = obj;
+    lv_indev_get_point(lv_event_get_target(e), &click_at);
+}
+
+/* Appui long sur un objet qui y réagit (UI_FLAG_LONG_ACTION) : c'est son action, le son vient là */
+static void indev_long_pressed_cb(lv_event_t *e)
+{
+    lv_obj_t *obj = lv_event_get_param(e);
+    if (press_check(obj, lv_event_get_target(e))) {
+        lv_indev_stop_processing(lv_event_get_target(e));
+        return;
+    }
+    if (obj && obj == click_wait && lv_obj_has_flag(obj, UI_FLAG_LONG_ACTION)) {
+        click_wait = NULL;
+        platform_click();
+    }
+}
+
+/* LVGL n'annonce un clic que si l'appui n'a pas fait défiler de liste : dans une liste, ce clic est
+ * donc un choix, même si le doigt a un peu dérivé de côté. Une molette, elle, suit le doigt sans
+ * passer par ce défilement : pour elle seule, on mesure le chemin parcouru. */
+static void indev_clicked_cb(lv_event_t *e)
+{
+    lv_obj_t *obj = lv_event_get_param(e);
+    if (press_check(obj, lv_event_get_target(e))) {
+        lv_indev_stop_processing(lv_event_get_target(e));
+        click_wait = NULL;
+        return;
+    }
+    if (obj && obj == click_wait) {
+        bool still = true;
+        if (lv_obj_check_type(obj, &lv_roller_class)) {
+            lv_point_t p;
+            lv_indev_get_point(lv_event_get_target(e), &p);
+            still = LV_ABS(p.x - click_at.x) < CLICK_MOVE_MAX && LV_ABS(p.y - click_at.y) < CLICK_MOVE_MAX;
+        }
+        if (still)
+            platform_click();
+    }
+    click_wait = NULL;
 }
 
 void ui_init(void)
 {
     lv_display_t *disp = lv_display_get_default();
-    lv_theme_t *base = lv_theme_default_init(disp, UI_COL_ACCENT, UI_COL_GREEN, true, &ui_font_20);
-    touch_theme = *base;
-    lv_theme_set_parent(&touch_theme, base);
-    lv_theme_set_apply_cb(&touch_theme, touch_theme_apply);
-    lv_display_set_theme(disp, &touch_theme);
+    lv_display_set_theme(disp, lv_theme_default_init(disp, UI_COL_ACCENT, UI_COL_GREEN, true, &ui_font_20));
     for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-        if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER)
+        if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) {
             lv_indev_add_event_cb(i, indev_pressed_cb, LV_EVENT_PRESSED, NULL);
+            lv_indev_add_event_cb(i, indev_long_pressed_cb, LV_EVENT_LONG_PRESSED, NULL);
+            lv_indev_add_event_cb(i, indev_end_cb, LV_EVENT_RELEASED, NULL);
+            lv_indev_add_event_cb(i, indev_end_cb, LV_EVENT_SHORT_CLICKED, NULL);
+            lv_indev_add_event_cb(i, indev_clicked_cb, LV_EVENT_CLICKED, NULL);
+        }
     init_styles();
     lv_obj_set_style_text_font(lv_layer_top(), &ui_font_20, 0);
     screens[UI_SCR_RADIO] = scr_radio_create();
@@ -617,6 +754,8 @@ void ui_init(void)
     screens[UI_SCR_SCAN] = scr_scan_create();
     screens[UI_SCR_REPLAY] = scr_replay_create();
     screens[UI_SCR_REPLAY_SHOW] = scr_replay_show_create();
+    screens[UI_SCR_REPLAY_FIND] = scr_replay_find_create();
+    screens[UI_SCR_REPLAY_FAVS] = scr_replay_favs_create();
     radio_get_status(&ui_rs);
     last_mode = app_mode();
     ui_home();
@@ -627,9 +766,12 @@ void ui_tick(void)
     radio_get_status(&ui_rs);
     ui_bt_tick();
     ui_replay_tick();
+    ui_wifi_tick();
     ui_maj_tick();
+    ui_github_tick();
     ui_eq_tick();
     ui_bruit_tick();
+    ui_fx_tick();
 
     uint32_t inactive = lv_display_get_inactive_time(NULL);
     if (inactive < last_inactive)
@@ -656,14 +798,16 @@ void ui_tick(void)
     uint32_t limit = mode == APP_STANDBY ? MENU_TIMEOUT_STANDBY_MS : MENU_TIMEOUT_RADIO_MS;
     /* Une fenêtre laissée ouverte se referme comme un menu. Sauf la mise à jour, qui a son propre
      * délai ; la recherche d'enceintes attend plus longtemps, l'appareil met du temps à paraître, et
-     * la recherche du bruit de fond aussi, on y écoute sans toucher. Tant qu'une de ces deux-là est
+     * la recherche du bruit de fond aussi, on y écoute sans toucher ; de même le choix du réseau
+     * Wi-Fi et le clavier, où l'on va chercher un mot de passe avant de le taper. Tant qu'une de ces deux-là est
      * ouverte, le menu qui est dessous ne revient pas à l'accueil : il la refermerait avant l'heure. */
-    bool slow_modal = modal && (ui_bt_scan_shown() || ui_bruit_shown());
-    if (modal && !ui_maj_shown() && inactive > (slow_modal ? MODAL_TIMEOUT_SCAN_MS : limit))
+    bool slow_modal = modal && (ui_bt_scan_shown() || ui_bruit_shown() || ui_wifi_shown() || ui_kbd_shown());
+    bool updating = ui_maj_shown() || ui_github_busy();
+    if (modal && !updating && inactive > (slow_modal ? MODAL_TIMEOUT_SCAN_MS : limit))
         ui_modal_close();
     bool menu = current != UI_SCR_RADIO && current != UI_SCR_STANDBY && current != UI_SCR_RINGING;
     bool scanning = current == UI_SCR_SCAN && (ui_rs.state == RADIO_SCANNING || ui_rs.state == RADIO_STARTING);
-    if (menu && !scanning && !ui_maj_shown() && !slow_modal && inactive > limit) {
+    if (menu && !scanning && !updating && !slow_modal && inactive > limit) {
         ui_home();
         return;
     }
@@ -683,7 +827,8 @@ void ui_tick(void)
     case UI_SCR_SETTINGS: scr_settings_refresh(); break;
     case UI_SCR_SCAN: scr_scan_refresh(); break;
     case UI_SCR_REPLAY:
-    case UI_SCR_REPLAY_SHOW: scr_replay_refresh(); break;
+    case UI_SCR_REPLAY_SHOW:
+    case UI_SCR_REPLAY_FIND: scr_replay_refresh(); break;
     default: break;
     }
 }
@@ -735,7 +880,8 @@ bool ui_show_by_name(const char *name)
         { "alarms", UI_SCR_ALARMS, -1 }, { "alarm_edit", UI_SCR_ALARM_EDIT, -1 },
         { "settings", UI_SCR_SETTINGS, 0 }, { "settings_display", UI_SCR_SETTINGS, 1 },
         { "settings_sound", UI_SCR_SETTINGS, 2 }, { "settings_stations", UI_SCR_SETTINGS, 3 },
-        { "settings_bt", UI_SCR_SETTINGS, 4 }, { "settings_info", UI_SCR_SETTINGS, 5 },
+        { "settings_bt", UI_SCR_SETTINGS, UI_TAB_BT }, { "settings_info", UI_SCR_SETTINGS, UI_TAB_INFO },
+        { "settings_wifi", UI_SCR_SETTINGS, UI_TAB_WIFI },
         { "scan", UI_SCR_SCAN, -1 }, { "replay", UI_SCR_REPLAY, -1 },
     };
     if (!strcmp(name, "presets")) {
@@ -756,7 +902,7 @@ bool ui_show_by_name(const char *name)
     }
     if (!strcmp(name, "bruit")) {          /* recherche du bruit de fond */
         ui_show(UI_SCR_SETTINGS);
-        scr_settings_tab(5);
+        scr_settings_tab(UI_TAB_INFO);
         ui_bruit_open();
         return true;
     }
@@ -766,10 +912,46 @@ bool ui_show_by_name(const char *name)
         ui_eq_open();
         return true;
     }
+    if (!strcmp(name, "fx")) {             /* effets sur la radio */
+        ui_show(UI_SCR_RADIO);
+        ui_fx_open();
+        return true;
+    }
+    if (!strcmp(name, "github")) {         /* mises à jour par GitHub */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(UI_TAB_INFO);
+        ui_github_open();
+        return true;
+    }
     if (!strcmp(name, "maj")) {            /* mise à jour sans fil */
         ui_show(UI_SCR_SETTINGS);
-        scr_settings_tab(5);
+        scr_settings_tab(UI_TAB_INFO);
         ui_maj_open();
+        return true;
+    }
+    if (!strcmp(name, "wifi")) {           /* choix du réseau Wi-Fi */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(UI_TAB_WIFI);
+        ui_wifi_open(false);
+        return true;
+    }
+    if (!strcmp(name, "clavier")) {        /* clavier tactile : mot de passe du Wi-Fi */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(UI_TAB_WIFI);
+        ui_kbd_open(&(ui_kbd_cfg_t){.title = "Mot de passe de « Livebox-7A3C »", .password = true, .min_len = 8,
+                                    .max_len = 64, .initial = "Tuner-1975",
+                                    .hint = "Majuscules, minuscules et signes comptent. 8 caractères au moins."},
+                    NULL, NULL);
+        return true;
+    }
+    if (!strcmp(name, "replay_find")) {    /* recherche d'émissions par mots */
+        ui_show(UI_SCR_REPLAY);
+        ui_replay_find_show("histoire");
+        return true;
+    }
+    if (!strcmp(name, "replay_favs")) {    /* émissions favorites */
+        ui_show(UI_SCR_REPLAY);
+        ui_show(UI_SCR_REPLAY_FAVS);
         return true;
     }
     if (!strcmp(name, "timer_done")) {     /* le minuteur sonne dans une seconde */

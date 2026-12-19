@@ -422,6 +422,34 @@ int main(int argc, char **argv)
     CHECK(starts == 6 && info.result == FWUP_INSTALLED && info.news == 0);
     CHECK(ops == total_ops);               /* plus aucune écriture ensuite */
 
+    title("image prête pendant qu'un réveil sonne : la radio attend pour redémarrer");
+    factory();
+    {
+        host_app_ram_clear();
+        now_ms = 0;
+        fwupdate_init();
+        int why = setjmp(where);
+        static volatile uint32_t t;
+        static volatile bool ringing;
+        if (!why) {
+            ringing = true;
+            for (t = 0; t < 1200000; t += 50) {
+                now_ms += 50;
+                if (t == 3000) {
+                    send_file(&B, true);
+                    CHECK(!strcmp(sent, "FILE OK"));
+                }
+                ringing = t < 900000;              /* quinze minutes de sonnerie et de rappels */
+                fwupdate_defer(ringing);
+                fwupdate_poll(true);
+                fwupdate_ui_alive();
+            }
+        }
+        CHECK(why == GO_RESET && !ringing && t <= 900100);
+        CHECK(running() == &A);                    /* rien n'est encore installé : c'est le rôle du chargeur */
+        CHECK(power_on() == &B);
+    }
+
     title("version qui plante au démarrage : la précédente revient après 3 essais");
     factory();
     offer = &B;

@@ -9,9 +9,11 @@
 #include "audio_out.h"
 #include "btlink.h"
 #include "fwupdate.h"
+#include "majauto.h"
 #include "clock.h"
 #include "cpuclk.h"
 #include "display.h"
+#include "fx.h"
 #include "log.h"
 #include "platform.h"
 #include "power.h"
@@ -125,8 +127,9 @@ static void exec(char *line)
                "seek <s> | key up|down|left|right|enter | wake [long] | screen <nom> | tone <n>|+<n>|off | ring <n>\n"
                "timer <s> | settime AAAA-MM-JJ HH:MM | bright <0-100> | tasks | lp on|off | sleep | audio on|off\n"
                "bt [status] | bt test <s> [diviseur] | bt speed <diviseur> | bt send <commande> | bt reset\n"
-               "update [on|off|flash] | amp [on|off|auto] | cpu [auto|400|200]\n"
-               "replay [status] | list | play <n> | seek <s> | pause | resume | stop | key <clé>\n");
+               "update [on|off|flash|check|install|cancel] | amp [on|off|auto] | cpu [auto|400|200]\n"
+               "replay [status] | list | play <n> | seek <s> | pause | resume | stop | key <clé>\n"
+               "fx [off] | speed <500-2000> | rev 0|1 | loop <ms> | amb 0|1 [profondeur] | open 0|1\n");
     } else if (!strcmp(cmd, "status")) {
         print_status();
     } else if (!strcmp(cmd, "list")) {
@@ -234,19 +237,61 @@ static void exec(char *line)
                (unsigned long)display_refresh_count());
         perf_loops = perf_loop_max_ms = perf_lvgl_max_ms = 0;
     } else if (!strcmp(cmd, "update")) {
-        /* update on | off : mode mise à jour sans fil (Wi-Fi du modem) ; sans argument : état */
+        /* update on | off : mode mise à jour sans fil (Wi-Fi du modem) ; check, install, cancel :
+         * versions publiées sur GitHub ; sans argument : état */
         if (a && !strcmp(a, "flash"))
             fwupdate_flash_test();
+        else if (a && !strcmp(a, "check"))
+            majauto_check();
+        else if (a && !strcmp(a, "install"))
+            majauto_install();
+        else if (a && !strcmp(a, "cancel"))
+            majauto_cancel();
         else if (a)
             fwupdate_mode(!strcmp(a, "on"));
         char line[240];
         fwupdate_status(line, sizeof line);
         printf("mise à jour : mode %s%s%s, dernière réception : %s\n", fwupdate_key()[0] ? "lancé, clé " : "arrêté",
                fwupdate_key(), "", line);
+        majauto_info_t m;
+        majauto_get(&m);
+        printf("GitHub : %s%s ; publiées : radio %s%s, module %s%s%s%s\n",
+               m.phase == MAJAUTO_CHECKING ? "recherche en cours" : m.phase == MAJAUTO_INSTALLING ? "installation : " : "au repos",
+               m.step, m.radio_version[0] ? m.radio_version : "?", m.radio_new ? " (nouvelle)" : "",
+               m.module_version[0] ? m.module_version : "?", m.module_new ? " (nouvelle)" : "",
+               m.error[0] ? " ; dernier échec : " : "", m.error);
     } else if (!strcmp(cmd, "bt")) {
         btlink_shell(a, b, strtok(NULL, ""));
     } else if (!strcmp(cmd, "replay")) {
         replay_shell(a, b, strtok(NULL, ""));
+    } else if (!strcmp(cmd, "fx")) {
+        /* Effets sur la radio, sans passer par l'écran (fx.h) ; sans argument : état. « fx open 1 »
+         * met le moteur en service au neutre, comme la fenêtre ouverte : le son doit rester le même. */
+        int n = b ? atoi(b) : 0;
+        if (a && !strcmp(a, "off"))
+            fx_reset();
+        else if (a && !strcmp(a, "speed") && b)
+            fx_set_speed((uint16_t)n);
+        else if (a && !strcmp(a, "rev") && b)
+            fx_set_reverse(n != 0);
+        else if (a && !strcmp(a, "loop") && b)
+            fx_set_loop((uint16_t)n);
+        else if (a && !strcmp(a, "amb") && b) {
+            char *c = strtok(NULL, " ");
+            if (c)
+                fx_set_depth((uint8_t)atoi(c));
+            fx_set_ambient(n != 0);
+        } else if (a && !strcmp(a, "open") && b)
+            fx_open(n != 0);
+        fx_status_t fs;
+        fx_get(&fs);
+        audio_out_stats_t as;
+        audio_out_stats(&as);
+        printf("effets : moteur %s ; vitesse ×%u,%03u (tête à ×%u,%03u%s)%s ; boucle %u ms ; Ambient %s, profondeur %u ; "
+               "bande %lu ms derrière la tête ; coupures du son %lu\n",
+               fs.engaged ? "en service" : "au repos", fs.speed / 1000, fs.speed % 1000, fs.speed_now / 1000,
+               fs.speed_now % 1000, fs.at_live ? ", retenue au direct" : "", fs.reverse ? ", à l'envers" : "", fs.loop_ms,
+               fs.ambient ? "oui" : "non", fs.depth, (unsigned long)fs.behind_ms, (unsigned long)as.underruns);
     } else if (!strcmp(cmd, "tasks")) {
         static char buf[1024];
         vTaskList(buf);

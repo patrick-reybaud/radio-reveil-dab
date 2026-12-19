@@ -60,7 +60,7 @@ int main(void)
     CHECK(strstr(why, "ne démarre pas"));
     /* le mode démarre, mais personne ne peut rouvrir la page (Wi-Fi muet, clé refusée…) */
     CHECK(run((script_t){3, 4, NEVER, NEVER, NEVER, NEVER}, &at, &why) == TRIAL_REFUSE && at == 4 + TRIAL_CLIENT_S);
-    CHECK(strstr(why, "rouvert"));
+    CHECK(strstr(why, "GitHub"));
     /* la fenêtre de la radio est fermée avant la preuve */
     CHECK(run((script_t){3, 4, NEVER, 30, NEVER, NEVER}, &at, &why) == TRIAL_REFUSE && at == 30);
     /* le mode tombe en cours d'essai */

@@ -15,6 +15,11 @@ uint32_t platform_millis(void)
     return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
+uint32_t platform_uptime_ms(void)
+{
+    return platform_millis();
+}
+
 void platform_backlight(uint8_t percent)
 {
     if (percent != backlight && sim_verbose)
@@ -55,11 +60,19 @@ void platform_set_alarm_mark(int64_t utc) { alarm_mark = utc; }
 
 const char *platform_version(void)
 {
-    return "simulateur " __DATE__;
+    return SIM_FW_VERSION " (" __DATE__ ")";
 }
+
+const char *platform_version_number(void)
+{
+    return SIM_FW_VERSION;
+}
+
+unsigned sim_clicks;
 
 void platform_click(void)
 {
+    sim_clicks++;
     if (sim_verbose)
         printf("[ui] clic\n");
 }

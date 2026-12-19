@@ -19,6 +19,7 @@
 #include "fw_stage.h"
 #include "fwupdate.h"
 #include "input.h"
+#include "majauto.h"
 #include "platform.h"
 #include "power.h"
 #include "radio.h"
@@ -126,8 +127,10 @@ static void main_task(void *arg)
         if (now - next_tick < 0x80000000u) {
             next_tick = now + pdMS_TO_TICKS(50);
             app_tick();
+            majauto_tick();
             ui_tick();
             shell_poll();
+            fwupdate_defer(app_restart_unwelcome());
             fwupdate_ui_alive();
             platform_amp_poll();
             power_kick();

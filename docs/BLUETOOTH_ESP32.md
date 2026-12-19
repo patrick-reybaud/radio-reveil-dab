@@ -546,22 +546,45 @@ par fichier.
    fermer par sa croix arrête le mode ; il s'arrête seul après 15 min sans fichier. Un réveil, le
    minuteur ou le bouton du poste ferment la fenêtre sans arrêter le mode : un envoi en cours va
    au bout.
-2. Le modem redémarre sans Bluetooth, ouvre le point d'accès Wi-Fi « Tuner-1975 » (mot de passe :
-   la clé) et rejoint le réseau de la maison s'il en connaît un. Il sert une page web à
-   `http://192.168.4.1`, ou à l'adresse qu'il annonce sur le réseau de la maison.
+2. Le modem redémarre sans Bluetooth et rejoint le réseau Wi-Fi de la maison, celui qui se règle
+   sur l'écran de la radio (Réglages → Wi-Fi). Il sert une page web à l'adresse qu'il annonce à la
+   radio, qui l'affiche. Depuis sa version 0.7.0 il n'ouvre plus de point d'accès : avant, c'était
+   « Tuner-1975 » (mot de passe : la clé), page à `http://192.168.4.1`. Sans réseau réglé, ou
+   réseau injoignable, la fenêtre de la radio le dit et propose de le régler ; le modem réessaie
+   toutes les 15 s. Détail de la version 0.8.0 : [`MISE_A_JOUR_0.8.md`](MISE_A_JOUR_0.8.md).
 3. On y dépose `bt_modem.bin` (`esp32/build/`) ou `radio_reveil.bin` (`firmware/build/`), avec
    la clé. En ligne de commande :
    `curl -H "X-Update-Key: <clé>" --data-binary @radio_reveil.bin http://<adresse>/radio`
    (`/esp32` pour le modem).
 4. **Modem** : il écrit la nouvelle version dans sa seconde zone de flash et redémarre dessus, à
-   l'essai (ci-dessous). Elle n'est gardée que si la page web est rouverte avec la clé ; la page
-   restée ouverte le fait d'elle-même en retrouvant le modem.
+   l'essai (ci-dessous). Elle n'est gardée que si elle retrouve GitHub, ou si la page web est
+   rouverte avec la clé ; la page restée ouverte le fait d'elle-même en retrouvant le modem.
 5. **Radio** : le modem lui passe le fichier par la liaison SPI. La radio le range en flash
    externe, le relit, le vérifie (CRC-32, carte d'identité de l'image), copie alors la version en
    place dans une sauvegarde, et redémarre. Le chargeur de démarrage le recopie alors en flash
    interne, le vérifie et lance l'application, à l'essai (ci-dessous).
 6. Fermer la fenêtre, `update off` ou le redémarrage de la radio font revenir le modem au
    Bluetooth.
+
+### Depuis GitHub, sans ordinateur (radio 0.9.0, module 0.8.0)
+
+Le mode ci-dessus sert aussi à des mises à jour que la radio va chercher seule. Notice et publication :
+[`MISE_A_JOUR_0.9.md`](MISE_A_JOUR_0.9.md). **Essayé sur Mac et sur ESP32 émulé, pas sur les cartes.**
+
+- **Publication** : une « release » GitHub porte les deux fichiers et une fiche, `maj.txt` : versions,
+  tailles, empreintes SHA-256, et une signature ECDSA P-256 de l'ensemble (`scripts/publier_maj.py`).
+  La clé privée reste sur le Mac ; la clé publique est dans le module (`esp32/main/maj_cle.pem`).
+- **Recherche** (`MAJ CHECK`) : une fois par jour, en veille et hors de la nuit, la radio rallume le
+  module, qui lit la fiche de la dernière version et en vérifie la signature. Rien n'est installé.
+- **Installation** (`MAJ GET M`, `MAJ GET R`) : la radio lance le mode mise à jour, puis demande le
+  fichier du module et, une fois celui-ci confirmé, le sien. Les fichiers suivent le même chemin que
+  ceux de la page web, avec deux contrôles de plus avant que rien ne soit installable : la version et
+  l'empreinte sont celles de la fiche signée.
+- **Qui décide** : `firmware/App/bt/majauto.c` (logique essayée sur plusieurs jours simulés, pannes
+  comprises : `make -C tests/majauto`). **Qui exécute** : `esp32/main/majnet.c` (essayé face au vrai
+  GitHub : `tests/majqemu`).
+- **Adresse** : le dépôt est écrit dans le micrologiciel du module. Le renommer, ou changer de compte,
+  demande une version installée par la page web.
 
 ### Boîtier fermé : une version qui ne marche pas s'efface d'elle-même
 
@@ -590,9 +613,10 @@ suivante.
   dans l'application, où il la ferait redémarrer sans fin.
 - **Modem : mise à l'essai** (`esp32/main/trial.c`, depuis le 18 décembre). Une version reçue
   démarre sans Bluetooth, attend la liaison avec la radio (90 s), puis que la radio redemande le
-  mode mise à jour (20 s), démarre le Wi-Fi et la page, et attend qu'un client fasse une requête
-  avec la clé (20 min). Alors seulement elle est confirmée : la liaison, le Wi-Fi, le serveur et le
-  contrôle de la clé viennent de servir. Sinon l'ancienne version revient, que ce soit par un
+  mode mise à jour (20 s), démarre le Wi-Fi et la page, et attend une preuve qu'elle saura recevoir la
+  suivante (20 min) : avoir relu sur GitHub la fiche signée et le début d'un fichier (depuis le module
+  0.8.0, il essaie toutes les 30 s), ou qu'un client fasse une requête avec la clé. Alors seulement
+  elle est confirmée. Sinon l'ancienne version revient, que ce soit par un
   délai, par la fermeture de la fenêtre, ou par un plantage (retour du chargeur de l'ESP32). Avant
   le 18 décembre, la version se confirmait dès que la liaison répondait : une version au Wi-Fi
   cassé aurait été gardée pour toujours.
@@ -696,8 +720,9 @@ sa relecture : durée à mesurer. Le modem attend le verdict de la radio 60 s av
   Après un flash par la sonde, B1 tenu 5 s remettrait la sauvegarde de cette mise à jour-là.
 - La radio démarre en veille : après sa mise à jour, il faut la rallumer.
 - Le mot de passe du réseau de la maison est gardé dans la mémoire du modem (NVS), en clair.
-- Pas de signature des images : la clé de session et le contrôle d'intégrité protègent d'une
-  erreur, pas d'un attaquant qui aurait la clé.
+- Les fichiers envoyés par la page web ne sont pas signés, exprès : c'est la voie de secours. La clé de
+  session et le contrôle d'intégrité y protègent d'une erreur, pas d'un attaquant qui aurait la clé.
+  Ceux qui viennent de GitHub le sont.
 
 ### À vérifier sur les cartes
 

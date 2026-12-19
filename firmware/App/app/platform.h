@@ -8,6 +8,9 @@
 #include <stdint.h>
 
 uint32_t platform_millis(void);
+/* Le même, temps passé en mode Stop compris : platform_millis() s'y arrête. Pour mesurer des minutes
+ * ou des heures de veille. */
+uint32_t platform_uptime_ms(void);
 void platform_backlight(uint8_t percent);       /* 0 = écran éteint */
 /* Niveaux de basse consommation, du plus éveillé au plus éteint. Dans tous, le processeur est à
  * l'arrêt (mode Stop) et l'heure d'un réveil le relance. */
@@ -26,7 +29,8 @@ void platform_set_wakeup(int64_t utc);
  * redémarrage. */
 int64_t platform_alarm_mark(void);
 void platform_set_alarm_mark(int64_t utc);
-const char *platform_version(void);
+const char *platform_version(void);             /* à afficher : le numéro et la date */
+const char *platform_version_number(void);      /* « 0.9.0 », à comparer */
 /* Son de touche bref (retour d'un appui à l'écran) */
 void platform_click(void);
 /* Processeur : vitesse du cœur (MHz) et charge de la dernière mesure (%) */

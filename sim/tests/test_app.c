@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "app.h"
+#include "fx.h"
 #include "platform.h"
 #include "settings.h"
 #include "stations.h"
@@ -90,6 +91,21 @@ static void test_tone_fallback(void)
     CHECK(!settings_get()->alarms[1].on);   /* réveil unique désactivé */
     app_toggle();                   /* bouton Wakeup : arrêt */
     CHECK(!fake_tone && app_mode() == APP_STANDBY);
+}
+
+/* Un effet laissé en route sur la radio (fx.h) ne doit pas déformer un réveil */
+static void test_alarm_resets_effects(void)
+{
+    setup(1793079900 - 3600);
+    app_radio_on();
+    fx_set_speed(700);
+    fx_set_ambient(true);
+    fx_set_loop(1000);
+    CHECK(!fx_neutral());
+    app_ring_now(0);
+    CHECK(app_mode() == APP_RINGING);
+    CHECK(fx_neutral());
+    app_alarm_stop();
 }
 
 static void test_lost_reception(void)
@@ -237,6 +253,62 @@ static void test_standby_modes(void)
     app_timer_dismiss();
 }
 
+/* Éclairage : la nuit, l'heure qu'on réveille d'un toucher reste au niveau de nuit réglé */
+static void test_backlight(void)
+{
+    settings_t *s;
+
+    /* mardi 27/10/2026 06:45, la nuit (22 h à 7 h) : veille au niveau de nuit, toucher compris */
+    setup(1793079900);
+    s = settings_get();
+    s->bright_night = 8;
+    s->bright_day = 70;
+    fake_advance(25);
+    CHECK(fake_backlight == 8);
+    app_user_activity();                    /* toucher transmis à l'interface : les menus */
+    fake_advance(1);
+    CHECK(fake_backlight == 8);
+    fake_advance(25);
+    CHECK(fake_backlight == 8);
+    /* écran éteint en veille, le toucher montre l'heure : au niveau de nuit aussi, même juste
+     * après l'arrêt de la radio */
+    s->standby_mode = STANDBY_DEEP;
+    s->standby_touch = 1;
+    app_radio_on();
+    fake_advance(2);
+    CHECK(fake_backlight == 40);            /* radio allumée la nuit : au moins 40 % */
+    app_toggle();
+    fake_advance(3);
+    CHECK(fake_backlight == 0);
+    app_peek();
+    fake_advance(1);
+    CHECK(fake_backlight == 8);
+    /* le minuteur de cuisine qui sonne se voit, même la nuit */
+    s->standby_mode = STANDBY_CLOCK;
+    app_user_activity();
+    app_timer_start(30);
+    fake_advance(25);
+    CHECK(fake_backlight == 8);
+    fake_advance(10);
+    CHECK(app_timer_ringing() && fake_backlight == 40);
+    app_timer_dismiss();
+    fake_advance(1);
+    CHECK(fake_backlight == 8);
+
+    /* le même jour à 12:00 : veille au niveau de jour, un toucher donne le plein éclairage 20 s */
+    setup(1793079900 + 5 * 3600 + 900);
+    s = settings_get();
+    s->bright_night = 8;
+    s->bright_day = 70;
+    fake_advance(25);
+    CHECK(fake_backlight == 70);
+    app_user_activity();
+    fake_advance(1);
+    CHECK(fake_backlight == 100);
+    fake_advance(25);
+    CHECK(fake_backlight == 70);
+}
+
 /* Redémarrage du poste : app repart de zéro, la plateforme garde l'heure du dernier réveil déclenché */
 static void reboot(int64_t utc)
 {
@@ -349,15 +421,60 @@ static void test_ui_hold(void)
     CHECK(app_low_power_wanted());
 }
 
+/* Ce que les mises à jour demandent avant de redémarrer le poste (majauto.c, fwupdate_defer) */
+static void test_restart_unwelcome(void)
+{
+    const int64_t T = 1793079900;      /* mardi 27/10/2026 06:45 */
+    setup(T - 3600);
+    settings_get()->alarms[0] = (alarm_t){ true, 6, 45, 0x7F, ALARM_SRC_STATION, 0, 40, 30, 9, TONE_BELL };
+    fake_advance(1);
+    CHECK(app_alarm_near(3600) && !app_alarm_near(1800) && !app_restart_unwelcome());
+    fake_advance(3600 - 60);
+    CHECK(app_restart_unwelcome());    /* dans moins de deux minutes */
+    fake_advance(65);
+    CHECK(app_mode() == APP_RINGING && app_alarm_near(0) && app_restart_unwelcome());
+    app_snooze();                      /* le rappel n'est qu'en mémoire vive : redémarrer le perdrait */
+    fake_advance(1);
+    CHECK(app_mode() == APP_STANDBY && app_alarm_near(600) && !app_alarm_near(60) && app_restart_unwelcome());
+    fake_advance(9 * 60);
+    CHECK(app_mode() == APP_RINGING);
+    app_alarm_stop();
+    fake_advance(1);
+    CHECK(!app_alarm_near(1800) && !app_restart_unwelcome());
+    app_timer_start(300);
+    CHECK(app_alarm_near(0) && app_restart_unwelcome());
+    app_timer_start(0);
+    CHECK(!app_restart_unwelcome());
+
+    app_user_activity();
+    uint32_t idle = app_idle_ms();
+    fake_advance(90);
+    CHECK(idle == 0 && app_idle_ms() == 90000);
+
+    /* Nuit de 22 h à 7 h (réglages d'origine), heure de Paris (UTC+1 ce jour-là) ; puis pas de nuit */
+    settings_t *s = settings_get();
+    s->night_from = 22, s->night_to = 7;
+    const int64_t midnight = T - 6 * 3600 - 45 * 60;
+    CHECK(app_quiet_hours(midnight + 6 * 3600 + 3599) && !app_quiet_hours(midnight + 7 * 3600));
+    CHECK(!app_quiet_hours(midnight + 22 * 3600 - 1) && app_quiet_hours(midnight + 22 * 3600));
+    s->night_from = s->night_to = 0;
+    CHECK(app_quiet_hours(midnight + 9 * 3600 - 1) && !app_quiet_hours(midnight + 9 * 3600));
+    CHECK(!app_quiet_hours(midnight + 20 * 3600 - 1) && app_quiet_hours(midnight + 20 * 3600));
+    s->night_from = 22, s->night_to = 7;
+}
+
 int main(void)
 {
+    test_restart_unwelcome();
     test_reboot_around_alarm();
     test_time_lost();
     test_ui_hold();
     test_standby_modes();
+    test_backlight();
     test_next_occurrence();
     test_ring_with_preroll();
     test_tone_fallback();
+    test_alarm_resets_effects();
     test_lost_reception();
     test_kitchen_timer();
     test_low_power();

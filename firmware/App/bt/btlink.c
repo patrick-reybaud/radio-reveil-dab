@@ -14,10 +14,12 @@
 #include "fwupdate.h"
 #include "log.h"
 #include "main.h"
+#include "majauto.h"
 #include "queue.h"
 #include "rpplayer.h"
 #include "stm32h7xx_hal.h"
 #include "task.h"
+#include "wifictl.h"
 
 #define POLL_MS 100       /* période des échanges au repos */
 #define DATA_POLL_MS 10   /* des données sont attendues du modem (replay) */
@@ -421,6 +423,8 @@ static void on_event(const char *msg)
         bt_off_seen = true;
     if (fwupdate_message(msg))
         return;
+    majauto_event(msg);          /* mise à jour par GitHub : il note, les autres reçoivent aussi */
+    wifictl_event(msg);          /* Wi-Fi : il regarde, les autres reçoivent aussi */
     if (replay_link_event(msg))
         return;
     btctl_event(msg);
@@ -441,6 +445,8 @@ static void link_down(void)
     st.peer_spk = false;
     btctl_link(false);
     replay_link_up(false);
+    wifictl_link(false);
+    majauto_link(false);
 }
 
 static void link_failed(void)
@@ -538,6 +544,8 @@ static bool exchange(void)
         btctl_link(true);
         replay_link_up(true);
         fwupdate_link_up();
+        wifictl_link(true);
+        majauto_link(true);
     }
     st.rx_seq = r->seq;
     /* L'ESP32 a-t-il bien reçu notre paquet précédent ? */
@@ -792,6 +800,7 @@ static void link_task(void *arg)
         fwupdate_poll(st.up);
         btctl_tick();
         replay_link_poll();
+        wifictl_poll();
         if (!test.on && !st.audio_hot && !st.data_hot && !fwupdate_active()) {
             /* Au repos : un échange par période, ou dès qu'une commande attend */
             TickType_t now = xTaskGetTickCount();

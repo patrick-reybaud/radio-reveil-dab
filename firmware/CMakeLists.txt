@@ -12,6 +12,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(MCU_FLAGS -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard)
 set(CMAKE_C_FLAGS_RELWITHDEBINFO "-O2 -g3")
+# Le fichier est publié sur GitHub : les messages d'assertion n'y portent pas les chemins de ce Mac
+add_compile_options(-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.)
 set(CMAKE_C_FLAGS_DEBUG "-Og -g3")
 
 set(CUBE ${CMAKE_CURRENT_SOURCE_DIR}/Drivers)
@@ -113,6 +115,7 @@ set(APP_SRC
   ${APP}/audio/audio_out.c
   ${APP}/audio/amp.c
   ${APP}/audio/eq.c
+  ${APP}/audio/fx.c
   ${APP}/audio/timeshift.c
   ${APP}/audio/faad_alloc.c
   ${APP}/audio/tones.c
@@ -137,12 +140,15 @@ set(APP_SRC
   ${APP}/drivers/shell.c
   ${APP}/bt/btlink.c
   ${APP}/bt/fwupdate.c
+  ${APP}/bt/majauto.c
   ${APP}/bt/btaudio.c
   ${APP}/bt/btctl.c
+  ${APP}/bt/wifictl.c
   ${APP}/bt/btspk.c
   ${APP}/bt/resample.c
   ${APP}/replay/rpchan.c
   ${APP}/replay/rpcat.c
+  ${APP}/replay/rpfav.c
   ${APP}/replay/rpplayer.c
   ${APP}/app/app.c
   ${UI_SRC}
@@ -152,8 +158,10 @@ add_executable(radio_reveil ${APP_SRC})
 target_include_directories(radio_reveil PRIVATE ${APP}/radio ${APP}/audio ${APP}/dab ${APP}/storage ${APP}/clock
   ${APP}/app ${APP}/ui ${APP}/power ${APP}/bt ${APP}/replay ${MW}/Third_Party/minimp3)
 # Grandes zones du replay en SDRAM
-set_source_files_properties(${APP}/replay/rpcat.c PROPERTIES
+set_source_files_properties(${APP}/replay/rpcat.c ${APP}/replay/rpfav.c PROPERTIES
   COMPILE_DEFINITIONS "RP_BIG=__attribute__((section(\".sdram\")))")
+# Bande des effets (4 Mio) et lignes de la réverbération en SDRAM
+set_source_files_properties(${APP}/audio/fx.c PROPERTIES COMPILE_DEFINITIONS FX_SDRAM)
 target_link_libraries(radio_reveil PRIVATE faad fonts vendor)
 target_compile_options(radio_reveil PRIVATE ${MCU_FLAGS} -ffunction-sections -fdata-sections
   -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation $<$<COMPILE_LANGUAGE:ASM>:-x assembler-with-cpp>)

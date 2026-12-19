@@ -269,6 +269,11 @@ dans [`sim/`](../sim/README.md).
 | 10 | Bluetooth : module, UART + I2S, A2DP sink et source, routage audio | Musique du téléphone et enceinte BT | Fait : [`BLUETOOTH_ESP32.md`](BLUETOOTH_ESP32.md) |
 | 11 | Replay des émissions de Radio France par le Wi-Fi du modem | Depuis le direct de France Inter, réécouter une émission passée | Écrit et essayé sur Mac le 16 décembre 2026, **pas encore sur les cartes** : [`REPLAY_WIFI.md`](REPLAY_WIFI.md) |
 | 12 | Son, horloges et veille (radio 0.7.1, module 0.6.0) : égaliseur calculé pour le coffret, somme des deux voies, cœur à 200 MHz tant que la charge le permet, recherche du bruit de fond à l'oreille ; veille écran éteint réglable, avec l'heure montrée par un toucher ; codec de l'Audio Kit et circuit Ethernet de la Discovery en sommeil | Un son rééquilibré ; la source du bruit de fond localisée ; l'écran éteint la nuit | Écrit et essayé sur Mac les 18 et 19 décembre 2026, **pas encore sur les cartes** : [`EGALISEUR.md`](EGALISEUR.md), [`MISE_A_JOUR_0.7.md`](MISE_A_JOUR_0.7.md) |
+| 13 | Écran principal et effets (radio 0.8.0) : retour de 10 s, pause et avance de 10 s à côté du direct, réveils et minuteur côte à côte ; fenêtre « Effets » : vitesse de ×0,5 à ×2, lecture à l'envers, boucle, scratch tactile, mode Ambient | La radio en direct manipulée comme une bande, à la manière du TP-7 | Écrit et essayé sur Mac le 19 décembre 2026 (moteur : `tests/effets` ; écran et son : simulateur), **pas encore sur les cartes** : [`EFFETS.md`](EFFETS.md) |
+| 14 | Wi-Fi à l'écran et recherche (radio 0.8.0, module 0.7.0) : le réseau de la maison se choisit dans Réglages → Wi-Fi, mot de passe au clavier tactile, et sert au replay comme à la mise à jour ; plus de point d'accès ni de formulaire web ; clé Radio France collée dans la page de mise à jour ; recherche d'émissions par mots dans le replay | Wi-Fi réglable boîtier fermé ; *Affaires sensibles* trouvée par la recherche | Écrit et essayé sur Mac (`make -C tests/wifi`, `make -C tests/replay`, simulateur), **pas encore sur les cartes** : [`MISE_A_JOUR_0.8.md`](MISE_A_JOUR_0.8.md) |
+| 15 | Retouches après l'essai de la 0.8.0 (radio 0.8.1, module 0.7.1) : émissions favorites dans le replay, gardées par la radio ; son de touche au relâchement dans les listes qui défilent et sur les molettes ; la nuit, un toucher en veille laisse l'éclairage au niveau de nuit ; « Bruit de fond » retiré des Infos | Retrouver *Affaires sensibles* en deux touches ; faire défiler sans « clic » | Écrit et essayé sur Mac le 19 décembre 2026 (`make -C tests/replay`, essais de l'application, simulateur), **pas encore sur les cartes** : [`MISE_A_JOUR_0.8.1.md`](MISE_A_JOUR_0.8.1.md) |
+| 16 | Toucher (radio 0.8.2) : un doigt qui quitte un bouton annule l'appui, un doigt posé à côté puis glissé dessus ne le déclenche plus | Un bouton n'agit que si le doigt s'y pose et s'y lève | Écrit et essayé sur Mac le 19 décembre 2026 (`sim/tests/test_touch.py`), **pas encore sur les cartes** : [`MISE_A_JOUR_0.8.2.md`](MISE_A_JOUR_0.8.2.md) |
+| 17 | Mises à jour automatiques (radio 0.9.0, module 0.8.0) : versions publiées sur GitHub, fiche signée ; la radio cherche une fois par jour en veille, annonce, et installe sur demande ou toute seule selon le réglage ; le module confirme lui-même sa nouvelle version en retrouvant GitHub | Recevoir une version sans ordinateur | Écrit le 19 décembre 2026, essayé sur Mac (`make -C tests/majauto`, `tests/veille`, simulateur) et sur ESP32 émulé face au vrai GitHub (`tests/majqemu`), **pas encore sur les cartes** : [`MISE_A_JOUR_0.9.md`](MISE_A_JOUR_0.9.md) |
 
 ## 11. Points à vérifier et risques
 
@@ -282,7 +287,8 @@ dans [`sim/`](../sim/README.md).
    à faire tôt, dès la phase 3.
 4. **Heure non diffusée** sur certains multiplex : on la prend sur n'importe quel multiplex
    verrouillé qui la diffuse, sinon on règle à la main.
-5. **Licence** : FAAD2 est sous GPL, ce qui ne pose pas de problème pour un usage personnel.
+5. **Licence** : FAAD2 est sous GPL : les fichiers publiés doivent être accompagnés de leurs sources.
+   Composants et licences : [`LICENCES.md`](../LICENCES.md).
    Helix (RPSL) est l'alternative.
 6. **Le protocole C100** n'est connu que par rétro-ingénierie, et l'identité `C2W` n'est pas
    documentée. Il faut porter fidèlement les délais et les séquences de `c100.py` (par exemple

@@ -19,9 +19,10 @@ $(B)/test_chan: test_chan.c $(MODEM)/chan.c $(REPLAY)/rpchan.c | $(B)
 $(B)/test_api: test_api.c $(MODEM)/rpapi.c $(CJSON)/cJSON.c | $(B)
 	$(CC) $(CFLAGS) -I$(CJSON) $^ -o $@
 
-$(B)/test_player: test_player.c $(REPLAY)/rpplayer.c $(REPLAY)/rpcat.c $(REPLAY)/rpchan.c $(MODEM)/chan.c \
-                  $(ROOT)/firmware/App/bt/resample.c $(ROOT)/firmware/App/clock/tz_europe.c | $(B)
-	$(CC) $(CFLAGS) -Istubs -DRP_BIG= -I$(ROOT)/firmware/App/clock -I$(ROOT)/firmware/App/app \
+$(B)/test_player: test_player.c $(REPLAY)/rpplayer.c $(REPLAY)/rpcat.c $(REPLAY)/rpfav.c $(REPLAY)/rpchan.c $(MODEM)/chan.c \
+                  $(ROOT)/firmware/App/bt/resample.c $(ROOT)/firmware/App/clock/tz_europe.c \
+                  $(ROOT)/firmware/App/storage/blob.c | $(B)
+	$(CC) $(CFLAGS) -Istubs -DRP_BIG= -I$(ROOT)/firmware/App/clock -I$(ROOT)/firmware/App/app -I$(ROOT)/firmware/App/storage \
 	  -I$(ROOT)/firmware/Middlewares/Third_Party/minimp3 $^ -lm -o $@
 
 # Accord de trois sons qui varie lentement, au format des émissions de Radio France

@@ -1,15 +1,17 @@
 /* Mise à l'essai d'une nouvelle version du modem : la logique seule, sans ESP-IDF.
  *
- * Boîtier fermé, une version du modem ne se remplace que par sa propre page web. Elle n'est donc
- * gardée que si quelqu'un a pu rouvrir cette page avec elle, clé comprise : c'est la preuve que la
- * liaison avec la radio, le Wi-Fi, le serveur et le contrôle de la clé marchent encore. Tant que ce
- * n'est pas fait, elle est « à l'essai » ; tout redémarrage, voulu ou non, ramène l'ancienne (le
- * chargeur de l'ESP32 s'en charge). L'essai se déroule donc en un seul démarrage, sans Bluetooth :
+ * Boîtier fermé, une version du modem ne se remplace que par elle-même : en allant chercher la
+ * suivante sur GitHub (majnet.c), ou par sa page web. Elle n'est donc gardée que si l'un de ces deux
+ * chemins marche encore : soit elle a relu la fiche signée et le début d'un fichier sur GitHub, soit
+ * quelqu'un a pu rouvrir sa page, clé comprise. Dans les deux cas la liaison avec la radio et le Wi-Fi
+ * ont servi. Tant que ce n'est pas fait, elle est « à l'essai » ; tout redémarrage, voulu ou non,
+ * ramène l'ancienne (le chargeur de l'ESP32 s'en charge). L'essai se déroule donc en un seul
+ * démarrage, sans Bluetooth :
  *
  *   1. attendre la liaison avec la radio ;
  *   2. attendre qu'elle demande le mode mise à jour (elle le redemande à chaque liaison rétablie
- *      tant que sa fenêtre est ouverte) : le Wi-Fi et la page démarrent ;
- *   3. attendre une requête d'un client qui porte la clé.
+ *      tant que son mode est lancé) : le Wi-Fi et la page démarrent ;
+ *   3. attendre la preuve : GitHub retrouvé, ou une requête de la page qui porte la clé.
  *
  * Refus si une étape dépasse son délai, si le mode ne démarre pas, ou si la radio arrête le mode
  * avant la preuve. Essai sur Mac : make -C tests/modem.
@@ -21,7 +23,7 @@
 
 #define TRIAL_LINK_S 90u       /* délai pour établir la liaison avec la radio */
 #define TRIAL_MODE_S 20u       /* puis pour recevoir « UPDATE ON » */
-#define TRIAL_CLIENT_S 1200u   /* puis pour qu'un client rouvre la page : 20 min */
+#define TRIAL_CLIENT_S 1200u   /* puis pour la preuve, GitHub ou la page : 20 min */
 
 typedef enum {
     TRIAL_WAIT_LINK,
@@ -42,7 +44,7 @@ typedef struct {
     bool mode_on;       /* mode mise à jour en marche : Wi-Fi démarré, page en ligne */
     bool mode_failed;   /* le mode a été demandé et n'a pas pu démarrer */
     bool off_asked;     /* la radio a arrêté le mode (« UPDATE OFF ») */
-    bool client_ok;     /* une requête portant la bonne clé a été servie */
+    bool client_ok;     /* la preuve : GitHub retrouvé, ou une requête servie avec la bonne clé */
 } trial_input_t;
 
 typedef struct {

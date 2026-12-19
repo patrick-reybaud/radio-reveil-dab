@@ -1,4 +1,4 @@
-/* Réglages : heure, affichage, son, stations et diagnostic. */
+/* Réglages : heure, affichage, son, stations, Bluetooth, Wi-Fi et diagnostic. */
 #include <stdio.h>
 #include <string.h>
 
@@ -27,7 +27,7 @@ static lv_obj_t *sl_vmax, *lbl_vmax, *sw_click, *dd_ttone, *lbl_eq;
 /* Stations */
 static lv_obj_t *lbl_count;
 /* Diagnostic */
-static lv_obj_t *lbl_diag_k, *lbl_diag_v;
+static lv_obj_t *lbl_diag_k, *lbl_diag_v, *lbl_maj;
 
 #define YEAR_MIN 2024
 
@@ -393,13 +393,7 @@ static void build_stations(lv_obj_t *tab)
 static void maj_cb(lv_event_t *e)
 {
     (void)e;
-    ui_maj_open();
-}
-
-static void bruit_cb(lv_event_t *e)
-{
-    (void)e;
-    ui_bruit_open();
+    ui_github_open();
 }
 
 static void build_info(lv_obj_t *tab)
@@ -413,12 +407,10 @@ static void build_info(lv_obj_t *tab)
     lv_obj_set_style_text_line_space(lbl_diag_v, 5, 0);
     lv_label_set_text(lbl_diag_k, "État\nStation\nFormat\nSignal\nAU décodées\nAU en erreur\n"
                                   "Reed-Solomon\nPertes de synchro\nRécepteur\nLogiciel\nProcesseur\nHeure");
-    lv_obj_t *b = ui_btn(tab, LV_SYMBOL_REFRESH "  Mise à jour sans fil", &ui_font_20, maj_cb, NULL);
-    lv_obj_set_size(b, (ROW_W - 12) / 2, 52);
+    lv_obj_t *b = ui_btn(tab, "", &ui_font_20, maj_cb, NULL);
+    lbl_maj = lv_obj_get_child(b, 0);
+    lv_obj_set_size(b, ROW_W, 52);
     lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    b = ui_btn(tab, LV_SYMBOL_VOLUME_MID "  Bruit de fond", &ui_font_20, bruit_cb, NULL);
-    lv_obj_set_size(b, (ROW_W - 12) / 2, 52);
-    lv_obj_align(b, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 }
 
 static void refresh_info(void)
@@ -439,14 +431,20 @@ static void refresh_info(void)
     platform_cpu_info(&mhz, &load);
     snprintf(buf, sizeof(buf),
              "%s\n%s%s%s\n%s%s%u kbit/s\n%u / 100\n%lu\n%lu\n%lu corrigés, %lu échecs\n%lu\n"
-             "C100 %s, firmware %u\n%s\n%u MHz, charge %u %%  ·  Ethernet %s\n%s",
+             "C100 %s, firmware %u\nradio %s  ·  module %s\n%u MHz, charge %u %%  ·  Ethernet %s\n%s",
              ui_state_text(r->state), r->sid ? r->label : "—", r->sid ? "  ·  " : "", r->channel,
              r->format[0] ? r->format : "—", r->format[0] ? "  ·  " : "  ", r->bitrate,
              r->signal, (unsigned long)r->au_ok, (unsigned long)r->au_bad,
              (unsigned long)r->rs_fixed, (unsigned long)r->rs_failed, (unsigned long)r->sync_lost,
-             r->dongle_id[0] ? r->dongle_id : "?", r->dongle_fw, platform_version(), mhz, load,
+             r->dongle_id[0] ? r->dongle_id : "?", r->dongle_fw, platform_version_number(),
+             ui_gh.modem_version[0] ? ui_gh.modem_version : "non relié", mhz, load,
              platform_eth_state(), sync);
     ui_set_text(lbl_diag_v, buf);
+    char offer[48];
+    bool is_new = ui_github_offer(offer, sizeof offer);
+    snprintf(buf, sizeof(buf), LV_SYMBOL_REFRESH "  %s", is_new ? offer : "Mises à jour");
+    ui_set_text(lbl_maj, buf);
+    lv_obj_set_style_text_color(lbl_maj, is_new ? UI_COL_ACCENT : UI_COL_TEXT, 0);
 }
 
 /* --- Écran --------------------------------------------------------------- */
@@ -483,6 +481,8 @@ lv_obj_t *scr_settings_create(void)
     build_stations(t);
     t = add_tab(LV_SYMBOL_BLUETOOTH "  Bluetooth");
     ui_bt_build_tab(t, ROW_W);
+    t = add_tab(LV_SYMBOL_WIFI "  Wi-Fi");
+    ui_wifi_build_tab(t, ROW_W);
     t = add_tab(UI_SYM_INFO "  Infos");
     build_info(t);
 
@@ -501,7 +501,7 @@ lv_obj_t *scr_settings_create(void)
         lv_obj_set_style_border_width(b, 4, LV_STATE_CHECKED);
         lv_obj_set_style_pad_left(b, 16, 0);
         lv_obj_set_style_text_align(b, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_height(b, 64);
+        lv_obj_set_height(b, 56);      /* sept onglets dans la hauteur de l'écran */
         lv_obj_set_flex_grow(b, 0);
     }
     /* LVGL 9.2 ne recalcule la taille du bouton actif qu'à un changement d'état */
@@ -564,10 +564,12 @@ void scr_settings_refresh(void)
         snprintf(buf, sizeof(buf), "Pas encore reçue du DAB (allumez la radio).");
     }
     ui_set_text(lbl_sync, buf);
-    if (lv_tabview_get_tab_active(tabview) == 2)
+    if (lv_tabview_get_tab_active(tabview) == UI_TAB_SOUND)
         eq_summary();       /* la fenêtre de l'égaliseur vient peut-être de changer le préréglage */
-    if (lv_tabview_get_tab_active(tabview) == 4)
+    if (lv_tabview_get_tab_active(tabview) == UI_TAB_BT)
         ui_bt_refresh_tab();
-    if (lv_tabview_get_tab_active(tabview) == 5)
+    if (lv_tabview_get_tab_active(tabview) == UI_TAB_WIFI)
+        ui_wifi_refresh_tab();
+    if (lv_tabview_get_tab_active(tabview) == UI_TAB_INFO)
         refresh_info();
 }

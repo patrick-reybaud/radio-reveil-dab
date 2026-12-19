@@ -132,6 +132,109 @@ bool rpapi_show_parse(const char *json, rpapi_item_cb cb, void *ctx, rpapi_resul
     return ok;
 }
 
+bool rpapi_shows_query(char *buf, size_t size, const char *station, const char *cursor)
+{
+    if (!station_ok(station) || !plain(cursor))
+        return false;
+    int n = snprintf(buf, size, "{\"query\":\"{ shows(station: %s, first: %d%s%s%s) { edges { cursor node { title url } } } }\"}",
+                     station, RPAPI_SHOWS, *cursor ? ", after: \\\"" : "", cursor, *cursor ? "\\\"" : "");
+    return n > 0 && (size_t)n < size;
+}
+
+bool rpapi_shows_parse(const char *json, rpapi_show_cb cb, void *ctx, int *count, char *cursor, size_t cursor_size)
+{
+    *count = 0;
+    cursor[0] = 0;
+    cJSON *root = cJSON_Parse(json);
+    const cJSON *list = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "data"), "shows");
+    const cJSON *edges = cJSON_GetObjectItemCaseSensitive(list, "edges"), *e;
+    bool ok = cJSON_IsArray(edges);
+    if (ok) {
+        cJSON_ArrayForEach(e, edges) {
+            (*count)++;
+            const char *c = str(e, "cursor");
+            snprintf(cursor, cursor_size, "%s", strlen(c) < cursor_size && plain(c) ? c : "");
+            const cJSON *node = cJSON_GetObjectItemCaseSensitive(e, "node");
+            const char *title = str(node, "title"), *url = str(node, "url");
+            if (title[0] && url[0])
+                cb(ctx, title, url);
+        }
+    }
+    if (*count < RPAPI_SHOWS)
+        cursor[0] = 0;           /* page incomplète : c'était la dernière */
+    cJSON_Delete(root);
+    return ok;
+}
+
+/* Lettres de base des caractères U+00C0 à U+00FF et U+0100 à U+017F. Æ, ß et Œ donnent deux lettres. */
+static const char latin1[] = "aaaaaaaceeeeiiiidnooooo ouuuuyts" "aaaaaaaceeeeiiiidnooooo ouuuuyty";
+static const char latin_a[] = "aaaaaa" "cccccccc" "dddd" "eeeeeeeeee" "gggggggg" "hhhh" "iiiiiiiiii" "ii" "jj" "kkk"
+                              "llllllllll" "nnnnnnnnn" "oooooo" "oo" "rrrrrr" "ssssssss" "tttttt" "uuuuuuuuuuuu" "ww"
+                              "yyy" "zzzzzz" "s";
+
+void rpapi_fold(char *dst, size_t size, const char *src)
+{
+    size_t n = 0;
+    if (!size)
+        return;
+    while (*src) {
+        unsigned char c = (unsigned char)*src;
+        size_t len = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        for (size_t i = 1; i < len; i++)
+            if (((unsigned char)src[i] & 0xC0) != 0x80)
+                len = i;            /* séquence tronquée */
+        char a = ' ', b = 0;
+        if (len == 1) {
+            if (c >= 'A' && c <= 'Z')
+                a = (char)(c + 32);
+            else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+                a = (char)c;
+        } else if (len == 2) {
+            unsigned cp = (unsigned)(c & 0x1F) << 6 | ((unsigned char)src[1] & 0x3F);
+            if (cp >= 0xC0 && cp <= 0xFF) {
+                a = latin1[cp - 0xC0];
+                b = cp == 0xC6 || cp == 0xE6 ? 'e' : cp == 0xDF ? 's' : 0;
+            } else if (cp >= 0x100 && cp <= 0x17F) {
+                a = latin_a[cp - 0x100];
+                b = cp == 0x152 || cp == 0x153 ? 'e' : 0;
+            }
+        }
+        src += len;
+        if (a == ' ') {              /* tout le reste sépare les mots */
+            if (n && dst[n - 1] != ' ' && n + 1 < size)
+                dst[n++] = ' ';
+            continue;
+        }
+        if (n + 1 < size)
+            dst[n++] = a;
+        if (b && n + 1 < size)
+            dst[n++] = b;
+    }
+    while (n && dst[n - 1] == ' ')
+        n--;
+    dst[n] = 0;
+}
+
+bool rpapi_match(const char *title, const char *query)
+{
+    bool any = false;
+    while (*query) {
+        size_t len = strcspn(query, " ");
+        bool found = false;
+        for (const char *t = title; *t && !found;) {
+            found = !strncmp(t, query, len);
+            t += strcspn(t, " ");
+            t += *t == ' ';
+        }
+        if (!found)
+            return false;
+        any = true;
+        query += len;
+        query += *query == ' ';
+    }
+    return any;
+}
+
 void rpapi_clean(char *dst, size_t size, const char *src)
 {
     size_t n = 0;

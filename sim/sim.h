@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 extern bool sim_verbose;
+extern unsigned sim_clicks;      /* sons de touche joués depuis le démarrage */
 uint8_t sim_backlight(void);
 /* Radio simulée sans délais (captures d'écran). */
 void radio_sim_fast(bool fast);

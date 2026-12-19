@@ -15,6 +15,7 @@
 #define LISTS 10                 /* listes gardées : revenir sur une journée ne redemande rien */
 #define TIMEOUT_MS 80000u        /* le modem abandonne de lui-même après 45 s, plus le Wi-Fi */
 #define SEND_MS 4000u            /* modem absent : inutile de faire attendre */
+#define URL_CHUNK 40             /* morceau d'adresse par message : « RP U= » et 40 caractères font 46 sur 47 */
 
 /* Une journée va de 5 h à 5 h et se demande par tranches : l'API met une fraction de seconde par
  * diffusion, la première tranche s'affiche donc vite. */
@@ -22,12 +23,17 @@ static const uint8_t cuts[] = {5, 8, 11, 14, 17, 20, 24, 29};
 #define SLICES ((int)(sizeof cuts / sizeof cuts[0]) - 1)
 
 typedef struct {
-    bool used, show;
+    bool used, show, find;
+    bool truncated;              /* recherche : toutes les émissions trouvées n'ont pas été rendues */
+    uint16_t scanned;            /* recherche : émissions passées en revue par le modem */
+    char query[REPLAY_QUERY_MAX];
     uint32_t number;
     char station[32];            /* journée : station et début */
     uint32_t start;
-    uint32_t show_item;          /* épisodes : élément d'où l'on vient */
+    uint32_t show_item;          /* épisodes : élément d'où l'on vient ; 0 pour une favorite, qui
+                                  * n'est désignée que par son adresse */
     char show_name[REPLAY_SHOW_MAX];
+    char show_url[REPLAY_URL_MAX];   /* épisodes : adresse de l'émission, donnée par le modem */
     char cursor[24];
 
     replay_list_state_t state;
@@ -40,7 +46,14 @@ typedef struct {
 } list_t;
 
 static list_t lists[LISTS] RP_BIG;
-static list_t *day_list, *show_list;     /* listes affichées ; l'émission passe devant la journée */
+/* Listes affichées : les épisodes d'une émission passent devant la recherche, qui passe devant la
+ * journée */
+static list_t *day_list, *show_list, *find_list;
+
+static list_t *shown(void)
+{
+    return show_list ? show_list : find_list ? find_list : day_list;
+}
 static int cur_day;
 static uint32_t seq, numbers;
 
@@ -163,7 +176,24 @@ static void ask(void)
 {
     char cmd[64];
     uint8_t gen = rp_list_open();
-    if (loading->show) {
+    bool sent = true;
+    if (loading->find) {
+        /* les mots d'abord : avec le nom de la station, ils ne tiendraient pas dans un message */
+        snprintf(cmd, sizeof cmd, "RP FQ %s", loading->query);
+        sent = rp_send(cmd);
+        snprintf(cmd, sizeof cmd, "RP FIND %s %u", loading->station, gen);
+    } else if (loading->show && loading->show_url[0]) {
+        /* émission dont on connaît l'adresse (favorite, ou suite d'une liste déjà commencée) : par
+         * elle plutôt que par un numéro que le modem a pu oublier. L'adresse d'abord, par morceaux,
+         * elle ne tient pas dans un message ; sa longueur suit, le modem refuse une adresse dont il
+         * manquerait un morceau */
+        size_t len = strlen(loading->show_url);
+        for (size_t at = 0; at < len && sent; at += URL_CHUNK) {
+            snprintf(cmd, sizeof cmd, "RP U%c %.*s", at ? '+' : '=', URL_CHUNK, loading->show_url + at);
+            sent = rp_send(cmd);
+        }
+        snprintf(cmd, sizeof cmd, "RP SHOWU %u %s %u", (unsigned)len, loading->cursor[0] ? loading->cursor : "-", gen);
+    } else if (loading->show) {
         snprintf(cmd, sizeof cmd, "RP SHOW %lu %s %u", (unsigned long)loading->show_item,
                  loading->cursor[0] ? loading->cursor : "-", gen);
     } else {
@@ -174,11 +204,13 @@ static void ask(void)
                  (unsigned long)((b - a + 3599) / 3600), gen);
     }
     line_len = 0;
+    if (loading->find)
+        loading->count = loading->scanned = 0;   /* une recherche se refait en entier */
     slice_first = loading->count;
     slice_hidden = 0;
     slice_ok = false;
     slice_error = NULL;
-    to_send = !rp_send(cmd);
+    to_send = !sent || !rp_send(cmd);
     if (to_send)
         rp_list_close();
 }
@@ -186,7 +218,7 @@ static void ask(void)
 /* Demande la suite de la liste `loading`, ou la déclare finie */
 static void load_next(void)
 {
-    if (!loading->show) {
+    if (!loading->show && !loading->find) {
         slice = next_slice(loading);
         if (slice < 0 || loading->count >= REPLAY_LIST_MAX) {
             finished(loading);
@@ -225,7 +257,7 @@ static list_t *new_list(void)
             best = l;
             break;
         }
-        if (l == day_list || l == show_list || l == loading)
+        if (l == day_list || l == show_list || l == find_list || l == loading)
             continue;
         if (!best || now - l->used_ms > now - best->used_ms)
             best = l;
@@ -256,10 +288,11 @@ void replay_open_day(uint16_t sid, const char *label, int day)
     uint32_t start = replay_day_start(day);
     rp_lock();
     cur_day = day;
-    show_list = NULL;
+    show_list = find_list = NULL;
     list_t *l = NULL;
     for (int i = 0; i < LISTS && !l; i++)
-        if (lists[i].used && !lists[i].show && lists[i].start == start && !strcmp(lists[i].station, station))
+        if (lists[i].used && !lists[i].show && !lists[i].find && lists[i].start == start &&
+            !strcmp(lists[i].station, station))
             l = &lists[i];
     if (l && (!fresh(l, day == 0 ? 600 : day == 1 ? 3600 : 12 * 3600) || l->today != (day == 0))) {
         if (l == loading) {
@@ -309,21 +342,78 @@ void replay_open_show(const replay_item_t *it)
     rp_unlock();
 }
 
+void replay_open_fav(const replay_fav_t *fav)
+{
+    if (!fav->url[0])
+        return;
+    rp_lock();
+    show_list = NULL;
+    list_t *l = NULL;
+    for (int i = 0; i < LISTS && !l; i++)
+        if (lists[i].used && lists[i].show && !strcmp(lists[i].show_url, fav->url) && fresh(&lists[i], 3600) &&
+            lists[i].state != REPLAY_LIST_FAILED)
+            l = &lists[i];
+    if (!l) {
+        l = new_list();
+        l->show = true;
+        snprintf(l->show_name, sizeof l->show_name, "%s", fav->title);
+        snprintf(l->show_url, sizeof l->show_url, "%s", fav->url);
+    }
+    show_list = l;
+    l->used_ms = platform_millis();
+    seq++;
+    if (l->state == REPLAY_LIST_EMPTY)
+        load(l);
+    rp_unlock();
+}
+
+void replay_open_find(uint16_t sid, const char *label, const char *query)
+{
+    char station[32];
+    if (!api_station(sid, label, station, sizeof station))
+        return;
+    rp_lock();
+    show_list = NULL;
+    list_t *l = NULL;
+    for (int i = 0; i < LISTS && !l; i++)
+        if (lists[i].used && lists[i].find && !strcmp(lists[i].station, station) && !strcmp(lists[i].query, query))
+            l = &lists[i];
+    /* une recherche gardée ressert un quart d'heure ; interrompue ou échouée, elle est refaite */
+    if (l && l != loading && (l->state != REPLAY_LIST_READY || !fresh(l, 900))) {
+        l->used = false;
+        l = NULL;
+    }
+    find_list = NULL;
+    if (!l) {
+        l = new_list();
+        l->find = true;
+        snprintf(l->station, sizeof l->station, "%s", station);
+        snprintf(l->query, sizeof l->query, "%s", query);
+    }
+    find_list = l;
+    l->used_ms = platform_millis();
+    seq++;
+    if (l->state == REPLAY_LIST_EMPTY)
+        load(l);
+    rp_unlock();
+}
+
 void replay_close_show(void)
 {
     rp_lock();
     show_list = NULL;
     seq++;
-    /* la journée, interrompue par la demande des épisodes, reprend où elle en était */
-    if (day_list && day_list->state == REPLAY_LIST_EMPTY)
-        load(day_list);
+    /* la liste du dessous, interrompue par la demande des épisodes, reprend où elle en était */
+    list_t *l = shown();
+    if (l && l->state == REPLAY_LIST_EMPTY)
+        load(l);
     rp_unlock();
 }
 
 void replay_more(void)
 {
     rp_lock();
-    list_t *l = show_list ? show_list : day_list;
+    list_t *l = shown();
     if (l && l != loading && (l->state == REPLAY_LIST_FAILED || (l->show && l->cursor[0] && l->count < REPLAY_LIST_MAX)))
         load(l);
     rp_unlock();
@@ -333,18 +423,23 @@ void replay_list(replay_list_t *st)
 {
     memset(st, 0, sizeof *st);
     rp_lock();
-    const list_t *l = show_list ? show_list : day_list;
+    const list_t *l = shown();
     st->seq = seq;
     st->day = cur_day;
     if (l) {
         st->list = l->number;
         st->state = l->state;
         st->show = l->show;
+        st->find = l->find;
+        st->truncated = l->truncated;
+        st->scanned = l->scanned;
+        memcpy(st->query, l->query, sizeof st->query);
         st->count = l == loading ? slice_first : l->count;    /* la tranche en cours n'est pas triée */
         st->hidden = l->hidden;
         st->more = l->show && l->cursor[0] && l->count < REPLAY_LIST_MAX;
         st->error = l->error;
         memcpy(st->show_name, l->show_name, sizeof st->show_name);
+        memcpy(st->show_url, l->show_url, sizeof st->show_url);
     }
     rp_unlock();
 }
@@ -352,7 +447,7 @@ void replay_list(replay_list_t *st)
 bool replay_item(int index, replay_item_t *out)
 {
     rp_lock();
-    const list_t *l = show_list ? show_list : day_list;
+    const list_t *l = shown();
     bool ok = l && index >= 0 && index < l->count;
     if (ok)
         *out = l->items[index];
@@ -361,6 +456,19 @@ bool replay_item(int index, replay_item_t *out)
 }
 
 /* ---------------------------------------------------------------- réception */
+
+/* Copie sans couper un caractère en deux */
+static void utf8_copy(char *dst, size_t size, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= size) {
+        n = size - 1;
+        while (n && ((unsigned char)src[n] & 0xC0) == 0x80)
+            n--;
+    }
+    memcpy(dst, src, n);
+    dst[n] = 0;
+}
 
 /* Champ suivant d'une ligne, séparé par une tabulation */
 static char *field(char **p)
@@ -391,9 +499,39 @@ static void on_line(char *s)
             memcpy(it->show, loading->show_name, sizeof it->show);
         if (it->id && (it->title[0] || it->show[0]))
             loading->count++;
+    } else if (!strcmp(kind, "S")) {
+        /* émission trouvée par une recherche : son numéro sert à demander ses épisodes */
+        if (!loading->find || loading->count >= REPLAY_LIST_MAX)
+            return;
+        replay_item_t *it = &loading->items[loading->count];
+        memset(it, 0, sizeof *it);
+        it->id = strtoul(field(&p), NULL, 10);
+        const char *name = field(&p);
+        utf8_copy(it->show, sizeof it->show, name);
+        utf8_copy(it->title, sizeof it->title, name);
+        it->has_show = true;
+        if (it->id && it->title[0]) {
+            loading->count++;
+            slice_first = loading->count;    /* chaque émission s'affiche dès qu'elle arrive */
+            seq++;
+        }
+    } else if (!strcmp(kind, "U")) {
+        /* adresse de l'émission dont viennent les épisodes : gardée entière, ou pas du tout */
+        const char *url = field(&p);
+        if (loading->show && !loading->show_url[0] && strlen(url) < sizeof loading->show_url) {
+            strcpy(loading->show_url, url);
+            seq++;
+        }
+    } else if (!strcmp(kind, "P")) {
+        /* la recherche avance : le modem lit la liste des émissions, page par page */
+        loading->scanned = (uint16_t)strtoul(field(&p), NULL, 10);
+        asked_ms = platform_millis();
+        seq++;
     } else if (!strcmp(kind, "N")) {
         slice_hidden = (uint16_t)strtoul(field(&p), NULL, 10);
-        snprintf(loading->cursor, sizeof loading->cursor, "%s", loading->show ? field(&p) : "");
+        const char *rest = field(&p);
+        snprintf(loading->cursor, sizeof loading->cursor, "%s", loading->show ? rest : "");
+        loading->truncated = loading->find && rest[0] == '+';
         slice_ok = true;
     } else if (!strcmp(kind, "E")) {
         slice_error = replay_error_text(field(&p));
@@ -426,7 +564,7 @@ void rpcat_end(void)
         return;
     }
     l->hidden = (uint16_t)(l->hidden + slice_hidden);
-    if (l->show) {
+    if (l->show || l->find) {
         slice_first = l->count;
         finished(l);
         return;
@@ -469,7 +607,7 @@ void rpcat_invalidate(void)
         list_t *l = &lists[i];
         if (!l->used)
             continue;
-        if (l == day_list || l == show_list) {
+        if (l == day_list || l == show_list || l == find_list) {
             /* affichée : on garde la place, à redemander */
             l->number = ++numbers;
             l->count = l->hidden = 0;
@@ -487,10 +625,10 @@ void rpcat_invalidate(void)
 const char *replay_error_text(const char *code)
 {
     static const struct { const char *code, *text; } t[] = {
-        {"NOKEY", "Clé Radio France absente du module"},
-        {"KEY", "Clé Radio France refusée"},
+        {"NOKEY", "Clé Radio France absente : à coller dans la page de mise à jour"},
+        {"KEY", "Clé Radio France refusée : à recoller dans la page de mise à jour"},
         {"QUOTA", "Nombre de demandes du jour atteint"},
-        {"NOWIFI", "Aucun réseau Wi-Fi enregistré"},
+        {"NOWIFI", "Aucun réseau Wi-Fi : à régler dans Réglages, onglet Wi-Fi"},
         {"WIFI", "Réseau Wi-Fi injoignable"},
         {"FILE", "Cette émission n'a pas pu être lue"},
         {"GONE", "Liste périmée, rouvrez la journée"},

@@ -244,6 +244,12 @@ void btaudio_stats(btaudio_stats_t *s) { memset(s, 0, sizeof *s); }
 bool replay_link_event(const char *m) { return false; }
 void replay_link_up(bool up) { rp_up = up; }
 void replay_link_poll(void) {}
+/* Wi-Fi : essayé à part (tests/wifi) */
+void wifictl_event(const char *m) { (void)m; }
+void wifictl_link(bool up) { (void)up; }
+void wifictl_poll(void) {}
+void majauto_event(const char *m) { (void)m; }
+void majauto_link(bool up) { (void)up; }
 bool replay_link_grant(uint32_t *g) { return false; }
 bool replay_link_receive(const uint8_t *p) { return false; }
 

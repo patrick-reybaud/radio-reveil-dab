@@ -6,10 +6,12 @@
 
 #include "btctl.h"
 #include "lvgl.h"
+#include "majauto.h"
 #include "radio.h"
 #include "replay.h"
 #include "ui.h"
 #include "ui_symbols.h"
+#include "wifictl.h"
 
 LV_FONT_DECLARE(ui_font_16)
 LV_FONT_DECLARE(ui_font_20)
@@ -55,12 +57,18 @@ typedef enum {
     UI_SCR_SCAN,
     UI_SCR_REPLAY,          /* émissions d'une journée */
     UI_SCR_REPLAY_SHOW,     /* épisodes d'une émission */
+    UI_SCR_REPLAY_FIND,     /* émissions trouvées par une recherche */
+    UI_SCR_REPLAY_FAVS,     /* émissions favorites */
     UI_SCR_COUNT
 } ui_scr_t;
 #define UI_SCR_PREVIOUS UI_SCR_COUNT    /* cible de la croix : l'écran d'où l'on vient */
 
 /* Objet simple (rangée de liste, carte) qui réagit au toucher : il fait le son de touche */
 #define UI_FLAG_CLICK_ZONE LV_OBJ_FLAG_USER_1
+/* Objet d'une liste qui réagit aussi à l'appui long : le son de touche vient alors à ce moment */
+#define UI_FLAG_LONG_ACTION LV_OBJ_FLAG_USER_2
+/* Objet qu'on fait tourner ou glisser : le doigt qui en sort ne le lâche pas (les boutons, si) */
+#define UI_FLAG_DRAG LV_OBJ_FLAG_USER_3
 
 /* État radio lu une fois par ui_tick() */
 extern radio_status_t ui_rs;
@@ -68,6 +76,13 @@ extern radio_status_t ui_rs;
 extern btctl_status_t ui_bt;
 /* État du replay lu une fois par ui_tick() (scr_replay.c) */
 extern replay_status_t ui_rp;
+/* État du Wi-Fi lu une fois par ui_tick() (ui_wifi.c) */
+extern wifictl_status_t ui_wf;
+/* Mises à jour publiées sur GitHub, lues une fois par ui_tick() (ui_github.c) */
+extern majauto_info_t ui_gh;
+
+/* Onglets des réglages, dans l'ordre de l'écran */
+enum { UI_TAB_TIME, UI_TAB_DISPLAY, UI_TAB_SOUND, UI_TAB_STATIONS, UI_TAB_BT, UI_TAB_WIFI, UI_TAB_INFO };
 
 void ui_show(ui_scr_t scr);
 void ui_home(void);
@@ -162,15 +177,57 @@ void ui_eq_tick(void);
 void ui_bruit_open(void);
 bool ui_bruit_shown(void);
 void ui_bruit_tick(void);
+/* Effets sur la radio (ui_fx.c) : fenêtre ouverte depuis l'écran principal ; libellé de l'effet en
+ * cours pour le bouton qui l'ouvre (chaîne vide si aucun) */
+void ui_fx_open(void);
+bool ui_fx_shown(void);
+void ui_fx_tick(void);
+void ui_fx_label(char *buf, size_t n);
 /* Mise à jour sans fil (ui_maj.c) : fenêtre, suivi, annonce de la version adoptée ou refusée */
 void ui_maj_open(void);
 bool ui_maj_shown(void);
 void ui_maj_tick(void);
-/* Replay (scr_replay.c) : les deux listes, et les notifications de fin ou d'échec */
+void ui_maj_left(void);     /* fenêtre du Wi-Fi fermée par le poste : le mode reste lancé, à dire */
+/* Mises à jour par GitHub (ui_github.c) : fenêtre ouverte depuis Réglages › Infos, annonce */
+void ui_github_open(void);
+bool ui_github_busy(void);      /* fenêtre ouverte sur une recherche ou une installation en cours */
+void ui_github_tick(void);
+/* « Version 0.9.1 disponible » ; false s'il n'y a rien de nouveau */
+bool ui_github_offer(char *buf, size_t n);
+/* Clavier tactile (ui_kbd.c) : fenêtre de saisie d'une ligne. Le rappel reçoit le texte validé, ou
+ * NULL si la fenêtre a été fermée par sa croix ; il n'est pas appelé si c'est le poste qui l'a
+ * fermée (réveil, délai). Le texte n'est valable que pendant le rappel. */
+typedef void (*ui_kbd_cb_t)(const char *text, void *user);
+typedef struct {
+    const char *title;      /* bandeau de la fenêtre */
+    const char *hint;       /* ligne d'aide sous la saisie, ou NULL */
+    const char *initial;    /* texte de départ, ou NULL */
+    int min_len, max_len;   /* en octets ; max_len 0 = pas de limite propre */
+    bool password;          /* touche « œil » pour masquer ce qu'on tape */
+    bool upper;             /* commence par une majuscule */
+} ui_kbd_cfg_t;
+void ui_kbd_open(const ui_kbd_cfg_t *cfg, ui_kbd_cb_t cb, void *user);
+bool ui_kbd_shown(void);
+/* Wi-Fi (ui_wifi.c) : onglet des réglages, fenêtre du choix du réseau. `back_to_update` : la
+ * fenêtre a été ouverte depuis celle de la mise à jour, et y revient en se fermant. */
+void ui_wifi_build_tab(lv_obj_t *tab, int32_t row_w);
+void ui_wifi_refresh_tab(void);
+void ui_wifi_open(bool back_to_update);
+bool ui_wifi_shown(void);
+void ui_wifi_tick(void);
+/* Replay (scr_replay.c) : les listes, la recherche, les favoris, et les notifications de fin ou d'échec */
 lv_obj_t *scr_replay_create(void);
 lv_obj_t *scr_replay_show_create(void);
+lv_obj_t *scr_replay_find_create(void);
+lv_obj_t *scr_replay_favs_create(void);
 void scr_replay_enter(void);
 void scr_replay_show_enter(void);
+void scr_replay_find_enter(void);
+void scr_replay_favs_enter(void);
+/* Recherche d'émissions par mots, sur la station du catalogue : ouvre le clavier, ou affiche
+ * directement les émissions trouvées pour ces mots */
+void ui_replay_search(void);
+void ui_replay_find_show(const char *query);
 void scr_replay_refresh(void);
 void ui_replay_tick(void);
 /* La station en cours a-t-elle un catalogue, et le modem est-il là pour l'interroger ? */

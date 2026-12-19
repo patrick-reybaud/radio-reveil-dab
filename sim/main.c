@@ -4,8 +4,12 @@
  *   radio_sim --screenshot <écran> <f.png>     capture sans fenêtre (voir ui_show_by_name)
  *
  * Variables de la capture : SIM_SID=F201 écoute cette station ; SIM_TIMER=<s> lance le minuteur ; SIM_TOAST=<texte> affiche une
- * notification ; SIM_LIVE=1 laisse la radio en direct (écran « radio », sinon en pause) ; SIM_TAP=x,y[;x,y…] touche l'écran puis
- * SIM_SHOTS=t1,t2,… (ms après le toucher) enregistre une série <f>_<t>.png au lieu d'une image.
+ * notification ; SIM_LIVE=1 laisse la radio en direct (écran « radio », sinon en pause) ; SIM_TAP=x,y[;x,y…] touche l'écran
+ * (x,y>x2,y2[>x3,y3…] : le doigt glisse jusque-là avant de se lever ; x,y+600 : il y reste 600 ms, 120 sans cela ;
+ * SIM_HOLD=1 : le dernier reste posé) puis SIM_SHOTS=t1,t2,… (ms après le toucher) enregistre une
+ * série <f>_<t>.png au lieu d'une image ; SIM_DEBUG=1 dit entre autres combien de sons de touche ont été joués.
+ * En interactif : SIM_RADIO=1 allume la radio d'emblée ; SIM_WAV=<fichier> la fait jouer ce fichier (16 bits, 48 kHz) au lieu
+ * de l'air synthétique.
  *
  * Clavier : flèches = joystick, Entrée = centre, W = bouton Wakeup (Maj+W = appui long),
  * R = déclencher le réveil 1, Échap = quitter.
@@ -18,10 +22,14 @@
 
 #include "app.h"
 #include "lvgl.h"
+#include "majauto.h"
 #include "platform.h"
 #include "radio.h"
+#include "replay.h"
+#include "settings.h"
 #include "sim.h"
 #include "ui.h"
+#include "ui_priv.h"
 
 void ui_toast(const char *text);     /* ui_priv.h */
 
@@ -62,6 +70,7 @@ static void run_for(uint32_t ms)
         if ((int32_t)(now - next) >= 0) {
             next = now + 50;
             app_tick();
+            majauto_tick();
             ui_tick();
         }
         lv_timer_handler();
@@ -147,6 +156,11 @@ static int screenshot(const char *name, const char *path)
     }
     if (!strcmp(name, "ringing"))
         app_ring_now(0);
+    if (!strcmp(name, "replay_favs") && !replay_fav_count()) {     /* quelques favoris pour la capture */
+        replay_fav_add("Affaires sensibles", "FRANCE INTER", "https://www.radiofrance.fr/franceinter/podcasts/affaires-sensibles");
+        replay_fav_add("Le Masque et la Plume", "FRANCE INTER", "https://www.radiofrance.fr/franceinter/podcasts/le-masque-et-la-plume");
+        replay_fav_add("Les Pieds sur terre", "FRANCE CULTURE", "https://www.radiofrance.fr/franceculture/podcasts/les-pieds-sur-terre");
+    }
     if (!strcmp(name, "scan_running")) {
         radio_scan_start(false);
         run_for(150);
@@ -162,12 +176,31 @@ static int screenshot(const char *name, const char *path)
     if (getenv("SIM_TOAST"))
         ui_toast(getenv("SIM_TOAST"));
     run_for(!strcmp(name, "timer_done") ? 1400 : 600);
-    /* Touchers successifs « x,y;x,y… », séparés de 700 ms */
+    /* Touchers successifs « x,y;x,y… », séparés de 700 ms ; « x,y>x2,y2 » : le doigt glisse */
     for (const char *tap = getenv("SIM_TAP"); tap && sscanf(tap, "%d,%d", &tap_pt.x, &tap_pt.y) == 2;) {
+        lv_point_t from = tap_pt, to;
+        int hold = 120;
         tap_state = LV_INDEV_STATE_PRESSED;
-        run_for(120);
-        tap_state = LV_INDEV_STATE_RELEASED;
+        sscanf(tap, "%*d,%*d+%d", &hold);
+        run_for((uint32_t)hold);
+        const char *slide = tap + strcspn(tap, ">;");
+        while (*slide == '>' && sscanf(slide + 1, "%d,%d", &to.x, &to.y) == 2) {
+            /* un point de mesure tous les 10 pixels, 12 au plus : un petit glissement est bref */
+            int dist = LV_MAX(LV_ABS(to.x - from.x), LV_ABS(to.y - from.y)), n = LV_CLAMP(2, dist / 10, 12);
+            for (int i = 1; i <= n; i++) {
+                tap_pt.x = from.x + (to.x - from.x) * i / n;
+                tap_pt.y = from.y + (to.y - from.y) * i / n;
+                run_for(30);
+            }
+            hold = 0;
+            sscanf(slide + 1, "%*d,%*d+%d", &hold);
+            run_for((uint32_t)hold);
+            from = to;
+            slide += 1 + strcspn(slide + 1, ">;");
+        }
         tap = strchr(tap, ';');
+        if (tap || !getenv("SIM_HOLD"))
+            tap_state = LV_INDEV_STATE_RELEASED;
         if (tap || !getenv("SIM_SHOTS"))
             run_for(700);   /* une série d'images commence, elle, dès le relâchement */
         if (!tap)
@@ -215,6 +248,12 @@ static int screenshot(const char *name, const char *path)
                 (unsigned)(mon.total_size - mon.free_size), (unsigned)mon.max_used, mon.frag_pct);
         fprintf(stderr, "état %d pause %d retard %u signal %u sid %04X\n", rs.state, rs.paused,
                 (unsigned)rs.delay_s, rs.signal, rs.sid);
+        fprintf(stderr, "sons de touche : %u\n", sim_clicks);
+        /* pour tests/test_touch.py */
+        const settings_t *s = settings_get();
+        fprintf(stderr, "toucher : ecran=%d fenetre=%d mode=%d sons=%u sid=%04X presel3=%04X sonnerie=%u reveil1=%d volume=%u muet=%u\n",
+                ui_current(), (int)lv_obj_get_child_count(lv_layer_top()), app_mode(), sim_clicks, rs.sid, s->presets[2],
+                s->timer_tone, s->alarms[0].on, s->volume, s->key_click_off);
     }
     lv_refr_now(d);
     return save_png(path);
@@ -236,6 +275,8 @@ int main(int argc, char **argv)
     app_init();
     radio_init();
     ui_init();
+    if (getenv("SIM_RADIO"))        /* radio allumée d'emblée, sans passer par la touche W */
+        app_radio_on();
 
     /* Simulation de l'éclairage : voile noir sur la couche système */
     dimmer = lv_obj_create(lv_layer_sys());
@@ -252,6 +293,7 @@ int main(int argc, char **argv)
         if ((int32_t)(now - next) >= 0) {
             next = now + 50;
             app_tick();
+            majauto_tick();
             ui_tick();
             uint8_t bl = sim_backlight();
             if (bl != shown_bl) {

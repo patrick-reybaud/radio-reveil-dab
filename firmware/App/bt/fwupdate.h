@@ -36,10 +36,15 @@ typedef enum {
 
 typedef struct {
     fwup_phase_t phase;
-    char key[12];          /* mot de passe du Wi-Fi et clé de la page : 10 chiffres */
-    char ssid[33];         /* réseau ouvert par le modem */
+    char key[12];          /* clé de la page (et mot de passe du réseau d'un modem ancien) : 10 chiffres */
+    bool lan_only;         /* modem 0.7.0 ou plus : pas de point d'accès, la page est sur le réseau
+                            * de la maison (lan_ip). Les trois champs suivants décrivent sinon le
+                            * point d'accès d'un modem plus ancien. */
+    bool no_wifi;          /* lan_only : aucun réseau n'est réglé */
+    bool wifi_failed;      /* lan_only : le réseau réglé est injoignable, le modem réessaie */
+    char ssid[33];         /* réseau ouvert par un modem ancien */
     char ap_ip[16];        /* adresse de la page sur ce réseau */
-    char lan_ip[16];       /* et sur celui de la maison, vide s'il n'y est pas */
+    char lan_ip[16];       /* adresse sur le réseau de la maison, vide s'il n'y est pas */
     uint8_t percent;       /* FWUP_RECEIVING */
     char error[48];        /* dernier échec, vide si aucun */
     bool modem_trial;      /* le modem tourne sur une version reçue à l'instant, à l'essai : elle
@@ -53,9 +58,9 @@ typedef struct {
     uint32_t news;         /* change quand `result` vient d'être connu, à annoncer une fois */
 } fwupdate_info_t;
 
-/* Lance ou arrête le mode : le modem allume son Wi-Fi et sa page web, protégés par une clé tirée au
- * hasard, à afficher. Arrêté, il revient au Bluetooth. Le mode s'arrête seul après 15 min sans
- * fichier. */
+/* Lance ou arrête le mode : le modem rejoint le réseau Wi-Fi de la maison (wifictl.h) et ouvre sa
+ * page web, protégée par une clé tirée au hasard, à afficher. Arrêté, il revient au Bluetooth. Le
+ * mode s'arrête seul après 15 min sans fichier. */
 void fwupdate_mode(bool on);
 void fwupdate_get(fwupdate_info_t *info);
 /* Mode lancé : demande au modem de reprendre sa version précédente, gardée dans sa seconde zone.
@@ -75,6 +80,9 @@ bool fwupdate_hold(void);
 /* À appeler à chaque tour de la boucle de l'interface : elle doit tourner pour que la version soit
  * confirmée */
 void fwupdate_ui_alive(void);
+/* Tant que `defer`, une image prête attend : redémarrer ferait perdre un réveil qui sonne, un rappel ou
+ * le minuteur (app_restart_unwelcome). À redire à chaque tour. */
+void fwupdate_defer(bool defer);
 
 /* Au démarrage, avant de créer la tâche de liaison : la version qui tourne est-elle à l'essai ? La
  * tâche principale le sait ainsi même si l'autre ne démarre jamais. */

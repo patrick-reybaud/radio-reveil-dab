@@ -1,5 +1,6 @@
 /* Replay simulé : le vrai catalogue (App/replay/rpcat.c) face à un faux modem qui répond en texte,
- * comme l'ESP32, et un lecteur dont la position avance avec le temps.
+ * comme l'ESP32 (journées, épisodes, recherche par mots), et un lecteur dont la position avance
+ * avec le temps.
  *
  * SIM_REPLAY=play | pause | load : une émission déjà en écoute, en pause ou en chargement.
  * SIM_REPLAY_FAIL=WIFI (ou API, NOKEY…) : les listes échouent.
@@ -35,9 +36,48 @@ static const struct { uint8_t h, m; uint16_t dur; const char *show, *title; } pr
 };
 #define N_PROG (int)(sizeof prog / sizeof prog[0])
 
+/* Émissions de la station, pour la recherche par mots (comparaison simple, sans les accents du
+ * vrai modem : esp32/main/rpapi.c) */
+static const char *const shows[] = {
+    "Affaires sensibles", "Histoires vraies", "Le Vif de l'histoire", "Une histoire intime", "Histoire et politique",
+    "Les femmes, toute une histoire", "L'étonnante histoire des Jeux", "Histoire secrète de la French Touch",
+    "Naufragés - une histoire vraie", "Le Masque et la Plume", "La Terre au carré", "Grand bien vous fasse !",
+    "Le téléphone du soir", "Les Odyssées", "Bestioles", "Le jeu de midi", "La grande matinale",
+};
+#define N_SHOWS (int)(sizeof shows / sizeof shows[0])
+static char find_query[48];
+
 static char text[16384];
 static uint32_t text_len, due;
 static uint32_t next_id = 1000;
+/* Émission de chaque numéro annoncé, comme le vrai modem garde l'adresse de la sienne */
+#define IDS 4096
+static const char *id_show[IDS];
+static char url_in[REPLAY_URL_MAX];     /* adresse reçue par morceaux (« RP U= », « RP U+ ») */
+
+static unsigned new_id(const char *show)
+{
+    id_show[next_id % IDS] = show;
+    return (unsigned)next_id++;
+}
+
+/* Adresse de la page d'une émission : son titre en minuscules, les autres signes en tirets */
+static void show_url(char *buf, size_t n, const char *show)
+{
+    size_t k = (size_t)snprintf(buf, n, "https://www.radiofrance.fr/franceinter/podcasts/");
+    for (const unsigned char *c = (const unsigned char *)show; *c && k + 1 < n; c++) {
+        if ((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9'))
+            buf[k++] = (char)*c;
+        else if (*c >= 'A' && *c <= 'Z')
+            buf[k++] = (char)(*c + 32);
+        else if (*c < 0x80 && buf[k - 1] != '-')
+            buf[k++] = '-';
+    }
+    buf[k] = 0;
+}
+
+/* Vingt épisodes d'une émission, précédés de son adresse */
+static void add_episodes(const char *url, int page);
 
 void rp_lock(void) {}
 void rp_unlock(void) {}
@@ -81,23 +121,62 @@ bool rp_send(const char *cmd)
             uint32_t at = (uint32_t)tz_paris_to_utc(&t);
             if (at < start || at >= start + hours * 3600u || at > clock_utc())
                 continue;
-            snprintf(l, sizeof l, "I\t%u\t%lu\t%u\t1\t%s\t%s\n", (unsigned)next_id++, (unsigned long)at, prog[i].dur,
+            snprintf(l, sizeof l, "I\t%u\t%lu\t%u\t1\t%s\t%s\n", new_id(prog[i].show), (unsigned long)at, prog[i].dur,
                      prog[i].show, prog[i].title);
             add(l);
         }
         add("N\t6\t\n");
-    } else if (sscanf(cmd, "RP SHOW %lu %23s %u", &id, cursor, &gen) == 3) {
-        int page = strcmp(cursor, "-") ? 1 : 0;
-        uint32_t day0 = replay_day_start(1);
-        for (int i = 0; i < 20; i++) {
-            const int k = (i * 5 + page) % N_PROG;
-            snprintf(l, sizeof l, "I\t%u\t%lu\t%u\t1\t\t%s\n", (unsigned)next_id++,
-                     (unsigned long)(day0 + 5 * 3600 - 86400u * (unsigned)(page * 20 + i)), 2700 + i * 31, prog[k].title);
+    } else if (!strncmp(cmd, "RP FQ ", 6)) {
+        snprintf(find_query, sizeof find_query, "%s", cmd + 6);
+        due = 0;
+        return true;
+    } else if (sscanf(cmd, "RP FIND %31s %u", station, &gen) == 2) {
+        /* le vrai modem lit d'abord la liste des émissions, page par page : ici, d'un coup */
+        int found = 0;
+        add("P\t800\n");
+        for (int i = 0; i < N_SHOWS; i++) {
+            if (!strcasestr(shows[i], find_query))
+                continue;
+            snprintf(l, sizeof l, "S\t%u\t%s\n", new_id(shows[i]), shows[i]);
             add(l);
+            found++;
         }
-        add(page ? "N\t2\t\n" : "N\t2\tMjA=\n");
+        add("P\t1517\n");
+        add("N\t0\t\n");
+        (void)found;
+    } else if (!strncmp(cmd, "RP U= ", 6) || !strncmp(cmd, "RP U+ ", 6)) {
+        size_t n = cmd[4] == '=' ? 0 : strlen(url_in);
+        snprintf(url_in + n, sizeof url_in - n, "%s", cmd + 6);
+        due = 0;
+        return true;
+    } else if (sscanf(cmd, "RP SHOWU %u %23s %u", &hours, cursor, &gen) == 3) {
+        /* émission favorite, désignée par son adresse ; `hours` en est ici la longueur */
+        if (strlen(url_in) == hours)
+            add_episodes(url_in, strcmp(cursor, "-") ? 1 : 0);
+        else
+            add("E\tGONE\n");
+        url_in[0] = 0;          /* comme le vrai modem : l'adresse ne sert qu'une fois */
+    } else if (sscanf(cmd, "RP SHOW %lu %23s %u", &id, cursor, &gen) == 3) {
+        const char *show = id_show[id % IDS];
+        show_url(l, sizeof l, show ? show : "inconnue");
+        add_episodes(l, strcmp(cursor, "-") ? 1 : 0);
     }
     return true;
+}
+
+static void add_episodes(const char *url, int page)
+{
+    char l[320];
+    uint32_t day0 = replay_day_start(1);
+    snprintf(l, sizeof l, "U\t%s\n", url);
+    add(l);
+    for (int i = 0; i < 20; i++) {
+        const int k = (i * 5 + page) % N_PROG;
+        snprintf(l, sizeof l, "I\t%u\t%lu\t%u\t1\t\t%s\n", new_id(NULL),
+                 (unsigned long)(day0 + 5 * 3600 - 86400u * (unsigned)(page * 20 + i)), 2700 + i * 31, prog[k].title);
+        add(l);
+    }
+    add(page ? "N\t2\t\n" : "N\t2\tMjA=\n");
 }
 
 static void modem_tick(void)

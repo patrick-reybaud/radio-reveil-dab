@@ -43,6 +43,22 @@ bool blob_load(store_key_t key, uint16_t ver, void *data, size_t len)
     return true;
 }
 
+size_t blob_load_max(store_key_t key, uint16_t ver, void *data, size_t max)
+{
+    if (max > BLOB_MAX)
+        return 0;
+    size_t n = storage_read(key, blob_buf, sizeof(blob_hdr_t) + max);
+    blob_hdr_t hdr;
+    if (n < sizeof(hdr))
+        return 0;
+    memcpy(&hdr, blob_buf, sizeof(hdr));
+    if (hdr.magic != BLOB_MAGIC || hdr.ver != ver || hdr.len != n - sizeof(hdr)
+        || hdr.crc != blob_crc32(blob_buf + sizeof(hdr), hdr.len))
+        return 0;
+    memcpy(data, blob_buf + sizeof(hdr), hdr.len);
+    return hdr.len;
+}
+
 bool blob_save(store_key_t key, uint16_t ver, const void *data, size_t len)
 {
     if (len > BLOB_MAX)

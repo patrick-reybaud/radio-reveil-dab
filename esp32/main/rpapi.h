@@ -38,6 +38,21 @@ bool rpapi_show_query(char *buf, size_t size, const char *show_url, const char *
 bool rpapi_day_parse(const char *json, int64_t start, int64_t end, rpapi_item_cb cb, void *ctx, rpapi_result_t *res);
 bool rpapi_show_parse(const char *json, rpapi_item_cb cb, void *ctx, rpapi_result_t *res);
 
+/* Émissions d'une station, par pages de RPAPI_SHOWS (l'API n'en donne pas plus à la fois). Elle n'a
+ * pas de recherche : le modem lit la liste entière et cherche lui-même dans les titres. */
+#define RPAPI_SHOWS 100
+#define RPAPI_CURSOR_MAX 80
+bool rpapi_shows_query(char *buf, size_t size, const char *station, const char *cursor);
+typedef void (*rpapi_show_cb)(void *ctx, const char *title, const char *url);
+/* `*count` : émissions de la page ; `cursor` : page suivante, "" si c'était la dernière */
+bool rpapi_shows_parse(const char *json, rpapi_show_cb cb, void *ctx, int *count, char *cursor, size_t cursor_size);
+
+/* Recherche par mots. rpapi_fold ramène un texte à des minuscules sans accent, les mots séparés par
+ * une espace (« L'Heure bleue » devient « l heure bleue »). rpapi_match dit si chaque mot de la
+ * demande commence un mot du titre, tous deux déjà passés par rpapi_fold. */
+void rpapi_fold(char *dst, size_t size, const char *src);
+bool rpapi_match(const char *title, const char *query);
+
 /* Copie `src` pour une ligne de liste : tabulations et retours deviennent des espaces, espaces en
  * trop retirés, coupure entre deux caractères UTF-8 si cela dépasse */
 void rpapi_clean(char *dst, size_t size, const char *src);

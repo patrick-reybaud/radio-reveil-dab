@@ -29,6 +29,7 @@ file(GLOB FONT_SRC CONFIGURE_DEPENDS ${APP}/ui/fonts/*.c)
 set(LOGIC_SRC
   ${APP}/audio/tones.c
   ${APP}/audio/eq.c
+  ${APP}/audio/fx.c
   ${APP}/app/app.c
   ${APP}/clock/tz_europe.c
   ${APP}/storage/settings.c
@@ -38,13 +39,18 @@ set(APP_INC ${APP}/audio ${APP}/radio ${APP}/storage ${APP}/clock ${APP}/app ${A
 set(WARN -Wall -Wextra -Wshadow -Wno-unused-parameter)
 
 add_executable(radio_sim
-  main.c radio_sim.c bt_sim.c maj_sim.c replay_sim.c ${APP}/replay/rpcat.c clock_sim.c storage_file.c platform_sim.c
+  main.c radio_sim.c bt_sim.c wifi_sim.c maj_sim.c replay_sim.c ${APP}/replay/rpcat.c ${APP}/replay/rpfav.c clock_sim.c storage_file.c
+  platform_sim.c ${APP}/bt/majauto.c
   ${UI_SRC} ${FONT_SRC} ${LOGIC_SRC})
-target_include_directories(radio_sim PRIVATE ${APP_INC})
+target_include_directories(radio_sim PRIVATE ${APP_INC} ${CMAKE_CURRENT_SOURCE_DIR}/stubs)
+# Version du micrologiciel : celle de la carte, que majauto.c compare aux versions publiées
+file(STRINGS ${FW}/CM7/Core/Inc/main.h FW_LINE REGEX "define FW_VERSION")
+string(REGEX REPLACE ".*\"(.*)\".*" "\\1" FW_VER "${FW_LINE}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${FW}/CM7/Core/Inc/main.h)
 target_compile_options(radio_sim PRIVATE ${WARN})
 set_source_files_properties(${FONT_SRC} PROPERTIES COMPILE_OPTIONS -w)
 target_compile_definitions(radio_sim PRIVATE
-  SIM_STATIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/../dab_test/stations.json")
+  SIM_STATIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/../dab_test/stations.json" SIM_FW_VERSION="${FW_VER}")
 target_link_directories(radio_sim PRIVATE ${SDL2_LIBRARY_DIRS})
 target_link_libraries(radio_sim PRIVATE lvgl ${SDL2_LIBRARIES})
 
@@ -60,3 +66,4 @@ add_executable(test_app tests/test_app.c tests/stubs.c ${LOGIC_SRC})
 target_include_directories(test_app PRIVATE ${APP_INC})
 target_compile_options(test_app PRIVATE ${WARN})
 add_test(NAME app_alarms COMMAND test_app)
+add_test(NAME toucher COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_touch.py $<TARGET_FILE:radio_sim>)

@@ -30,6 +30,19 @@ static void on_item(void *ctx, const rpapi_item_t *it)
         printf("%lld  %5u s  %-34.34s | %.70s\n", (long long)it->start, it->duration, last_show, last_title);
 }
 
+static int n_shows;
+static char show_titles[RPAPI_SHOWS][64], show_urls[RPAPI_SHOWS][96];
+
+static void on_show(void *ctx, const char *title, const char *url)
+{
+    (void)ctx;
+    if (n_shows < RPAPI_SHOWS) {
+        snprintf(show_titles[n_shows], sizeof show_titles[0], "%s", title);
+        snprintf(show_urls[n_shows], sizeof show_urls[0], "%s", url);
+    }
+    n_shows++;
+}
+
 static char *slurp(const char *f)
 {
     FILE *h = fopen(f, "rb");
@@ -116,6 +129,72 @@ int main(int argc, char **argv)
     CHECK(rpapi_mp3_rate((const uint8_t *)"\xFF\xF3\x80\x00") == 8000);    /* MPEG 2, 64 kbit/s */
     CHECK(rpapi_mp3_rate((const uint8_t *)"ID3\x03") == 0);
     CHECK(rpapi_mp3_rate((const uint8_t *)"\xFF\xFB\xF0\x00") == 0);
+    /* --- recherche par mots : liste des émissions d'une station, titres comparés sans accents --- */
+    CHECK(rpapi_shows_query(q, sizeof q, "FRANCEINTER", ""));
+    CHECK(strstr(q, "{ shows(station: FRANCEINTER, first: 100) { edges { cursor node { title url } } } }"));
+    CHECK(rpapi_shows_query(q, sizeof q, "FRANCEINTER", "MDA1N2U3M2QtYzMzYS00ZWNhLTgxYzYtOTg2N2E5NGI0YWU4"));
+    CHECK(strstr(q, "first: 100, after: \\\"MDA1N2U3M2QtYzMzYS00ZWNhLTgxYzYtOTg2N2E5NGI0YWU4\\\") {"));
+    CHECK(!rpapi_shows_query(q, sizeof q, "FRANCE INTER", "") && !rpapi_shows_query(q, sizeof q, "FIP", "a\"b"));
+    CHECK(!rpapi_shows_query(q, 60, "FRANCEINTER", ""));
+
+    /* trois lignes d'une vraie réponse (19/12/2026), puis des pages fabriquées */
+    static const char shows3[] =
+        "{\"data\":{\"shows\":{\"edges\":[{\"cursor\":\"MDA1N2U3M2QtYzMzYS00ZWNhLTgxYzYtOTg2N2E5NGI0YWU4\",\"node\":{\"id\":"
+        "\"0057e73d-c33a-4eca-81c6-9867a94b4ae8_1\",\"title\":\"Des vies françaises\",\"url\":"
+        "\"https://www.franceinter.fr/franceinter/podcasts/des-vies-francaises\"}},{\"cursor\":"
+        "\"MDA3NDQ5YzQtYjg5NC00ZjdmLThiZWMtMzcyOTczNjFkZmNi\",\"node\":{\"title\":\"Les décolonisations africaines\","
+        "\"url\":\"https://www.franceinter.fr/franceinter/podcasts/les-decolonisations-africaines\"}},{\"cursor\":\"x\","
+        "\"node\":{\"title\":\"sans adresse\",\"url\":null}},{\"cursor\":\"MDBjYzU1OTItMTUwMi00YTBjLTk0NGItZjNjNDc0YjAwMWI3\","
+        "\"node\":{\"title\":\"La victoire en chantant\",\"url\":\"https://www.franceinter.fr/franceinter/podcasts/la-victoire-en-chantant\"}}]}}}";
+    char cur[RPAPI_CURSOR_MAX];
+    int count = -1;
+    n_shows = 0;
+    CHECK(rpapi_shows_parse(shows3, on_show, NULL, &count, cur, sizeof cur));
+    CHECK(count == 4 && n_shows == 3 && !cur[0]);            /* page incomplète : la dernière */
+    CHECK(!strcmp(show_titles[0], "Des vies françaises") && strstr(show_urls[2], "la-victoire-en-chantant"));
+    {
+        /* page pleine : la suite se demande après le dernier curseur */
+        char *big = malloc(RPAPI_SHOWS * 96 + 64), *p = big;
+        p += sprintf(p, "{\"data\":{\"shows\":{\"edges\":[");
+        for (int i = 0; i < RPAPI_SHOWS; i++)
+            p += sprintf(p, "%s{\"cursor\":\"c%03d\",\"node\":{\"title\":\"Émission %d\",\"url\":\"https://x.fr/e%d\"}}", i ? "," : "",
+                         i, i, i);
+        sprintf(p, "]}}}");
+        n_shows = 0;
+        CHECK(rpapi_shows_parse(big, on_show, NULL, &count, cur, sizeof cur));
+        CHECK(count == RPAPI_SHOWS && n_shows == RPAPI_SHOWS && !strcmp(cur, "c099"));
+        free(big);
+    }
+    CHECK(!rpapi_shows_parse("{\"errors\":[{\"message\":\"First param must be <= 100\"}],\"data\":null}", on_show, NULL, &count,
+                             cur, sizeof cur));
+    CHECK(!rpapi_shows_parse("{\"data\":{\"shows\":{\"edges\":[{\"cur", on_show, NULL, &count, cur, sizeof cur) && !count);
+
+    char f[64], g[64];
+    rpapi_fold(f, sizeof f, "  L'Heure bleue — Écouter, ÇÀ & là !  ");
+    CHECK(!strcmp(f, "l heure bleue ecouter ca la"));
+    rpapi_fold(f, sizeof f, "Affaires sensibles");
+    rpapi_fold(g, sizeof g, "affaire sens");
+    CHECK(rpapi_match(f, g));                                /* chaque mot commence un mot du titre */
+    rpapi_fold(g, sizeof g, "SENSIBLES  Affaires");
+    CHECK(rpapi_match(f, g));                                /* l'ordre ne compte pas */
+    rpapi_fold(g, sizeof g, "ensibles");
+    CHECK(!rpapi_match(f, g));                               /* le milieu d'un mot ne suffit pas */
+    rpapi_fold(g, sizeof g, "affaires étrangères");
+    CHECK(!rpapi_match(f, g));
+    rpapi_fold(g, sizeof g, " ' - ");
+    CHECK(!g[0] && !rpapi_match(f, g));                      /* rien à chercher : rien de trouvé */
+    rpapi_fold(f, sizeof f, "Œuvres d’Antonín Dvořák, Straße, Æsop, garçon’s");
+    CHECK(!strcmp(f, "oeuvres d antonin dvorak strasse aesop garcon s"));
+    rpapi_fold(f, sizeof f, "Le 7/9.30 du week-end");
+    rpapi_fold(g, sizeof g, "7 week");
+    CHECK(!strcmp(f, "le 7 9 30 du week end") && rpapi_match(f, g));
+    rpapi_fold(f, 6, "abcdéfgh");                            /* trop long : coupé proprement */
+    CHECK(!strcmp(f, "abcde"));
+    rpapi_fold(f, sizeof f, "ab\xC3");                       /* séquence tronquée : pas de débordement */
+    CHECK(!strcmp(f, "ab"));
+    rpapi_fold(f, 1, "abc");
+    CHECK(!f[0]);
+
     printf(fails ? "API : %d échecs\n" : "API : tout passe\n", fails);
     return fails != 0;
 }

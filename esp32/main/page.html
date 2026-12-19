@@ -11,28 +11,33 @@ progress{width:100%;height:1rem}.s{color:#aaa;font-size:.9rem}#etat{white-space:
 </style></head><body>
 <h1>Tuner 1975 · mise à jour</h1>
 <p class="s" id="etat">Lecture de l'état…</p>
-<label>Clé affichée sur l'écran de la radio<input type="text" id="cle" inputmode="numeric" autocomplete="off"></label>
+<label>Clé de la session, affichée sur l'écran de la radio<input type="text" id="cle" inputmode="numeric" autocomplete="off"></label>
+
+<p class="s">La radio se met aussi à jour toute seule depuis GitHub : Réglages, onglet Infos. Cette page sert de secours.</p>
 
 <h2>Micrologiciel de la radio</h2>
 <p class="s">Fichier <code>radio_reveil.bin</code>. La radio le vérifie, redémarre et l'installe en une vingtaine de secondes, écran éteint.</p>
 <input type="file" id="f-radio" accept=".bin"> <button onclick="envoyer('radio')">Envoyer à la radio</button>
 
 <h2>Micrologiciel du modem Bluetooth (ESP32)</h2>
-<p class="s">Fichier <code>bt_modem.bin</code>. Le modem redémarre sur la nouvelle version, à l'essai : gardez cette page ouverte, elle la confirme en le retrouvant. Si personne ne rouvre la page, l'ancienne version revient.</p>
+<p class="s">Fichier <code>bt_modem.bin</code>. Le modem redémarre sur la nouvelle version, à l'essai : il la confirme en retrouvant GitHub, ou cette page en le retrouvant, si elle reste ouverte. Sans l'un ni l'autre, l'ancienne version revient.</p>
 <input type="file" id="f-esp32" accept=".bin"> <button onclick="envoyer('esp32')">Envoyer au modem</button>
 
 <p><progress id="barre" value="0" max="1"></progress></p>
 <p id="msg"></p>
 
-<h2>Réseau Wi-Fi de la maison</h2>
-<p class="s">Facultatif. Une fois enregistré, le mode mise à jour rejoint aussi ce réseau, et la page s'ouvre à l'adresse affichée par la radio.</p>
-<label>Nom du réseau<input type="text" id="ssid" autocomplete="off"></label>
-<label>Mot de passe<input type="password" id="pass" autocomplete="off"></label>
-<button onclick="wifi()">Enregistrer</button>
+<h2>Clé Radio France, pour le replay</h2>
+<p class="s">Clé de l'Open API de Radio France (developers.radiofrance.fr), à coller ici. Elle est gardée dans le module et n'est jamais réaffichée. État : <span id="rf">…</span>.</p>
+<label>Clé<input type="password" id="rfcle" autocomplete="off" spellcheck="false"></label>
+<button onclick="rpkey(false)">Enregistrer la clé</button> <button onclick="rpkey(true)" style="background:#633;border-color:#633">Effacer la clé</button>
+<p id="msg2"></p>
+
+<p class="s">Le réseau Wi-Fi se choisit sur l'écran de la radio : Réglages, onglet Wi-Fi.</p>
 <script>
 const $=i=>document.getElementById(i);
 const cle=()=>$('cle').value.trim();
 function dire(t){$('msg').textContent=t}
+function dire2(t){$('msg2').textContent=t}
 function boutons(actifs){document.querySelectorAll('button').forEach(b=>b.disabled=!actifs)}
 let envoi=false;
 // La page envoie la clé avec chaque lecture de l'état : c'est ce qui confirme une version du modem
@@ -43,9 +48,9 @@ async function etat(){if(envoi)return;try{
   (s.total?'\n'+s.quoi+' : '+Math.round(100*s.fait/s.total)+' %':'')+(s.msg?'\n'+s.msg:'');
  if(s.essai)t+=s.cle?'\nNouvelle version du modem confirmée : elle est gardée.'
   :'\nNouvelle version du modem à l\'essai : entrez la clé ci-dessous pour la confirmer, sinon l\'ancienne revient.';
- $('etat').textContent=t;
+ $('etat').textContent=t;$('rf').textContent=s.rf||'inconnu (module ancien)';
 }catch(e){$('etat').textContent='Modem injoignable. S\'il redémarre, patientez quelques secondes ; '+
- 'sinon vérifiez que cet appareil est toujours sur le réseau Wi-Fi du poste.'}}
+ 'sinon vérifiez que cet appareil est sur le même réseau Wi-Fi que la radio, et l\'adresse affichée sur son écran.'}}
 setInterval(etat,2000);etat();
 function envoyer(quoi){const f=$('f-'+quoi).files[0];if(!f){dire('Choisissez un fichier.');return}
  if(!cle()){dire('Entrez la clé affichée sur l\'écran de la radio.');return}
@@ -55,8 +60,9 @@ function envoyer(quoi){const f=$('f-'+quoi).files[0];if(!f){dire('Choisissez un 
  const fin=t=>{envoi=false;boutons(true);dire(t);etat()};
  x.onload=()=>fin(x.responseText);x.onerror=()=>fin('Connexion perdue pendant l\'envoi : rien n\'a été installé.');
  envoi=true;boutons(false);dire('Envoi en cours…');x.send(f)}
-async function wifi(){if(!cle()){dire('Entrez la clé affichée sur l\'écran de la radio.');return}
- try{const r=await fetch('/wifi',{method:'POST',headers:{'X-Update-Key':cle()},
-  body:'ssid='+encodeURIComponent($('ssid').value)+'&pass='+encodeURIComponent($('pass').value)});dire(await r.text())}
- catch(e){dire('Pas de réponse. Le réseau a peut-être été enregistré : regardez l\'adresse affichée par la radio.')}}
+async function rpkey(effacer){if(!cle()){dire2('Entrez d\'abord, en haut, la clé affichée sur l\'écran de la radio.');return}
+ const k=effacer?'':$('rfcle').value.trim();if(!effacer&&!k){dire2('Collez la clé Radio France.');return}
+ try{const r=await fetch('/rpkey',{method:'POST',headers:{'X-Update-Key':cle(),'Content-Type':'text/plain'},body:k});
+  dire2(await r.text());if(r.ok)$('rfcle').value='';etat()}
+ catch(e){dire2('Pas de réponse du module.')}}
 </script></body></html>

@@ -16,12 +16,14 @@
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "fw_stage.h"
 #include "link.h"
+#include "majnet.h"
+#include "mbedtls/sha256.h"
 #include "net.h"
+#include "replay.h"
 #include "sdkconfig.h"
 #include "trial.h"
 
@@ -36,7 +38,7 @@ static const char *TAG = "maj";
 #define BLOCK 4096
 
 static bool on;
-static char key[24];             /* clé de la session : mot de passe du point d'accès et des envois */
+static char key[24];             /* clé de la session, demandée par la page à chaque envoi */
 
 /* Entrée en mode mise à jour par un redémarrage : le Wi-Fi démarre alors sur un modem où le
  * Bluetooth n'a jamais été allumé, au lieu de le démonter pendant qu'un téléphone est connecté.
@@ -47,12 +49,13 @@ static RTC_NOINIT_ATTR char boot_key[sizeof key];
 
 static httpd_handle_t server;
 
-/* Version à l'essai (trial.h) : une version du modem n'est gardée que si quelqu'un a pu rouvrir la
- * page avec elle, clé comprise */
+/* Version à l'essai (trial.h) : une version du modem n'est gardée que si elle a retrouvé GitHub, ou si
+ * quelqu'un a pu rouvrir la page avec elle, clé comprise */
 static volatile bool trial;                       /* cette version n'est pas encore confirmée */
 static volatile bool trial_client, trial_off, mode_failed;
 static bool boot_no_rollback;                     /* le chargeur de l'ESP32 n'a pas le retour arrière */
-static bool uploaded;                             /* une version du modem vient d'être acceptée */
+static volatile bool uploaded;                    /* une version du modem vient d'être acceptée */
+static volatile bool installing;                  /* un fichier arrive, par la page ou par GitHub */
 #define REFUSED_MAGIC 0x52454631u                 /* « REF1 » : survit au redémarrage du retour */
 static RTC_NOINIT_ATTR uint32_t refused_magic;
 
@@ -118,7 +121,7 @@ static esp_err_t page_get(httpd_req_t *req)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char json[448], ssid[33], msg[sizeof prog.msg];
+    char json[640], ssid[33], msg[sizeof prog.msg];
     /* La page envoie la clé dès qu'elle la connaît : c'est cette requête qui confirme une version à
      * l'essai. Sans clé, l'état reste lisible. */
     bool was_trial = trial, with_key = authorized(req);
@@ -132,37 +135,68 @@ static esp_err_t status_get(httpd_req_t *req)
         if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20)
             *p = ' ';
     snprintf(json, sizeof json,
-             "{\"modem\":\"%s\",\"codec\":\"%s\",\"essai\":%s,\"cle\":%s,\"lien\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"quoi\":\"%s\",\"fait\":%lu,\"total\":%lu,\"msg\":\"%s\"}",
-             esp_app_get_description()->version, board_codec_state(), was_trial ? "true" : "false",
+             "{\"modem\":\"%s\",\"codec\":\"%s\",\"rf\":\"%s\",\"essai\":%s,\"cle\":%s,\"lien\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"quoi\":\"%s\",\"fait\":%lu,\"total\":%lu,\"msg\":\"%s\"}",
+             esp_app_get_description()->version, board_codec_state(), replay_key_text(), was_trial ? "true" : "false",
              with_key ? "true" : "false", link_is_up() ? "true" : "false", ssid, net_ip(), prog.what,
              (unsigned long)(prog.what[0] == 'r' ? link_file_done() : prog.done), (unsigned long)prog.total, msg);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, json);
 }
 
-/* Micrologiciel du modem : écrit dans la zone de rechange, puis redémarrage */
-static esp_err_t esp32_post(httpd_req_t *req)
+/* ---------------------------------------------------------------- installation d'un fichier */
+
+/* Les fichiers viennent de la page web ou de GitHub (majnet.c) : un seul à la fois */
+static portMUX_TYPE inst_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool install_take(const char *what, size_t total)
 {
-    if (!authorized(req))
-        return reply(req, "403 Forbidden", "Clé absente ou fausse.");
+    bool ok;
+    portENTER_CRITICAL(&inst_mux);
+    ok = !installing;
+    installing = true;
+    portEXIT_CRITICAL(&inst_mux);
+    if (ok) {
+        prog.what = what;
+        prog.done = 0;
+        prog.total = total;
+    }
+    return ok;
+}
+
+static const char BUSY[] = "Un autre fichier est déjà en cours d'installation.";
+
+static bool digest_ok(mbedtls_sha256_context *h, const uint8_t *sha256)
+{
+    uint8_t d[32];
+    bool ok = mbedtls_sha256_finish(h, d) == 0 && (!sha256 || !memcmp(d, sha256, sizeof d));
+    mbedtls_sha256_free(h);
+    return ok;
+}
+
+const char *update_install_module(update_read_t rd, void *ctx, size_t total, const uint8_t *sha256, const char *version)
+{
     if (uploaded)
-        return reply(req, "409 Conflict", "Une version vient d'être reçue : le modem redémarre.");
+        return "Une version vient d'être reçue : le modem redémarre.";
     if (trial)
-        return reply(req, "409 Conflict", "La version en place est encore à l'essai : elle vient d'être confirmée "
-                                           "par cette requête, renvoyez le fichier.");
+        return "La version en place est encore à l'essai.";
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
-    size_t total = req->content_len;
     if (!part || total < 0x8000 || total > part->size)
-        return reply(req, "400 Bad Request", "Taille de fichier inattendue pour le modem.");
+        return "Taille de fichier inattendue pour le modem.";
+    if (!install_take("modem", total))
+        return BUSY;
+    if (uploaded) {              /* acceptée entre-temps par l'autre chemin : sa zone est activée */
+        installing = false;
+        return BUSY;
+    }
     uint8_t *buf = malloc(BLOCK);
     esp_ota_handle_t ota = 0;
     const char *err = NULL;
-    prog.what = "modem";
-    prog.done = 0;
-    prog.total = total;
+    mbedtls_sha256_context h;
+    mbedtls_sha256_init(&h);
+    mbedtls_sha256_starts(&h, 0);
     for (size_t got = 0; !err && got < total;) {
         size_t n = total - got < BLOCK ? total - got : BLOCK;
-        if (!buf || !recv_full(req, buf, n)) {
+        if (!buf || !rd(ctx, buf, n)) {
             err = "Réception interrompue.";
         } else if (got == 0) {
             /* Premier bloc : est-ce bien un micrologiciel de ce modem ? */
@@ -171,52 +205,60 @@ static esp_err_t esp32_post(httpd_req_t *req)
             if (d->magic_word != ESP_APP_DESC_MAGIC_WORD ||
                 strncmp(d->project_name, esp_app_get_description()->project_name, sizeof d->project_name))
                 err = "Ce fichier n'est pas un micrologiciel du modem.";
+            else if (version && strncmp(d->version, version, sizeof d->version))
+                err = "Ce fichier n'est pas de la version annoncée.";
             else if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK)
                 err = "Écriture impossible.";
         }
+        if (!err)
+            mbedtls_sha256_update(&h, buf, n);
         if (!err && esp_ota_write(ota, buf, n) != ESP_OK)
             err = "Écriture impossible.";
         got += n;
         prog.done = got;
     }
     free(buf);
+    /* L'empreinte avant d'activer : un fichier qui n'est pas celui de la fiche signée ne démarre jamais */
+    if (!digest_ok(&h, sha256) && !err)
+        err = "Le fichier reçu n'est pas celui qui a été publié.";
     if (err) {
         if (ota)
             esp_ota_abort(ota);
-        return reply(req, "400 Bad Request", err);
+    } else if (esp_ota_end(ota) != ESP_OK) {
+        err = "Fichier refusé : image abîmée.";
+    } else if (esp_ota_set_boot_partition(part) != ESP_OK) {
+        err = "Activation impossible.";
+    } else {
+        uploaded = true;    /* un second envoi réécrirait la zone qui vient d'être activée */
     }
-    if (esp_ota_end(ota) != ESP_OK)
-        return reply(req, "400 Bad Request", "Fichier refusé : image abîmée.");
-    if (esp_ota_set_boot_partition(part) != ESP_OK)
-        return reply(req, "500 Internal Server Error", "Activation impossible.");
-    uploaded = true;    /* un second envoi réécrirait la zone qui vient d'être activée */
-    xTaskCreate(restart_task, "restart", 2048, NULL, 5, NULL);
-    return reply(req, "200 OK", "Version reçue. Le modem redémarre dessus, à l'essai : gardez cette page ouverte, "
-                                "elle la confirmera en le retrouvant.");
+    installing = false;
+    return err;
 }
 
-/* Micrologiciel de la radio : passé au STM32 par la liaison, qui le range et l'installe */
-static esp_err_t radio_post(httpd_req_t *req)
+const char *update_install_radio(update_read_t rd, void *ctx, size_t total, const uint8_t *sha256, const char *version)
 {
-    if (!authorized(req))
-        return reply(req, "403 Forbidden", "Clé absente ou fausse.");
-    size_t total = req->content_len;
+    static char text[96];
     if (total < BLOCK || total > FW_APP_MAX)
-        return reply(req, "400 Bad Request", "Taille de fichier inattendue pour la radio.");
+        return "Taille de fichier inattendue pour la radio.";
+    if (!install_take("radio", total))
+        return BUSY;
     uint8_t *buf = malloc(BLOCK);
     const char *err = NULL;
     uint32_t crc = 0;
     bool begun = false;
-    prog.what = "radio";
-    prog.done = 0;
-    prog.total = total;
+    mbedtls_sha256_context h;
+    mbedtls_sha256_init(&h);
+    mbedtls_sha256_starts(&h, 0);
     for (size_t got = 0; !err && got < total;) {
         size_t n = total - got < BLOCK ? total - got : BLOCK;
-        if (!buf || !recv_full(req, buf, n)) {
+        if (!buf || !rd(ctx, buf, n)) {
             err = "Réception interrompue.";
         } else if (got == 0) {
+            const fw_info_t *i = (const fw_info_t *)(buf + FW_INFO_OFFSET);
             if (!fw_image_plausible(buf)) {
                 err = "Ce fichier n'est pas un micrologiciel de la radio.";
+            } else if (version && strncmp(i->version, version, sizeof i->version)) {
+                err = "Ce fichier n'est pas de la version annoncée.";
             } else {
                 esp_err_t e = link_file_begin(total);
                 begun = e == ESP_OK;
@@ -227,6 +269,7 @@ static esp_err_t radio_post(httpd_req_t *req)
             }
         }
         if (!err) {
+            mbedtls_sha256_update(&h, buf, n);
             crc = bl_crc32(crc, buf, n);
             if (link_file_write(buf, n) != ESP_OK)
                 err = "La radio a cessé de prendre les données.";
@@ -234,54 +277,94 @@ static esp_err_t radio_post(httpd_req_t *req)
         got += n;
     }
     free(buf);
+    /* Sans « FILE END », la radio n'a rien à installer : l'empreinte se contrôle donc avant */
+    if (!digest_ok(&h, sha256) && !err)
+        err = "Le fichier reçu n'est pas celui qui a été publié.";
     if (!err && link_file_end(crc) != ESP_OK)
         err = "La radio a refusé le fichier.";
     if (err) {
         if (begun)
             link_file_abort();
-        char text[96];
         const char *why = link_file_error();
         snprintf(text, sizeof text, "%s%s%s", err, why[0] ? " " : "", why);
-        return reply(req, "400 Bad Request", text);
+        err = text;
     }
-    return reply(req, "200 OK", "Fichier vérifié par la radio. Elle redémarre et l'installe (une vingtaine de secondes).");
+    installing = false;
+    return err;
 }
 
-/* Décode en place une valeur de formulaire (« %xx » et « + ») */
-static void url_decode(char *s)
+void update_restart(void)
 {
-    char *o = s;
-    for (; *s; s++) {
-        if (*s == '+') {
-            *o++ = ' ';
-        } else if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) {
-            char hex[3] = {s[1], s[2], 0};
-            *o++ = (char)strtol(hex, NULL, 16);
-            s += 2;
-        } else {
-            *o++ = *s;
-        }
-    }
-    *o = 0;
+    xTaskCreate(restart_task, "restart", 2048, NULL, 5, NULL);
 }
 
-static esp_err_t wifi_post(httpd_req_t *req)
+bool update_mode_on(void)
+{
+    return on;
+}
+
+/* ---------------------------------------------------------------- fichiers envoyés par la page */
+
+static bool page_read(void *ctx, uint8_t *buf, size_t want)
+{
+    return recv_full(ctx, buf, want);
+}
+
+/* Micrologiciel du modem : écrit dans la zone de rechange, puis redémarrage */
+static esp_err_t esp32_post(httpd_req_t *req)
 {
     if (!authorized(req))
         return reply(req, "403 Forbidden", "Clé absente ou fausse.");
-    char body[320] = "", ssid[100] = "", pass[200] = "";   /* 32 + 64 caractères, chacun codé sur 3 au pire */
+    if (trial)
+        return reply(req, "409 Conflict", "La version en place est encore à l'essai : elle vient d'être confirmée "
+                                           "par cette requête, renvoyez le fichier.");
+    const char *err = update_install_module(page_read, req, req->content_len, NULL, NULL);
+    if (err)
+        return reply(req, "400 Bad Request", err);
+    update_restart();
+    return reply(req, "200 OK", "Version reçue. Le modem redémarre dessus, à l'essai : gardez cette page ouverte, "
+                                "elle la confirmera en le retrouvant.");
+}
+
+/* Micrologiciel de la radio : passé au STM32 par la liaison, qui le range et l'installe */
+static esp_err_t radio_post(httpd_req_t *req)
+{
+    if (!authorized(req))
+        return reply(req, "403 Forbidden", "Clé absente ou fausse.");
+    const char *err = update_install_radio(page_read, req, req->content_len, NULL, NULL);
+    if (err)
+        return reply(req, "400 Bad Request", err);
+    return reply(req, "200 OK", "Fichier vérifié par la radio. Elle redémarre et l'installe (une vingtaine de secondes).");
+}
+
+/* Clé de l'Open API de Radio France (replay), collée dans la page : le corps de la requête est la
+ * clé, rien d'autre. Un corps vide l'efface. Elle n'est jamais rendue, ni écrite dans les traces. */
+static esp_err_t rpkey_post(httpd_req_t *req)
+{
+    if (!authorized(req))
+        return reply(req, "403 Forbidden", "Clé de la session absente ou fausse.");
+    char body[96] = "";
     if (req->content_len >= sizeof body || !recv_full(req, (uint8_t *)body, req->content_len))
-        return reply(req, "400 Bad Request", "Formulaire illisible.");
-    httpd_query_key_value(body, "ssid", ssid, sizeof ssid);
-    httpd_query_key_value(body, "pass", pass, sizeof pass);
-    url_decode(ssid);
-    url_decode(pass);
-    if (!ssid[0] || strlen(ssid) > 32 || strlen(pass) > 64)
-        return reply(req, "400 Bad Request", "Nom de réseau ou mot de passe trop long ou vide.");
-    if (!net_creds_save(ssid, pass))
+        return reply(req, "400 Bad Request", "Clé illisible ou trop longue.");
+    /* espaces et retours à la ligne pris avec la clé en la copiant */
+    char *k = body, *end = body + strlen(body);
+    while (*k && isspace((unsigned char)*k))
+        k++;
+    while (end > k && isspace((unsigned char)end[-1]))
+        *--end = 0;
+    if (!*k)
+        return replay_key_set("") ? reply(req, "200 OK", "Clé Radio France effacée.")
+                                  : reply(req, "500 Internal Server Error", "Effacement impossible.");
+    size_t n = strlen(k);
+    bool ok = n >= 8 && n <= 63;
+    for (const char *p = k; *p && ok; p++)
+        ok = isalnum((unsigned char)*p) || *p == '-' || *p == '_';
+    if (!ok)
+        return reply(req, "400 Bad Request", "Ce n'est pas une clé : 8 à 63 lettres, chiffres ou tirets.");
+    if (!replay_key_set(k))
         return reply(req, "500 Internal Server Error", "Enregistrement impossible.");
-    net_connect();
-    return reply(req, "200 OK", "Réseau enregistré. La radio affichera l'adresse une fois relié.");
+    replay_key_check();
+    return reply(req, "200 OK", "Clé Radio France enregistrée. Vérification en cours : voir l'état en haut de la page.");
 }
 
 static bool server_start(void)
@@ -300,7 +383,7 @@ static bool server_start(void)
         {.uri = "/status", .method = HTTP_GET, .handler = status_get},
         {.uri = "/esp32", .method = HTTP_POST, .handler = esp32_post},
         {.uri = "/radio", .method = HTTP_POST, .handler = radio_post},
-        {.uri = "/wifi", .method = HTTP_POST, .handler = wifi_post},
+        {.uri = "/rpkey", .method = HTTP_POST, .handler = rpkey_post},
     };
     for (unsigned i = 0; i < sizeof uris / sizeof uris[0]; i++)
         if (httpd_register_uri_handler(server, &uris[i]) != ESP_OK)
@@ -310,6 +393,23 @@ static bool server_start(void)
 
 /* ---------------------------------------------------------------- mode mise à jour */
 
+/* Dit à la radio où en est le mode. « UPDATE V2 » : ce modem n'ouvre pas de point d'accès, la page
+ * est sur le réseau de la maison, réglé à l'écran de la radio. Les radios d'avant la version 0.8.0
+ * ne connaissent pas ce message ; elles reçoivent l'adresse sous la forme qu'elles attendent
+ * (net_announce_old). */
+static void announce(void)
+{
+    link_event("UPDATE V2");
+    if (net_ip()[0]) {
+        link_event("UPDATE STA %s", net_ip());
+        net_announce_old();
+    } else if (!net_has_creds()) {
+        link_event("UPDATE NOWIFI");
+    }
+    if (trial)
+        link_event("UPDATE TRIAL %s", esp_app_get_description()->version);
+}
+
 static void update_start(const char *k)
 {
     if (strlen(k) < 8 || strlen(k) >= sizeof key) {
@@ -317,18 +417,10 @@ static void update_start(const char *k)
         return;
     }
     if (on) {
-        /* Déjà lancé : le point d'accès est ouvert avec la première clé, on ne peut plus en changer.
-         * La radio garde la sienne tant que son mode est lancé ; une autre vient d'un redémarrage
-         * de la radio, qui doit alors relancer le mode. */
-        if (strcmp(k, key)) {
-            link_event("ERR UPDATE cle changee, relancez le mode");
-            return;
-        }
-        link_event("UPDATE AP %s 192.168.4.1", CONFIG_BTLINK_UPDATE_SSID);
-        if (net_ip()[0])
-            link_event("UPDATE STA %s", net_ip());
-        if (trial)
-            link_event("UPDATE TRIAL %s", esp_app_get_description()->version);
+        /* Déjà lancé. La radio garde sa clé tant que son mode est lancé ; une autre vient d'un
+         * redémarrage de la radio, qui a tiré une nouvelle clé : c'est elle qui vaut désormais. */
+        snprintf(key, sizeof key, "%s", k);
+        announce();
         return;
     }
     snprintf(key, sizeof key, "%s", k);
@@ -345,20 +437,11 @@ static void update_start(const char *k)
         esp_restart();
     }
 
-    esp_err_t e = net_init("UPDATE") ? ESP_OK : ESP_FAIL;
-    wifi_config_t ap = {.ap = {.max_connection = 2, .authmode = WIFI_AUTH_WPA2_PSK, .channel = 6}};
-    snprintf((char *)ap.ap.ssid, sizeof ap.ap.ssid, "%s", CONFIG_BTLINK_UPDATE_SSID);
-    snprintf((char *)ap.ap.password, sizeof ap.ap.password, "%s", key);
-    if (e == ESP_OK)
-        e = esp_wifi_set_mode(WIFI_MODE_APSTA);
-    if (e == ESP_OK)
-        e = esp_wifi_set_config(WIFI_IF_AP, &ap);
-    if (e == ESP_OK)
-        e = esp_wifi_start();
-    if (e != ESP_OK) {
+    /* Client du réseau de la maison, celui du replay : le modem n'ouvre pas de réseau à lui */
+    if (!net_update_start()) {
         mode_failed = true;
         key[0] = 0;
-        link_event("ERR UPDATE wifi %s", esp_err_to_name(e));
+        link_event("ERR UPDATE wifi");
         return;
     }
     if (!server_start()) {
@@ -368,10 +451,8 @@ static void update_start(const char *k)
         return;
     }
     on = true;
-    ESP_LOGI(TAG, "mode mise à jour : point d'accès %s, page http://192.168.4.1", CONFIG_BTLINK_UPDATE_SSID);
-    link_event("UPDATE AP %s 192.168.4.1", CONFIG_BTLINK_UPDATE_SSID);
-    if (trial)
-        link_event("UPDATE TRIAL %s", esp_app_get_description()->version);
+    ESP_LOGI(TAG, "mode mise à jour : la page s'ouvre à l'adresse du modem sur le réseau de la maison");
+    announce();
     if (boot_no_rollback)
         link_event("UPDATE WARN chargeur sans retour");
 }
@@ -392,7 +473,7 @@ bool update_command(const char *cmd)
         }
     } else if (!strcmp(cmd, "UPDATE REVERT")) {
         /* Retour à la version du modem gardée dans l'autre zone, si son image est entière. Elle
-         * redémarre à l'essai, comme une version neuve : elle ne restera que si la page se rouvre. */
+             * redémarre à l'essai, comme une version neuve, et doit faire les mêmes preuves. */
         const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
         if (trial || uploaded) {
             link_event("ERR UPDATE version a l'essai");
@@ -405,24 +486,6 @@ bool update_command(const char *cmd)
             link_event("UPDATE REVERT OK");
             vTaskDelay(pdMS_TO_TICKS(800));
             esp_restart();
-        }
-    } else if (!strncmp(cmd, "WIFI ", 5)) {
-        /* « WIFI <nom> <mot de passe> » : nom sans espace ; « WIFI - » oublie le réseau */
-        char ssid[33] = "";
-        const char *sp = strchr(cmd + 5, ' ');
-        size_t n = sp ? (size_t)(sp - (cmd + 5)) : strlen(cmd + 5);
-        if (n >= sizeof ssid)
-            n = sizeof ssid - 1;
-        memcpy(ssid, cmd + 5, n);
-        bool forget = !strcmp(ssid, "-");
-        if (net_creds_save(forget ? "" : ssid, sp && !forget ? sp + 1 : "")) {
-            link_event(forget ? "WIFI oublie" : "WIFI enregistre %s", ssid);
-            if (!on)
-                net_down();   /* replay : le prochain usage prendra le nouveau réseau */
-            else if (!forget)
-                net_connect();
-        } else {
-            link_event("ERR WIFI");
         }
     } else {
         return false;
@@ -464,12 +527,27 @@ static void trial_deadline(void *arg)
         refuse("essai sans issue après 25 minutes");
 }
 
+#define PROOF_PERIOD_S 30u
+
+void update_proved(void)
+{
+    trial_client = true;
+}
+
 static void trial_task(void *arg)
 {
     trial_t t;
     trial_begin(&t, (uint32_t)(esp_timer_get_time() / 1000000));
+    uint32_t next_proof = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(200));
+        /* Sans attendre que quelqu'un rouvre la page : la version essaie elle-même de retrouver
+         * GitHub, et réessaie tant qu'elle n'y est pas arrivée */
+        uint32_t s = (uint32_t)(esp_timer_get_time() / 1000000);
+        if (on && net_ip()[0] && s >= next_proof) {
+            next_proof = s + PROOF_PERIOD_S;
+            majnet_prove();
+        }
         trial_input_t in = {
             .link_up = link_is_up(),
             .mode_on = on,
@@ -485,7 +563,7 @@ static void trial_task(void *arg)
     }
     esp_ota_mark_app_valid_cancel_rollback();
     trial = false;
-    ESP_LOGI(TAG, "nouvelle version confirmée : la page a été rouverte avec elle");
+    ESP_LOGI(TAG, "nouvelle version confirmée : elle saura recevoir la suivante");
     link_event("UPDATE MODEM OK %s", esp_app_get_description()->version);
     /* La radio a pu arrêter son mode au même instant : revenir au Bluetooth */
     if (trial_off) {
@@ -509,7 +587,7 @@ bool update_trial_boot(void)
     if (state != ESP_OTA_IMG_PENDING_VERIFY && state != ESP_OTA_IMG_NEW)
         return false;
     trial = true;
-    ESP_LOGW(TAG, "version %s à l'essai : elle sera gardée si la page se rouvre avec la clé%s",
+    ESP_LOGW(TAG, "version %s à l'essai : elle sera gardée si elle retrouve GitHub, ou si la page se rouvre avec la clé%s",
              esp_app_get_description()->version, boot_no_rollback ? " (chargeur sans retour arrière !)" : "");
     esp_timer_handle_t timer;
     const esp_timer_create_args_t a = {.callback = trial_deadline, .name = "essai"};

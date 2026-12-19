@@ -47,7 +47,12 @@ typedef struct {
     uint8_t cpu_fast;                   /* 1 = processeur toujours à pleine vitesse (cpuclk.h) */
     /* --- ajout de la version 0.7 --- */
     uint8_t standby_touch;              /* écran éteint en veille (STANDBY_DEEP) : 1 = un toucher montre l'heure */
-    uint8_t reserved[9];                /* futurs réglages sans nouvelle migration */
+    /* --- ajouts de la version 0.9 : mise à jour par GitHub (majauto.h) --- */
+    uint8_t maj_manual;                 /* 1 = ne pas chercher chaque jour s'il y a une nouvelle version */
+    uint16_t maj_tag;                   /* dernière version installée d'office, ou essayée (majauto.c) */
+    uint8_t maj_auto;                   /* 1 = l'installer sans demander, en veille et le jour */
+    uint8_t maj_tries;                  /* essais de cette version qui n'ont pas abouti */
+    uint8_t reserved[4];                /* futurs réglages sans nouvelle migration */
 } settings_t;
 
 /* Taille de la version 1 du bloc : les champs v1 ne doivent jamais bouger */
@@ -57,6 +62,8 @@ _Static_assert(__builtin_offsetof(settings_t, timer_tone) == SETTINGS_V1_SIZE, "
 /* La version 2 du bloc garde sa taille : une version antérieure du micrologiciel, remise par un
  * retour en arrière, doit pouvoir le relire */
 _Static_assert(sizeof(settings_t) == 92, "settings_t : taille du bloc v2 modifiée");
+_Static_assert(__builtin_offsetof(settings_t, maj_manual) == 83 && __builtin_offsetof(settings_t, reserved) == 88,
+               "settings_t : les ajouts ont changé de place");
 
 void settings_init(void);           /* charge, ou valeurs par défaut */
 settings_t *settings_get(void);     /* modifiable en place, puis settings_save() */

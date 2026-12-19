@@ -1,5 +1,5 @@
-/* Écran principal, radio allumée : heure, station, programme, diaporama, différé,
- * présélections et commandes. */
+/* Écran principal, radio allumée : heure, station, programme, diaporama, différé (retour de 10 s,
+ * pause, avance de 10 s), présélections et commandes. */
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +16,13 @@
 #define INFO_X (UI_PAD + SLIDE_W + 24 + 20)
 #define INFO_W (UI_W - INFO_X - UI_PAD)
 #define TS_Y 244             /* différé : dans la colonne d'infos, à droite de l'image */
+#define TS_H 44
+#define TS_RIGHT_W 136       /* « DIRECT » ou « Replay », au bout de la ligne */
+#define TS_JUMP_W 66         /* −10 s et +10 s, de part et d'autre de la pause */
+#define TS_PAUSE_W 52
+#define TS_JUMP_S 10
+#define TS_KEYS_X (UI_W - UI_PAD - TS_RIGHT_W - 8 - 2 * TS_JUMP_W - TS_PAUSE_W - 12)
+#define TS_TEXT_W (TS_KEYS_X - 8 - INFO_X)   /* « • EN DIRECT » ou le retard, à gauche des trois touches */
 #define RP_TIME_W 88         /* temps écoulé et durée, de part et d'autre du curseur du replay */
 #define PRESET_Y 300
 #define PRESET_H 76
@@ -33,7 +40,8 @@ static lv_obj_t *img_slide, *lbl_slide_ph, *pause_veil;
 static lv_obj_t *lbl_station, *lbl_sub, *lbl_artist, *lbl_title, *lbl_dls;
 static lv_obj_t *lbl_ts, *bar_ts, *btn_live;
 static lv_obj_t *btn_preset[UI_PRESETS], *lbl_preset[UI_PRESETS];
-static lv_obj_t *btn_pause, *ico_pause, *lbl_pause, *btn_timer, *lbl_timer;
+static lv_obj_t *btn_back, *btn_pause, *btn_fwd, *btn_rp_pause, *btn_timer, *lbl_timer, *btn_fx, *lbl_fx;
+static lv_obj_t *dot_maj;    /* point ambre sur « Réglages » : une nouvelle version attend */
 static lv_obj_t *lbl_bt;     /* icône Bluetooth du bandeau : téléphone ou enceinte connectés */
 /* Écoute du téléphone : commandes de son lecteur à la place des présélections */
 static lv_obj_t *bt_row, *ico_bt_play;
@@ -113,6 +121,18 @@ static const lv_font_t *preset_font(const char *text, int32_t width)
             p++;
     }
     return &ui_font_20;
+}
+
+/* Dix secondes en arrière, pour réécouter ce qu'on a mal entendu, ou en avant, pour y revenir */
+static void jump_cb(lv_event_t *e)
+{
+    radio_seek((int32_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void fx_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_fx_open();
 }
 
 static void pause_cb(lv_event_t *e)
@@ -319,21 +339,33 @@ lv_obj_t *scr_radio_create(void)
     lv_obj_set_style_anim_duration(lbl_dls, 0, 0);
     lv_obj_set_pos(lbl_dls, INFO_X, TOP_H + 140);
 
-    /* Différé */
+    /* Différé : « • EN DIRECT », ou le retard et, dessous, où l'on en est dans ce qui est gardé ;
+     * puis −10 s, pause et +10 s ; au bout, le retour au direct */
     lbl_ts = ui_label(scr, "", &ui_font_20, UI_COL_GREEN);
     lv_obj_set_pos(lbl_ts, INFO_X, TS_Y + 10);
     bar_ts = lv_bar_create(scr);
-    lv_obj_set_size(bar_ts, INFO_W - 196 - 136 - 16, 8);
-    lv_obj_set_pos(bar_ts, INFO_X + 196, TS_Y + 18);
+    lv_obj_set_size(bar_ts, TS_TEXT_W - 8, 6);
+    lv_obj_set_pos(bar_ts, INFO_X, TS_Y + 34);
     lv_obj_set_style_bg_color(bar_ts, UI_COL_LINE, LV_PART_MAIN);
     lv_obj_set_style_bg_color(bar_ts, UI_COL_ACCENT, LV_PART_INDICATOR);
+    btn_back = ui_btn(scr, UI_SYM_BACK10 " 10", &ui_font_20, jump_cb, (void *)(intptr_t)-TS_JUMP_S);
+    lv_obj_set_size(btn_back, TS_JUMP_W, TS_H);
+    lv_obj_set_pos(btn_back, TS_KEYS_X, TS_Y);
+    lv_obj_set_style_pad_hor(btn_back, 0, 0);
+    btn_pause = ui_btn(scr, LV_SYMBOL_PAUSE, &ui_font_20, pause_cb, NULL);
+    lv_obj_set_size(btn_pause, TS_PAUSE_W, TS_H);
+    lv_obj_set_pos(btn_pause, TS_KEYS_X + TS_JUMP_W + 6, TS_Y);
+    btn_fwd = ui_btn(scr, "10 " UI_SYM_FWD10, &ui_font_20, jump_cb, (void *)(intptr_t)TS_JUMP_S);
+    lv_obj_set_size(btn_fwd, TS_JUMP_W, TS_H);
+    lv_obj_set_pos(btn_fwd, TS_KEYS_X + TS_JUMP_W + TS_PAUSE_W + 12, TS_Y);
+    lv_obj_set_style_pad_hor(btn_fwd, 0, 0);
     btn_live = ui_btn(scr, "DIRECT " LV_SYMBOL_NEXT, &ui_font_20, live_cb, NULL);
-    lv_obj_set_size(btn_live, 136, 44);
-    lv_obj_set_pos(btn_live, UI_W - UI_PAD - 136, TS_Y);
+    lv_obj_set_size(btn_live, TS_RIGHT_W, TS_H);
+    lv_obj_set_pos(btn_live, UI_W - UI_PAD - TS_RIGHT_W, TS_Y);
     /* En direct, à la même place : les émissions déjà passées de cette station */
-    btn_replay = ui_btn(scr, UI_SYM_REWIND "  Replay", &ui_font_20, nav_cb, (void *)UI_SCR_REPLAY);
-    lv_obj_set_size(btn_replay, 136, 44);
-    lv_obj_set_pos(btn_replay, UI_W - UI_PAD - 136, TS_Y);
+    btn_replay = ui_btn(scr, LV_SYMBOL_LIST "  Replay", &ui_font_20, nav_cb, (void *)UI_SCR_REPLAY);
+    lv_obj_set_size(btn_replay, TS_RIGHT_W, TS_H);
+    lv_obj_set_pos(btn_replay, UI_W - UI_PAD - TS_RIGHT_W, TS_Y);
     lv_obj_add_flag(btn_replay, LV_OBJ_FLAG_HIDDEN);
 
     /* Replay : titre sur deux lignes, et position dans l'émission */
@@ -413,24 +445,26 @@ lv_obj_t *scr_radio_create(void)
     lv_obj_set_style_bg_color(rb, UI_COL_RED, 0);
     lv_obj_add_flag(bt_row, LV_OBJ_FLAG_HIDDEN);
 
-    /* Replay : ±30 s, choix d'une autre émission, retour au direct. La pause reste à sa place
-     * habituelle, dans la barre du bas. */
+    /* Replay : −30 s, pause, +30 s, choix d'une autre émission, retour au direct */
     rp_row = lv_obj_create(scr);
     lv_obj_remove_style_all(rp_row);
     lv_obj_set_size(rp_row, UI_W - 2 * UI_PAD, PRESET_H);
     lv_obj_set_pos(rp_row, UI_PAD, PRESET_Y);
     lv_obj_remove_flag(rp_row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *jb = ui_btn(rp_row, UI_SYM_REWIND "  30 s", &ui_font_20, rp_jump_cb, (void *)(intptr_t)-30);
-    lv_obj_set_size(jb, 140, PRESET_H);
-    jb = ui_btn(rp_row, "30 s  " UI_SYM_FORWARD, &ui_font_20, rp_jump_cb, (void *)(intptr_t)30);
-    lv_obj_set_size(jb, 140, PRESET_H);
-    lv_obj_set_pos(jb, 148, 0);
+    lv_obj_t *jb = ui_btn(rp_row, UI_SYM_BACK10 "  30 s", &ui_font_20, rp_jump_cb, (void *)(intptr_t)-30);
+    lv_obj_set_size(jb, 116, PRESET_H);
+    btn_rp_pause = ui_btn(rp_row, LV_SYMBOL_PAUSE, &ui_font_28, pause_cb, NULL);
+    lv_obj_set_size(btn_rp_pause, 84, PRESET_H);
+    lv_obj_set_pos(btn_rp_pause, 124, 0);
+    jb = ui_btn(rp_row, "30 s  " UI_SYM_FWD10, &ui_font_20, rp_jump_cb, (void *)(intptr_t)30);
+    lv_obj_set_size(jb, 116, PRESET_H);
+    lv_obj_set_pos(jb, 216, 0);
     jb = ui_btn(rp_row, LV_SYMBOL_LIST "  Émissions", &ui_font_20, nav_cb, (void *)UI_SCR_REPLAY);
-    lv_obj_set_size(jb, 200, PRESET_H);
-    lv_obj_set_pos(jb, 296, 0);
+    lv_obj_set_size(jb, 176, PRESET_H);
+    lv_obj_set_pos(jb, 340, 0);
     jb = ui_btn(rp_row, UI_SYM_TOWER "  Revenir au direct", &ui_font_20, rp_live_cb, NULL);
-    lv_obj_set_size(jb, UI_W - 2 * UI_PAD - 504, PRESET_H);
-    lv_obj_set_pos(jb, 504, 0);
+    lv_obj_set_size(jb, UI_W - 2 * UI_PAD - 524, PRESET_H);
+    lv_obj_set_pos(jb, 524, 0);
     lv_obj_set_style_bg_color(jb, UI_COL_RED, 0);
     lv_obj_add_flag(rp_row, LV_OBJ_FLAG_HIDDEN);
 
@@ -446,14 +480,23 @@ lv_obj_t *scr_radio_create(void)
     lv_obj_set_style_border_width(dock, 1, 0);
     lv_obj_remove_flag(dock, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
-    btn_pause = cmd_button(scr, 0, LV_SYMBOL_PAUSE, "Pause", pause_cb, NULL);
-    ico_pause = lv_obj_get_child(btn_pause, 0);
-    lbl_pause = lv_obj_get_child(btn_pause, 1);
+    /* Effets ; stations ; réveils et minuteur côte à côte ; réglages */
+    btn_fx = cmd_button(scr, 0, UI_SYM_FX, "Effets", fx_cb, NULL);
+    lbl_fx = lv_obj_get_child(btn_fx, 1);
     cmd_button(scr, 1, LV_SYMBOL_LIST, "Stations", nav_cb, (void *)UI_SCR_STATIONS);
     cmd_button(scr, 2, LV_SYMBOL_BELL, "Réveils", nav_cb, (void *)UI_SCR_ALARMS);
-    cmd_button(scr, 3, LV_SYMBOL_SETTINGS, "Réglages", nav_cb, (void *)UI_SCR_SETTINGS);
-    btn_timer = cmd_button(scr, 4, UI_SYM_TIMER, "Minuteur", timer_cb, NULL);
+    btn_timer = cmd_button(scr, 3, UI_SYM_TIMER, "Minuteur", timer_cb, NULL);
     lbl_timer = lv_obj_get_child(btn_timer, 1);
+    lv_obj_t *set = cmd_button(scr, 4, LV_SYMBOL_SETTINGS, "Réglages", nav_cb, (void *)UI_SCR_SETTINGS);
+    dot_maj = lv_obj_create(set);
+    lv_obj_remove_style_all(dot_maj);
+    lv_obj_add_flag(dot_maj, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(dot_maj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(dot_maj, 12, 12);
+    lv_obj_set_style_radius(dot_maj, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot_maj, UI_COL_ACCENT, 0);
+    lv_obj_set_style_bg_opa(dot_maj, LV_OPA_COVER, 0);
+    lv_obj_align(dot_maj, LV_ALIGN_TOP_MID, 22, 8);
     return scr;
 }
 
@@ -513,6 +556,8 @@ static void refresh_signal(void)
 
 static void set_visible(lv_obj_t *o, bool on)
 {
+    if (on == !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN))
+        return;             /* déjà ainsi : pas de redessin */
     if (on)
         lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
     else
@@ -667,62 +712,82 @@ static void refresh_rp_position(bool on)
     ui_set_text(rp_dur, buf);
 }
 
+/* Touche de pause : en pause, elle passe à l'ambre et son symbole clignote une fois par seconde */
+static void show_pause(lv_obj_t *btn, bool paused)
+{
+    lv_obj_t *ico = lv_obj_get_child(btn, 0);
+    bool amber = lv_obj_has_state(btn, LV_STATE_USER_1);
+    if (paused != amber) {
+        if (paused) {
+            lv_obj_add_state(btn, LV_STATE_USER_1);
+            lv_obj_set_style_bg_color(btn, UI_COL_ACCENT, 0);
+            lv_obj_set_style_text_color(btn, UI_COL_ON_ACC, 0);
+        } else {
+            lv_obj_remove_state(btn, LV_STATE_USER_1);
+            lv_obj_remove_local_style_prop(btn, LV_STYLE_BG_COLOR, 0);
+            lv_obj_remove_local_style_prop(btn, LV_STYLE_TEXT_COLOR, 0);
+        }
+    }
+    lv_opa_t opa = paused && lv_tick_get() % 1000 >= 500 ? LV_OPA_TRANSP : LV_OPA_COVER;
+    if (lv_obj_get_style_opa(ico, 0) != opa)
+        lv_obj_set_style_opa(ico, opa, 0);
+}
+
+static void set_enabled(lv_obj_t *o, bool on)
+{
+    if (on)
+        lv_obj_remove_state(o, LV_STATE_DISABLED);
+    else
+        lv_obj_add_state(o, LV_STATE_DISABLED);
+}
+
 static void refresh_timeshift(void)
 {
     const radio_status_t *r = &ui_rs;
     char buf[48];
     view_t v = view();
     bool live_radio = v == VIEW_RADIO && r->state == RADIO_PLAYING;
-    bool playing = live_radio || v == VIEW_REPLAY;     /* la pause a un sens */
     bool paused = v == VIEW_REPLAY ? ui_rp.state == REPLAY_PAUSED : v == VIEW_RADIO && r->paused;
+    bool late = live_radio && (r->paused || r->delay_s);
     refresh_rp_position(v == VIEW_REPLAY);
-    set_visible(btn_replay, live_radio && !r->paused && !r->delay_s && ui_replay_offered());
+    set_visible(btn_replay, live_radio && !late && ui_replay_offered());
+    set_visible(btn_live, late);
+    set_visible(bar_ts, late);
+    /* Les trois touches ne valent que pour la radio ; le replay a les siennes, à la place des stations */
+    set_visible(btn_back, live_radio);
+    set_visible(btn_pause, live_radio);
+    set_visible(btn_fwd, live_radio);
+    lv_obj_set_y(lbl_ts, late ? TS_Y + 2 : TS_Y + 10);
     if (v == VIEW_REPLAY) {
-        lv_obj_add_flag(bar_ts, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(btn_live, LV_OBJ_FLAG_HIDDEN);
+        /* texte posé par refresh_rp_position */
     } else if (!live_radio) {
         ui_set_text(lbl_ts, "");
-        lv_obj_add_flag(bar_ts, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(btn_live, LV_OBJ_FLAG_HIDDEN);
-    } else if (r->paused || r->delay_s) {
-        snprintf(buf, sizeof(buf), "%s  −%02u:%02u", r->paused ? LV_SYMBOL_PAUSE : "DIFFÉRÉ",
-                 (unsigned)(r->delay_s / 60), (unsigned)(r->delay_s % 60));
+    } else if (late) {
+        snprintf(buf, sizeof(buf), "−%02u:%02u", (unsigned)(r->delay_s / 60), (unsigned)(r->delay_s % 60));
         ui_set_text(lbl_ts, buf);
         lv_obj_set_style_text_color(lbl_ts, UI_COL_ACCENT, 0);
         uint32_t span = r->buffer_s ? r->buffer_s : 1;
         lv_bar_set_range(bar_ts, 0, (int32_t)span);
         lv_bar_set_value(bar_ts, (int32_t)(span - (r->delay_s < span ? r->delay_s : span)), LV_ANIM_OFF);
-        lv_obj_remove_flag(bar_ts, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(btn_live, LV_OBJ_FLAG_HIDDEN);
     } else {
         ui_set_text(lbl_ts, "• EN DIRECT");
         lv_obj_set_style_text_color(lbl_ts, UI_COL_GREEN, 0);
-        lv_obj_add_flag(bar_ts, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(btn_live, LV_OBJ_FLAG_HIDDEN);
     }
-    ui_set_text(ico_pause, paused ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE);
-    ui_set_text(lbl_pause, paused ? "Reprendre" : "Pause");
-    if (paused != !lv_obj_has_flag(pause_veil, LV_OBJ_FLAG_HIDDEN)) {
-        if (paused) {
-            lv_obj_remove_flag(pause_veil, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_style_bg_color(btn_pause, UI_COL_ACCENT, 0);
-            lv_obj_set_style_text_color(btn_pause, UI_COL_ON_ACC, 0);
-        } else {
-            lv_obj_add_flag(pause_veil, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_remove_local_style_prop(btn_pause, LV_STYLE_BG_COLOR, 0);
-            lv_obj_remove_local_style_prop(btn_pause, LV_STYLE_TEXT_COLOR, 0);
-        }
-    }
-    if (playing)
-        lv_obj_remove_state(btn_pause, LV_STATE_DISABLED);
-    else
-        lv_obj_add_state(btn_pause, LV_STATE_DISABLED);
+    set_enabled(btn_back, r->buffer_s > r->delay_s + 1);    /* il reste de quoi reculer */
+    set_enabled(btn_fwd, late);                             /* rien devant le direct */
+    show_pause(btn_pause, live_radio && paused);
+    show_pause(btn_rp_pause, v == VIEW_REPLAY && paused);
+    set_visible(pause_veil, paused);
 }
 
 void scr_radio_refresh(void)
 {
     char buf[48];
     struct tm t;
+    if (ui_gh.radio_new || ui_gh.module_new)
+        lv_obj_remove_flag(dot_maj, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(dot_maj, LV_OBJ_FLAG_HIDDEN);
     clock_now(&t);
     if (clock_is_set()) {
         snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
@@ -780,4 +845,13 @@ void scr_radio_refresh(void)
         snprintf(buf, sizeof(buf), "Minuteur");
     ui_set_text(lbl_timer, buf);
     lv_obj_set_style_text_color(btn_timer, left ? UI_COL_ACCENT : UI_COL_TEXT, 0);
+
+    /* Effets : le nom de celui qui est en route, en ambre. Ils ne portent que sur la radio : pas
+     * de fenêtre pendant l'écoute du téléphone ou d'un replay. Sans réception, elle reste accessible
+     * s'il y a un effet à arrêter. */
+    ui_fx_label(buf, sizeof(buf));
+    bool fx_set = buf[0] != 0;
+    ui_set_text(lbl_fx, fx_set ? buf : "Effets");
+    lv_obj_set_style_text_color(btn_fx, fx_set ? UI_COL_ACCENT : UI_COL_TEXT, 0);
+    set_enabled(btn_fx, view() == VIEW_RADIO && (fx_set || ui_rs.state == RADIO_PLAYING));
 }

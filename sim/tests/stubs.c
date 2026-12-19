@@ -45,6 +45,8 @@ void platform_set_wakeup(int64_t utc) { fake_wakeup = utc; }
 int64_t platform_alarm_mark(void) { return fake_alarm_mark; }
 void platform_set_alarm_mark(int64_t utc) { fake_alarm_mark = utc; }
 const char *platform_version(void) { return "test"; }
+const char *platform_version_number(void) { return "0.0.0"; }
+uint32_t platform_uptime_ms(void) { return fake_ms; }
 void platform_click(void) {}
 
 /* Stockage en mémoire */

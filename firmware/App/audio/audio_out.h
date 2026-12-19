@@ -24,6 +24,9 @@ uint32_t audio_out_write(const int16_t *frames, uint32_t n);
 uint32_t audio_out_level(void);
 uint32_t audio_out_free(void);
 void audio_out_flush(void);
+/* Retire du tampon les trames les plus récentes pour n'en garder que `keep` en attente ; retourne
+ * le nombre de trames retirées (elles ne seront pas jouées). Depuis la tâche qui écrit seulement. */
+uint32_t audio_out_trim(uint32_t keep);
 
 /* Volume 0..100 (courbe logarithmique), appliqué progressivement */
 void audio_out_volume(uint8_t volume);

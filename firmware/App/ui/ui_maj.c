@@ -1,7 +1,11 @@
-/* Mise à jour sans fil : fenêtre qui lance le mode, affiche le réseau, la clé et l'adresse de la page,
- * puis suit le transfert. Ouvrir la fenêtre lance le mode, la fermer l'arrête : boîtier fermé, c'est
- * la seule façon de remplacer les micrologiciels. Tant qu'elle est ouverte, la radio ne s'endort pas
- * et l'écran reste éclairé : la clé doit se lire depuis l'ordinateur. */
+/* Mise à jour sans fil : fenêtre qui lance le mode, affiche l'adresse de la page et sa clé, puis suit
+ * le transfert. Ouvrir la fenêtre lance le mode, la fermer l'arrête : boîtier fermé, c'est la seule
+ * façon de remplacer les micrologiciels. Tant qu'elle est ouverte, la radio ne s'endort pas et
+ * l'écran reste éclairé : la clé doit se lire depuis l'ordinateur.
+ *
+ * La page s'ouvre par le réseau Wi-Fi de la maison, celui des réglages (onglet Wi-Fi). S'il n'est
+ * pas réglé ou pas joignable, la fenêtre le dit et propose de le régler. Un module d'avant la
+ * version 0.7.0 ouvre encore son propre réseau : il est alors affiché comme avant. */
 #include <stdio.h>
 #include <string.h>
 
@@ -12,7 +16,9 @@
 #define START_SLOW_MS 25000     /* le modem met quelques secondes à redémarrer en Wi-Fi */
 
 static lv_obj_t *win;           /* contenu de la fenêtre, NULL si fermée */
-static lv_obj_t *steps, *lbl_net, *lbl_key, *lbl_url, *lbl_lan, *lbl_step3;
+static lv_obj_t *steps, *lbl_s1, *lbl_s2, *lbl_pw, *lbl_net, *lbl_key, *lbl_url, *lbl_lan, *lbl_step3;
+static lv_obj_t *btn_wifi;
+static bool to_wifi;            /* fermée pour régler le Wi-Fi : le mode reste lancé, sans le dire */
 static lv_obj_t *btn_revert, *lbl_revert;
 static uint32_t revert_armed;   /* premier appui sur « version précédente » : tick, 0 sinon */
 #define REVERT_CONFIRM_MS 5000
@@ -59,13 +65,32 @@ static void closed_cb(lv_event_t *e)
      * après 15 min sans fichier, et rouvrir la fenêtre le retrouve. */
     if (ui_modal_closed_by_user())
         fwupdate_mode(false);
-    else
+    else if (!to_wifi)
         left_running = true;
+    to_wifi = false;
+}
+
+/* Régler le réseau sans quitter le mode : la fenêtre du Wi-Fi prend la place, puis rend la main */
+static void wifi_cb(lv_event_t *e)
+{
+    (void)e;
+    to_wifi = true;
+    ui_wifi_open(true);
 }
 
 bool ui_maj_shown(void)
 {
     return win != NULL;
+}
+
+/* La fenêtre du Wi-Fi, ouverte d'ici, a été fermée par le poste (réveil, délai) : on ne revient pas
+ * à la mise à jour, mais le mode tourne encore. Le dire, comme quand c'est cette fenêtre-ci. */
+void ui_maj_left(void)
+{
+    fwupdate_info_t i;
+    fwupdate_get(&i);
+    if (i.phase != FWUP_OFF)
+        left_running = true;
 }
 
 /* Retour du module à sa version précédente : deux appuis, le second dans les 5 s */
@@ -89,12 +114,15 @@ void ui_maj_open(void)
     win = ui_modal_open("Mise à jour sans fil");
     lv_obj_add_event_cb(win, closed_cb, LV_EVENT_DELETE, NULL);
 
+    /* Les textes et leur place dépendent du module : refresh() les pose */
     steps = zone(win);
-    text(steps, "1.  Sur l'ordinateur ou le téléphone, rejoignez ce réseau Wi-Fi :", &ui_font_20, UI_COL_TEXT, 0, 0);
+    lbl_s1 = text(steps, "", &ui_font_20, UI_COL_TEXT, 0, 0);
+    lv_obj_set_width(lbl_s1, UI_CONTENT_W);
+    lv_label_set_long_mode(lbl_s1, LV_LABEL_LONG_DOT);
     lbl_net = text(steps, "", &ui_font_36, UI_COL_ACCENT, 32, 34);
-    text(steps, "mot de passe", &ui_font_20, UI_COL_DIM, 330, 46);
+    lbl_pw = text(steps, "mot de passe", &ui_font_20, UI_COL_DIM, 330, 46);
     lbl_key = text(steps, "", &ui_font_36, UI_COL_ACCENT, 480, 34);
-    text(steps, "2.  Ouvrez cette page dans le navigateur :", &ui_font_20, UI_COL_TEXT, 0, 106);
+    lbl_s2 = text(steps, "", &ui_font_20, UI_COL_TEXT, 0, 106);
     lbl_url = text(steps, "", &ui_font_36, UI_COL_ACCENT, 32, 140);
     lbl_lan = text(steps, "", &ui_font_20, UI_COL_DIM, 32, 188);
     lbl_step3 = text(steps, "", &ui_font_20, UI_COL_TEXT, 0, 236);
@@ -112,6 +140,10 @@ void ui_maj_open(void)
     lbl_hint = text(wait, "", &ui_font_20, UI_COL_DIM, 0, 152);
     lv_obj_set_width(lbl_hint, UI_CONTENT_W);
     lv_label_set_long_mode(lbl_hint, LV_LABEL_LONG_WRAP);
+    btn_wifi = ui_btn(wait, LV_SYMBOL_WIFI "  Régler le Wi-Fi", &ui_font_20, wifi_cb, NULL);
+    lv_obj_set_size(btn_wifi, 300, 60);
+    lv_obj_set_pos(btn_wifi, 0, 236);
+    to_wifi = false;
 
     lbl_foot = ui_label(win, "", &ui_font_16, UI_COL_DIM);
     lv_obj_set_width(lbl_foot, UI_CONTENT_W - 300);
@@ -146,20 +178,44 @@ static void refresh(const fwupdate_info_t *i)
         ui_set_text(lbl_revert, revert_armed ? "Confirmer : appuyez encore" : "Module : version précédente");
     lv_obj_set_style_bg_color(btn_revert, revert_armed ? UI_COL_RED : UI_COL_BTN, 0);
 
+    /* Réseau à régler ou injoignable : seulement avec un module qui passe par celui de la maison */
+    bool net_missing = i->phase == FWUP_STARTING && i->lan_only && (i->no_wifi || i->wifi_failed);
+    show(btn_wifi, net_missing);
+
     switch (i->phase) {
     case FWUP_READY:
-        ui_set_text(lbl_net, i->ssid);
+        show(lbl_net, !i->lan_only);
+        show(lbl_pw, !i->lan_only);
+        show(lbl_lan, !i->lan_only);
         ui_set_text(lbl_key, i->key);
-        snprintf(buf, sizeof buf, "http://%s", i->ap_ip);
-        ui_set_text(lbl_url, buf);
-        if (i->lan_ip[0])
-            snprintf(buf, sizeof buf, "ou, depuis le Wi-Fi de la maison : http://%s", i->lan_ip);
-        else
-            buf[0] = 0;
-        ui_set_text(lbl_lan, buf);
+        if (i->lan_only) {
+            /* la page est sur le réseau de la maison : son adresse, puis la clé à lui donner */
+            snprintf(buf, sizeof buf, "1.  Sur un appareil relié au réseau « %s », ouvrez cette page :", ui_wf.ssid);
+            ui_set_text(lbl_s1, buf);
+            snprintf(buf, sizeof buf, "http://%s", i->lan_ip);
+            ui_set_text(lbl_url, buf);
+            lv_obj_set_pos(lbl_url, 32, 34);
+            ui_set_text(lbl_s2, "2.  Donnez-lui cette clé :");
+            lv_obj_set_pos(lbl_key, 32, 140);
+        } else {
+            ui_set_text(lbl_s1, "1.  Sur l'ordinateur ou le téléphone, rejoignez ce réseau Wi-Fi :");
+            ui_set_text(lbl_net, i->ssid);
+            lv_obj_set_pos(lbl_key, 480, 34);
+            ui_set_text(lbl_s2, "2.  Ouvrez cette page dans le navigateur :");
+            snprintf(buf, sizeof buf, "http://%s", i->ap_ip);
+            ui_set_text(lbl_url, buf);
+            lv_obj_set_pos(lbl_url, 32, 140);
+            if (i->lan_ip[0])
+                snprintf(buf, sizeof buf, "ou, depuis le Wi-Fi de la maison : http://%s", i->lan_ip);
+            else
+                buf[0] = 0;
+            ui_set_text(lbl_lan, buf);
+        }
         ui_set_text(lbl_step3, i->modem_trial
                     ? "3.  Nouvelle version du module à l'essai : rechargez la page, ou attendez qu'elle "
                       "retrouve le module. C'est ce qui la confirme ; sans cela l'ancienne revient."
+                    : i->lan_only ? "3.  Choisissez le fichier de la radio ou du module. La clé Radio France "
+                                    "du replay se colle dans la même page."
                     : "3.  Choisissez le fichier de la radio ou du module, et donnez le mot de passe "
                       "ci-dessus comme clé.");
         lv_obj_set_style_text_color(lbl_step3, i->modem_trial ? UI_COL_ACCENT : UI_COL_TEXT, 0);
@@ -179,16 +235,36 @@ static void refresh(const fwupdate_info_t *i)
         ui_set_text(lbl_hint, "Fermer cette fenêtre abandonne la mise à jour.");
         break;
     case FWUP_INSTALLING:
+        if (app_restart_unwelcome()) {
+            ui_set_text(lbl_state, "Tout est prêt : l'installation suivra");
+            ui_set_text(lbl_hint, "Un réveil, un rappel ou le minuteur est en cours : la radio redémarrera ensuite.");
+            break;
+        }
         ui_set_text(lbl_state, "Tout est prêt : installation…");
         ui_set_text(lbl_hint, "L'écran s'éteint une vingtaine de secondes, puis la radio revient en veille. "
                               "Ne la débranchez pas.");
         break;
     default:
-        ui_set_text(lbl_state, "Le module Wi-Fi démarre…");
-        ui_set_text(lbl_hint, lv_tick_elaps(waiting_since) > START_SLOW_MS
-                                  ? "Il ne répond pas. Fermez cette fenêtre et recommencez ; si rien ne change, "
-                                    "débranchez la radio une minute."
-                                  : "Le Bluetooth est coupé pendant la mise à jour.");
+        if (net_missing && i->no_wifi) {
+            ui_set_text(lbl_state, "Aucun réseau Wi-Fi n'est réglé");
+            ui_set_text(lbl_hint, "La page de la mise à jour s'ouvre par le réseau de la maison. Réglez-le : "
+                                  "la mise à jour reprendra ici.");
+        } else if (net_missing) {
+            snprintf(buf, sizeof buf, "Réseau « %s » injoignable", ui_wf.ssid);
+            ui_set_text(lbl_state, buf);
+            ui_set_text(lbl_hint, "Le module réessaie toutes les quinze secondes. Vérifiez la box, ou "
+                                  "choisissez un autre réseau.");
+        } else if (i->lan_only) {
+            snprintf(buf, sizeof buf, "Connexion au réseau « %s »…", ui_wf.ssid);
+            ui_set_text(lbl_state, buf);
+            ui_set_text(lbl_hint, "Le Bluetooth est coupé pendant la mise à jour.");
+        } else {
+            ui_set_text(lbl_state, "Le module Wi-Fi démarre…");
+            ui_set_text(lbl_hint, lv_tick_elaps(waiting_since) > START_SLOW_MS
+                                      ? "Il ne répond pas. Fermez cette fenêtre et recommencez ; si rien ne change, "
+                                        "débranchez la radio une minute."
+                                      : "Le Bluetooth est coupé pendant la mise à jour.");
+        }
         break;
     }
 

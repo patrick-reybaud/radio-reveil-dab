@@ -58,6 +58,8 @@ static void sanitize(settings_t *s)
     if (s->cpu_fast > 1) s->cpu_fast = 0;
     if (s->standby_mode > STANDBY_DEEP) s->standby_mode = STANDBY_CLOCK;
     if (s->standby_touch > 1) s->standby_touch = 0;
+    if (s->maj_manual > 1) s->maj_manual = 0;
+    if (s->maj_auto > 1) s->maj_auto = 0;
     for (int i = 0; i < ALARMS_MAX; i++) {
         alarm_t *a = &s->alarms[i];
         if (a->hh > 23) a->hh = 7;

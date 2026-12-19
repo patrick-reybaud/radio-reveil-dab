@@ -21,7 +21,7 @@ void ui_key(int key);
 
 /* Essais et captures : affiche un écran par son nom ("radio", "standby", "ringing",
  * "stations", "alarms", "alarm_edit", "settings", "settings_display", "settings_bt",
- * "settings_info", "bt_scan", "maj", "eq", "bruit", "replay", "scan", "presets", "timer"). Retourne false si le nom est inconnu. */
+ * "settings_info", "bt_scan", "maj", "eq", "bruit", "replay", "replay_find", "replay_favs", "scan", "presets", "timer"). Retourne false si le nom est inconnu. */
 bool ui_show_by_name(const char *name);
 
 #endif

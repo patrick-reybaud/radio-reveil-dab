@@ -27,8 +27,4 @@ menu "Liaison avec le radio-réveil"
         string "Nom Bluetooth du radio-réveil"
         default "Tuner 1975"
 
-    config BTLINK_UPDATE_SSID
-        string "Nom du point d'accès Wi-Fi en mode mise à jour"
-        default "Tuner-1975"
-
 endmenu

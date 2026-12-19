@@ -19,6 +19,9 @@ void link_hello(void);
 /* Envoie un événement texte à la radio (47 caractères au plus). Perdu si la file est pleine. */
 void link_event(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/* Reste-t-il `n` places dans la file des événements ? Pour envoyer une série sans en perdre. */
+bool link_event_room(unsigned n);
+
 /* La liaison est-elle établie, dans les deux sens ? */
 bool link_is_up(void);
 
