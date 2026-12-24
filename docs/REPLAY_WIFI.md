@@ -10,8 +10,9 @@ d'« ici », une touche **Replay** apparaît sous le programme. Elle ouvre les �
 plus récente d'abord ; les flèches remontent jusqu'à 30 jours. Toucher une ligne lance l'émission ;
 la touche à droite de la ligne montre les épisodes passés de cette émission, plus loin que 30 jours.
 
-Pendant l'écoute, l'écran radio montre l'émission, un curseur de position, −30 s, +30 s, la liste
-et « Revenir au direct ». La pause reste à sa place, et le joystick recule ou avance de 30 s. La
+Pendant l'écoute, l'écran radio montre l'émission, un curseur de position, −10 s, pause, +10 s (le
+même pas qu'en direct depuis la radio 0.10.0 ; c'était 30 s), la liste et « Revenir au direct ». Le
+joystick recule ou avance du même pas. La
 radio reste accordée : le direct revient aussitôt. Changer de station, se mettre en veille ou un
 réveil arrêtent le replay. Un téléphone qui joue passe devant ; le replay attend.
 
@@ -53,6 +54,19 @@ Mesuré le 19 décembre 2026 :
 | Même flux pour *Le Masque et la Plume*, *La Terre au carré*, *Grand bien vous fasse* | 50 sur 51, 87 sur 89 et 37 sur 38 en M4A |
 | Adresse de ce flux | absente de l'API (le champ `podcast` répond par une erreur) ; elle figure dans la page web de l'émission |
 | « Mon petit France Inter » | absente de l'API et du DAB+ ; flux en direct `icecast.radiofrance.fr/monpetitfranceinter-midfi.mp3` |
+
+Mesuré de nouveau le 24 décembre 2026, après la question « pourquoi un seul épisode » :
+
+| Demande | Résultat |
+|---|---|
+| *Affaires sensibles*, 100 dernières diffusions (deux mois) | **2** avec fichier MP3 (18 décembre, 27 novembre) ; les 20 premières, celles de la première page de la liste, n'en donnent qu'un |
+| Les 98 autres | `podcastEpisode` vide, `isStreamable` vrai, et l'adresse de la page web de l'épisode (`url`) |
+| Page web d'un épisode (388 Ko) | l'adresse du son y est, vers 12 Ko du début (`"contentUrl"` du bloc JSON-LD) : un seul fichier, en M4A |
+| Ce fichier | AAC LC, 48 kHz, stéréo, 192 kbit/s ; 79 Mo pour 54 min ; table des trames (`moov`, 625 Ko) en tête du fichier ; le serveur accepte les demandes par plage d'octets |
+
+Depuis la radio 0.10.0, la liste des épisodes dit combien de diffusions Radio France ne propose pas
+(« … ne propose à la réécoute que 1 des 20 diffusions parcourues »), au-dessus de la touche
+« Épisodes plus anciens ».
 
 Pour lire ces épisodes-là, il faudrait donc aller chercher l'adresse du flux dans la page de
 l'émission et lire du M4A : le décodeur AAC est déjà dans la radio (DAB+), pas la lecture du

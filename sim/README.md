@@ -28,7 +28,10 @@ simulé). Wi-Fi : `settings_wifi`, `wifi` (choix du réseau), `clavier`
 est là tout de suite). Recherche du replay : `replay_find` ; émissions favorites : `replay_favs`.
 Un doigt qui glisse : `SIM_TAP="300,300>300,120"` (`>` répétable ; `300,300+600` : il y reste
 600 ms ; `SIM_HOLD=1` : il reste posé pour la capture) ; avec `SIM_DEBUG=1`, la capture dit combien de
-sons de touche ont été joués.
+sons de touche ont été joués, le volume, et si l'ampli du haut-parleur serait allumé. La molette du
+volume se tourne ainsi : `SIM_TAP="620,36>680,36" SIM_HOLD=1` monte de vingt pas et laisse le niveau
+affiché. `SIM_REPOS=3000` (avec `SIM_DEBUG=1`) laisse ensuite l'écran tranquille trois secondes et
+compte ses redessins, qui doivent être nuls quand rien ne change ; `SIM_REPOS_ZONES=1` dit lesquels.
 
 Clavier : flèches = joystick (haut/bas volume, gauche/droite présélection), Entrée = pause /
 reprise (ou snooze), W = bouton Wakeup (Maj+W = appui long), R = déclencher le réveil 1,

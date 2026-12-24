@@ -8,6 +8,10 @@
 #define PRESETS_MAX 8
 #define ALARMS_MAX 4
 #define SETTINGS_BRIGHT_MIN 5     /* rétroéclairage minimal (%), comme DISPLAY_BRIGHTNESS_MIN */
+#define SETTINGS_VOLUME_MAX_MIN 10  /* plus petite valeur du « volume maximal » */
+/* Ampli du haut-parleur coupé à bas volume (réglage amp_cut) : seuil le plus haut, et « jamais » */
+#define SETTINGS_AMP_CUT_MAX 30
+#define SETTINGS_AMP_CUT_NEVER 255
 
 typedef enum { ALARM_SRC_STATION = 0, ALARM_SRC_TONE = 1 } alarm_source_t;
 /* Ce que fait l'écran quand on éteint la radio : il garde l'heure, ou il s'éteint */
@@ -52,7 +56,10 @@ typedef struct {
     uint16_t maj_tag;                   /* dernière version installée d'office, ou essayée (majauto.c) */
     uint8_t maj_auto;                   /* 1 = l'installer sans demander, en veille et le jour */
     uint8_t maj_tries;                  /* essais de cette version qui n'ont pas abouti */
-    uint8_t reserved[4];                /* futurs réglages sans nouvelle migration */
+    /* --- ajout de la version 0.10 --- */
+    uint8_t amp_cut;                    /* ampli coupé sous ce volume : 0 = d'origine (à zéro seulement),
+                                         * 1 à SETTINGS_AMP_CUT_MAX, ou SETTINGS_AMP_CUT_NEVER */
+    uint8_t reserved[3];                /* futurs réglages sans nouvelle migration */
 } settings_t;
 
 /* Taille de la version 1 du bloc : les champs v1 ne doivent jamais bouger */
@@ -62,8 +69,12 @@ _Static_assert(__builtin_offsetof(settings_t, timer_tone) == SETTINGS_V1_SIZE, "
 /* La version 2 du bloc garde sa taille : une version antérieure du micrologiciel, remise par un
  * retour en arrière, doit pouvoir le relire */
 _Static_assert(sizeof(settings_t) == 92, "settings_t : taille du bloc v2 modifiée");
-_Static_assert(__builtin_offsetof(settings_t, maj_manual) == 83 && __builtin_offsetof(settings_t, reserved) == 88,
+_Static_assert(__builtin_offsetof(settings_t, maj_manual) == 83 && __builtin_offsetof(settings_t, amp_cut) == 88,
                "settings_t : les ajouts ont changé de place");
+
+/* Volume le plus bas qui s'entend, d'après le réglage « ampli coupé sous le volume » : en dessous,
+ * le volume vaut 0 et l'ampli est éteint. 0 : l'ampli n'est jamais coupé pour cela. */
+uint8_t settings_volume_floor(const settings_t *s);
 
 void settings_init(void);           /* charge, ou valeurs par défaut */
 settings_t *settings_get(void);     /* modifiable en place, puis settings_save() */

@@ -220,10 +220,39 @@ void ui_style_dropdown(lv_obj_t *dd)
     lv_obj_set_style_bg_color(list, UI_COL_BTN_PR, LV_PART_SELECTED | LV_STATE_PRESSED);
 }
 
-void ui_set_text(lv_obj_t *label, const char *text)
+static bool local_color_is(lv_obj_t *obj, lv_style_prop_t prop, lv_color_t color)
 {
-    if (strcmp(lv_label_get_text(label), text) != 0)
-        lv_label_set_text(label, text);
+    lv_style_value_t v;
+    return lv_obj_get_local_style_prop(obj, prop, &v, 0) == LV_STYLE_RES_FOUND && lv_color_eq(v.color, color);
+}
+
+void ui_set_text_color(lv_obj_t *obj, lv_color_t color)
+{
+    if (!local_color_is(obj, LV_STYLE_TEXT_COLOR, color))
+        lv_obj_set_style_text_color(obj, color, 0);
+}
+
+void ui_set_bg_color(lv_obj_t *obj, lv_color_t color)
+{
+    if (!local_color_is(obj, LV_STYLE_BG_COLOR, color))
+        lv_obj_set_style_bg_color(obj, color, 0);
+}
+
+void ui_set_border_width(lv_obj_t *obj, int32_t width)
+{
+    lv_style_value_t v;
+    if (lv_obj_get_local_style_prop(obj, LV_STYLE_BORDER_WIDTH, &v, 0) != LV_STYLE_RES_FOUND || v.num != width)
+        lv_obj_set_style_border_width(obj, width, 0);
+}
+
+void ui_set_hidden(lv_obj_t *obj, bool hidden)
+{
+    if (hidden == lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN))
+        return;
+    if (hidden)
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* Croix d'un menu : retour à l'écran parent (accueil pour un menu principal) */
@@ -458,6 +487,26 @@ void ui_toast(const char *text)
     notif_end();
     snprintf(notif_text, sizeof notif_text, "%s", text);
     notif_show();
+    if (current == UI_SCR_RADIO)
+        ui_volume_refresh();    /* le niveau du volume, s'il est affiché, lui cède la place tout de suite */
+}
+
+bool ui_toast_active(void)
+{
+    return notif != NULL;
+}
+
+bool ui_toast_end(void)
+{
+    bool was = notif != NULL;
+    notif_end();
+    return was;
+}
+
+void ui_toast_again(void)
+{
+    if (!notif && notif_text[0])
+        notif_show();
 }
 
 /* --- Popups communs ------------------------------------------------------ */
@@ -849,14 +898,20 @@ void ui_key(int key)
     if (mode != APP_RADIO)
         return;
     switch (key) {
-    case UI_KEY_UP: app_volume_step(5); break;
-    case UI_KEY_DOWN: app_volume_step(-5); break;
+    case UI_KEY_UP:
+    case UI_KEY_DOWN: {
+        int delta = key == UI_KEY_UP ? 5 : -5;
+        bool moved = app_volume_step(delta);
+        if (current == UI_SCR_RADIO && !modal)
+            ui_volume_notify(delta, moved);     /* le niveau s'affiche, comme sous la molette */
+        break;
+    }
     case UI_KEY_LEFT:
     case UI_KEY_RIGHT: {
-        /* pendant un replay, le joystick recule ou avance de 30 s */
+        /* pendant un replay, le joystick recule ou avance du même pas que les touches */
         bool fwd = key == UI_KEY_RIGHT;
         if (replay_active())
-            replay_seek(fwd ? ui_rp.pos_s + 30 : ui_rp.pos_s > 30 ? ui_rp.pos_s - 30 : 0);
+            replay_seek(fwd ? ui_rp.pos_s + UI_JUMP_S : ui_rp.pos_s > UI_JUMP_S ? ui_rp.pos_s - UI_JUMP_S : 0);
         else
             app_preset_step(fwd ? 1 : -1);
         break;

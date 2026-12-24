@@ -192,7 +192,7 @@ void ui_bt_refresh_tab(void)
                  b->local_name[0] ? b->local_name : "Tuner 1975");
         ui_set_text(lbl_phone_hint, buf);
     }
-    lv_obj_set_style_text_color(lbl_phone, b->phone ? UI_COL_TEXT : UI_COL_DIM, 0);
+    ui_set_text_color(lbl_phone, b->phone ? UI_COL_TEXT : UI_COL_DIM);
 
     bool spk = b->speaker != BTCTL_SPK_NONE;
     if (b->speaker == BTCTL_SPK_ON)
@@ -205,14 +205,9 @@ void ui_bt_refresh_tab(void)
     else
         snprintf(buf, sizeof buf, "Aucune enceinte");
     ui_set_text(lbl_spk, buf);
-    lv_obj_set_style_text_color(lbl_spk, spk && b->speaker != BTCTL_SPK_WAIT ? UI_COL_TEXT : UI_COL_DIM, 0);
-    if (spk) {
-        lv_obj_add_flag(btn_search, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(btn_disc, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_remove_flag(btn_search, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(btn_disc, LV_OBJ_FLAG_HIDDEN);
-    }
+    ui_set_text_color(lbl_spk, spk && b->speaker != BTCTL_SPK_WAIT ? UI_COL_TEXT : UI_COL_DIM);
+    ui_set_hidden(btn_search, spk);
+    ui_set_hidden(btn_disc, !spk);
 }
 
 /* ---------------------------------------------------------------- notifications */

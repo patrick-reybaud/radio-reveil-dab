@@ -228,15 +228,13 @@ lv_obj_t *ui_timer_widget(lv_obj_t *parent, const lv_font_t *font, int32_t h)
 bool ui_timer_widget_refresh(lv_obj_t *w)
 {
     uint32_t left = app_timer_remaining_s();
-    if (!left) {
-        lv_obj_add_flag(w, LV_OBJ_FLAG_HIDDEN);
+    ui_set_hidden(w, !left);    /* appelée à chaque rafraîchissement : sans redessin si rien ne change */
+    if (!left)
         return false;
-    }
     char t[16], buf[32];
     fmt_left(t, sizeof t, left);
     snprintf(buf, sizeof buf, UI_SYM_TIMER "  %s", t);
     ui_set_text(lv_obj_get_child(lv_obj_get_child(w, 1), 0), buf);
-    lv_obj_remove_flag(w, LV_OBJ_FLAG_HIDDEN);
     return true;
 }
 

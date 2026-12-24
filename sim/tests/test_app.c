@@ -463,8 +463,110 @@ static void test_restart_unwelcome(void)
     s->night_from = 22, s->night_to = 7;
 }
 
+/* Volume, seuil de coupure de l'ampli, et ce qui allume le haut-parleur */
+static void test_volume(void)
+{
+    setup(1793079900);
+    settings_t *s = settings_get();
+    s->volume_max = 90;
+    app_radio_on();
+
+    /* D'origine : l'ampli n'est coupé qu'à zéro */
+    CHECK(s->amp_cut == 0 && settings_volume_floor(s) == 1);
+    app_set_volume(30);
+    CHECK(s->volume == 30 && fake_volume == 30 && !app_volume_cut());
+    CHECK(app_speaker_wanted(false, false) && app_click_volume() == 30);
+    CHECK(app_volume_step(-29) && s->volume == 1 && app_speaker_wanted(false, false));
+    CHECK(app_volume_step(-1) && s->volume == 0 && app_volume_cut());
+    CHECK(!app_speaker_wanted(false, false) && app_click_volume() == 0);
+    CHECK(!app_volume_step(-1) && s->volume == 0);           /* butée basse */
+    CHECK(app_volume_step(1) && s->volume == 1 && app_speaker_wanted(false, false));
+    /* butée haute : le volume maximal des réglages */
+    CHECK(app_volume_step(200) && s->volume == 90 && !app_volume_step(1) && !app_volume_step(5) && s->volume == 90);
+    app_set_volume(100);
+    CHECK(s->volume == 90 && fake_volume == 90);
+
+    /* Seuil à 12 : entre zéro et lui, pas de volume. On descend d'un pas à zéro, on remonte d'un pas au seuil */
+    s->amp_cut = 12;
+    app_set_volume(14);
+    CHECK(settings_volume_floor(s) == 12 && s->volume == 14 && !app_volume_cut());
+    CHECK(app_volume_step(-1) && app_volume_step(-1) && s->volume == 12 && !app_volume_cut());
+    CHECK(app_volume_step(-1) && s->volume == 0 && fake_volume == 0 && app_volume_cut());
+    CHECK(!app_speaker_wanted(false, false));
+    CHECK(app_volume_step(1) && s->volume == 12 && fake_volume == 12 && app_speaker_wanted(false, false));
+    CHECK(app_volume_step(-5) && s->volume == 0);             /* joystick : même cran */
+    CHECK(app_volume_step(5) && s->volume == 12);
+    CHECK(app_volume_step(5) && s->volume == 17);
+    /* en descendant par pas de cinq, on s'arrête au seuil avant de couper */
+    CHECK(app_volume_step(-5) && s->volume == 12 && !app_volume_cut());
+    CHECK(app_volume_step(5) && app_volume_step(-200) && s->volume == 12);
+    CHECK(app_volume_step(-5) && s->volume == 0 && app_volume_cut());
+    CHECK(app_volume_step(5) && app_volume_step(5) && s->volume == 17);
+    /* un volume demandé dans le vide va au plus proche */
+    app_set_volume(5);
+    CHECK(s->volume == 0);
+    app_set_volume(6);
+    CHECK(s->volume == 12);
+
+    /* Ampli coupé pour l'écoute : un réveil, le minuteur ou l'essai d'une sonnerie l'allument quand même */
+    app_set_volume(0);
+    CHECK(!app_speaker_wanted(false, false));
+    CHECK(app_speaker_wanted(true, false));                   /* essai d'une sonnerie dans les réglages */
+    app_timer_start(1);
+    fake_advance(3);
+    CHECK(app_timer_ringing() && app_speaker_wanted(false, false));
+    app_timer_dismiss();
+    CHECK(!app_speaker_wanted(false, false));
+    s->alarms[0].volume = 60;
+    app_ring_now(0);
+    CHECK(app_mode() == APP_RINGING && app_speaker_wanted(false, false) && fake_volume == 60);
+    /* le volume d'écoute changé pendant la sonnerie (doigt resté sur la molette) ne la fait pas taire */
+    app_volume_step(-1);
+    app_set_volume(0);
+    CHECK(fake_volume == 60 && s->volume == 0);
+    app_alarm_stop();
+    /* en veille : rien, sauf le téléphone qui joue, s'il y a du volume */
+    CHECK(app_mode() == APP_STANDBY && !app_speaker_wanted(false, false) && !app_speaker_wanted(false, true));
+    s->volume = 40;
+    CHECK(!app_speaker_wanted(false, false) && app_speaker_wanted(false, true));
+
+    /* « jamais » : l'ampli reste allumé à zéro, qui n'est plus qu'un silence ; les touches se taisent aussi */
+    app_radio_on();
+    s->amp_cut = SETTINGS_AMP_CUT_NEVER;
+    app_set_volume(3);
+    CHECK(settings_volume_floor(s) == 0 && s->volume == 3);
+    CHECK(app_volume_step(-5) && s->volume == 0 && !app_volume_cut() && app_speaker_wanted(false, false));
+    CHECK(app_click_volume() == 0 && !app_volume_step(-1));
+
+    /* Le seuil ne dépasse jamais le volume maximal : celui-ci reste toujours audible */
+    s->amp_cut = 30;
+    s->volume_max = 20;
+    app_set_volume(20);
+    CHECK(settings_volume_floor(s) == 20 && s->volume == 20 && !app_volume_cut());
+    CHECK(app_volume_step(-1) && s->volume == 0 && app_volume_step(1) && s->volume == 20);
+
+    /* Réglages relus après un redémarrage : un volume resté dans le vide remonte au seuil ; un seuil
+     * invalide redevient celui d'origine */
+    s->volume_max = 90;
+    s->amp_cut = 10;
+    s->volume = 4;
+    settings_save();
+    fake_advance(3);
+    settings_init();
+    CHECK(settings_get()->volume == 10 && settings_get()->amp_cut == 10);
+    settings_get()->amp_cut = 77;
+    settings_save();
+    fake_advance(3);
+    settings_init();
+    CHECK(settings_get()->amp_cut == 0);
+    settings_get()->amp_cut = 0;
+    app_set_volume(30);
+    app_standby();
+}
+
 int main(void)
 {
+    test_volume();
     test_restart_unwelcome();
     test_reboot_around_alarm();
     test_time_lost();

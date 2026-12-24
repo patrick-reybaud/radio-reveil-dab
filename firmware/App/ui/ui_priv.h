@@ -32,6 +32,7 @@ LV_FONT_DECLARE(ui_font_clock170)
 #define UI_CONTENT_W (UI_W - 2 * UI_PAD)
 #define UI_CONTENT_H (UI_H - UI_HEADER_H - 2 * UI_PAD)
 #define UI_PRESETS 6        /* présélections affichées (PRESETS_MAX en mémoire) */
+#define UI_JUMP_S 10        /* saut en arrière ou en avant, en direct comme en replay (touches, joystick) */
 
 #define UI_COL_BG       lv_color_hex(0x0A0D12)
 #define UI_COL_PANEL    lv_color_hex(0x151B23)
@@ -106,7 +107,16 @@ void ui_style_switch(lv_obj_t *sw);
 void ui_style_roller(lv_obj_t *roller, const lv_font_t *font);
 void ui_style_dropdown(lv_obj_t *dd);
 void ui_btn_set_checked_style(lv_obj_t *btn);
-void ui_set_text(lv_obj_t *label, const char *text);    /* sans redessin si inchangé */
+/* Texte d'un libellé, sans redessin s'il est inchangé, même coupé par « … » (ui_text.c) */
+void ui_set_text(lv_obj_t *label, const char *text);
+bool ui_label_text_is(lv_obj_t *label, const char *text);
+/* Couleurs et bordure posées à chaque rafraîchissement d'un écran : sans redessin si elles n'ont pas
+ * changé. Les fonctions de LVGL redessinent l'objet à chaque appel, même à valeur égale, et sur la
+ * carte chaque redessin envoie une image entière à la dalle. */
+void ui_set_text_color(lv_obj_t *obj, lv_color_t color);
+void ui_set_bg_color(lv_obj_t *obj, lv_color_t color);
+void ui_set_border_width(lv_obj_t *obj, int32_t width);
+void ui_set_hidden(lv_obj_t *obj, bool hidden);
 
 /* Fenêtre plein écran sur la couche supérieure (bandeau avec titre et croix) ; retourne la
  * zone de contenu, UI_CONTENT_W × UI_CONTENT_H. */
@@ -117,6 +127,9 @@ void ui_modal_close(void);
 bool ui_modal_closed_by_user(void);
 /* Notification brève, à la place réservée par l'écran affiché (en haut de l'écran sinon) */
 void ui_toast(const char *text);
+bool ui_toast_active(void);
+bool ui_toast_end(void);        /* la retire tout de suite ; false s'il n'y en avait pas */
+void ui_toast_again(void);      /* remontre la dernière, retirée avant d'avoir été lue */
 /* Réserve la place des notifications de l'écran scr : alignées dans parent, elles cachent
  * hide (s'il y en a un) pendant qu'elles sont affichées. */
 void ui_notif_slot(lv_obj_t *scr, lv_obj_t *parent, lv_obj_t *hide, lv_align_t align,
@@ -169,6 +182,12 @@ void ui_bt_refresh_tab(void);
 void ui_bt_scan_open(void);
 bool ui_bt_scan_shown(void);
 void ui_bt_tick(void);
+/* Volume de l'écran principal (ui_volume.c) : molette en haut à droite ; pendant qu'on la tourne, le
+ * niveau s'affiche à la place de `clock_zone`. ui_volume_notify : le volume vient d'être changé de
+ * `delta` autrement (joystick), `moved` faux s'il était en butée. */
+void ui_volume_create(lv_obj_t *scr, lv_obj_t *clock_zone);
+void ui_volume_refresh(void);
+void ui_volume_notify(int delta, bool moved);
 /* Égaliseur du haut-parleur (ui_eq.c) : fenêtre ouverte depuis Réglages › Son */
 void ui_eq_open(void);
 bool ui_eq_shown(void);

@@ -27,8 +27,9 @@ faite, ses huit remarques corrigées (voir plus bas). Ce qui reste à vérifier 
 - **Barre du bas** : « Effets » à la place de « Pause », puis Stations, **Réveils et Minuteur côte à
   côte**, Réglages. Quand un effet est en route, le bouton « Effets » passe à l'ambre et dit lequel
   (« Ambient », « Boucle », « Envers », « ×0,80 »).
-- **Replay** : la pause, qui était dans la barre du bas, est maintenant entre « −30 s » et
-  « +30 s », à la place des stations. Les trois touches du direct n'y sont pas affichées.
+- **Replay** : la pause, qui était dans la barre du bas, est maintenant entre « −10 s » et
+  « +10 s » (30 s jusqu'à la radio 0.9.0), à la place des stations. Les trois touches du direct n'y
+  sont pas affichées.
 - Le bouton « Replay » de la ligne du direct a pris le symbole de liste, pour ne pas être confondu
   avec le retour de 10 s.
 

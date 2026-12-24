@@ -104,11 +104,20 @@ void scr_standby_refresh(void)
                                                : "Heure inconnue : réglez l'heure dans les réglages");
     }
     ui_next_alarm_text(buf, sizeof(buf), true);
-    lv_obj_set_style_text_color(lbl_alarm, buf[0] ? UI_COL_DIM : UI_COL_FAINT, 0);
+    ui_set_text_color(lbl_alarm, buf[0] ? UI_COL_DIM : UI_COL_FAINT);
     ui_set_text(lbl_alarm, buf[0] ? buf : UI_SYM_BELL_OFF "  Aucun réveil");
 
-    if (ui_timer_widget_refresh(timer_w))
-        lv_obj_align(timer_w, LV_ALIGN_TOP_MID, 0, 322);   /* largeur variable : recentrer */
+    /* largeur variable : recentrer quand elle change (pas à chaque tour, l'écran se redessinerait) */
+    static int32_t timer_width;
+    if (ui_timer_widget_refresh(timer_w)) {
+        lv_obj_update_layout(timer_w);
+        if (lv_obj_get_width(timer_w) != timer_width) {
+            timer_width = lv_obj_get_width(timer_w);
+            lv_obj_align(timer_w, LV_ALIGN_TOP_MID, 0, 322);
+        }
+    } else {
+        timer_width = 0;
+    }
     if (!lv_obj_has_flag(bar, LV_OBJ_FLAG_HIDDEN) && (int32_t)(lv_tick_get() - menu_until) > 0)
         lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
 }

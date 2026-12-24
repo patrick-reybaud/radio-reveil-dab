@@ -41,8 +41,9 @@ uint32_t audio_out_overlay_level(void);
 void audio_out_overlay_flush(void);
 void audio_out_overlay_volume(uint8_t volume);
 
-/* Son de touche, mixé par-dessus le son en cours */
-void audio_out_click(void);
+/* Son de touche, mixé par-dessus le son en cours, au niveau du volume d'écoute donné (0..100, même
+ * courbe que audio_out_volume ; 0 : pas de son) */
+void audio_out_click(uint8_t volume);
 
 /* Recopie de ce qui est joué (enceinte Bluetooth) : `fn` reçoit, dans l'interruption DMA, chaque
  * bloc de trames stéréo à 48 kHz, sons superposés compris, sans le son des touches, avec un gain

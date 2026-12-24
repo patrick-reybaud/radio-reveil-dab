@@ -23,7 +23,7 @@ static lv_obj_t *sw_auto, *lbl_sync, *roll_d, *roll_mo, *roll_y, *roll_hh, *roll
 static lv_obj_t *sl_day, *sl_night, *lbl_day, *lbl_night, *lbl_nfrom, *lbl_nto, *btn_mode[2];
 static lv_obj_t *sw_touch, *lbl_touch;
 /* Son */
-static lv_obj_t *sl_vmax, *lbl_vmax, *sw_click, *dd_ttone, *lbl_eq;
+static lv_obj_t *sl_vmax, *lbl_vmax, *lbl_cut, *sw_click, *dd_ttone, *lbl_eq;
 /* Stations */
 static lv_obj_t *lbl_count;
 /* Diagnostic */
@@ -267,16 +267,56 @@ static void build_display(lv_obj_t *tab)
 
 /* --- Son ----------------------------------------------------------------- */
 
+static void cut_show(void);
+
 static void vmax_cb(lv_event_t *e)
 {
     settings_t *s = settings_get();
     s->volume_max = (uint8_t)lv_slider_get_value(lv_event_get_target_obj(e));
-    if (s->volume > s->volume_max)
-        app_set_volume(s->volume_max);
-    settings_save();
+    /* le volume en cours rentre sous la limite, et reste du bon côté du seuil de coupure de l'ampli,
+     * qui ne dépasse jamais cette limite */
+    app_set_volume(s->volume);
+    cut_show();
     char buf[40];
     snprintf(buf, sizeof(buf), "Volume maximal  %d", s->volume_max);
     lv_label_set_text(lbl_vmax, buf);
+}
+
+/* Seuil sous lequel l'ampli du haut-parleur est coupé : « jamais », puis 1 (à zéro seulement) à
+ * SETTINGS_AMP_CUT_MAX, de 1 en 1 jusqu'à 10 et de 5 en 5 ensuite */
+/* Le seuil affiché est celui qui s'applique : il ne dépasse jamais le volume maximal */
+static void cut_show(void)
+{
+    const settings_t *s = settings_get();
+    char buf[12];
+    if (s->amp_cut == SETTINGS_AMP_CUT_NEVER)
+        snprintf(buf, sizeof buf, "jamais");
+    else
+        snprintf(buf, sizeof buf, "%d", settings_volume_floor(s));
+    ui_set_text(lbl_cut, buf);
+}
+
+/* Volume d'écoute avant qu'on touche au seuil, et celui que le seuil lui a imposé : monter le seuil
+ * au-dessus du volume en cours coupe le son, le redescendre le rend tel qu'il était */
+static uint8_t cut_ref, cut_set;
+
+static void cut_cb(lv_event_t *e)
+{
+    settings_t *s = settings_get();
+    bool up = lv_event_get_user_data(e) != NULL;
+    if (s->volume != cut_set)
+        cut_ref = s->volume;        /* réglé ailleurs entre-temps (joystick) */
+    int v = settings_volume_floor(s);   /* 0 : jamais */
+    if (up)
+        v = v < 10 ? v + 1 : (v / 5 + 1) * 5;
+    else
+        v = v <= 10 ? v - 1 : (v - 1) / 5 * 5;
+    int max = s->volume_max < SETTINGS_AMP_CUT_MAX ? s->volume_max : SETTINGS_AMP_CUT_MAX;
+    v = v < 0 ? 0 : v > max ? max : v;
+    s->amp_cut = v ? (uint8_t)v : SETTINGS_AMP_CUT_NEVER;
+    app_set_volume(cut_ref < v ? 0 : cut_ref);
+    cut_set = s->volume;
+    cut_show();
 }
 
 static void click_cb(lv_event_t *e)
@@ -306,26 +346,42 @@ static void eq_cb(lv_event_t *e)
 
 static void build_sound(lv_obj_t *tab)
 {
-    sl_vmax = slider_row(tab, 0, &lbl_vmax, 10, 100, vmax_cb);
+    sl_vmax = slider_row(tab, 0, &lbl_vmax, SETTINGS_VOLUME_MAX_MIN, 100, vmax_cb);
     lv_obj_t *l = ui_label(tab, "Limite le volume d'écoute. Celui de chaque réveil se règle dans Réveils.",
                            &ui_font_16, UI_COL_FAINT);
-    lv_obj_set_pos(l, 0, 72);
+    lv_obj_set_pos(l, 0, 64);
+
+    /* Ampli coupé à bas volume : − seuil + */
+    l = ui_label(tab, "Ampli coupé sous le volume", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_pos(l, 0, 108);
+    lv_obj_t *b = ui_btn(tab, LV_SYMBOL_MINUS, &ui_font_20, cut_cb, NULL);
+    lv_obj_set_size(b, 52, 48);
+    lv_obj_set_pos(b, ROW_W - 188, 96);
+    lbl_cut = ui_label(tab, "", &ui_font_20, UI_COL_ACCENT);
+    lv_obj_set_width(lbl_cut, 84);
+    lv_obj_set_style_text_align(lbl_cut, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(lbl_cut, ROW_W - 136, 108);
+    b = ui_btn(tab, LV_SYMBOL_PLUS, &ui_font_20, cut_cb, (void *)(uintptr_t)1);
+    lv_obj_set_size(b, 52, 48);
+    lv_obj_set_pos(b, ROW_W - 52, 96);
+    l = ui_label(tab, "En dessous, le son se coupe et l'ampli s'éteint : plus de souffle.", &ui_font_16, UI_COL_FAINT);
+    lv_obj_set_pos(l, 0, 150);
 
     /* Égaliseur : le bouton ouvre sa fenêtre et rappelle le préréglage en cours */
-    lv_obj_t *b = ui_btn(tab, "", &ui_font_20, eq_cb, NULL);
-    lv_obj_set_size(b, ROW_W, 56);
-    lv_obj_set_pos(b, 0, 108);
+    b = ui_btn(tab, "", &ui_font_20, eq_cb, NULL);
+    lv_obj_set_size(b, ROW_W, 52);
+    lv_obj_set_pos(b, 0, 182);
     lbl_eq = lv_obj_get_child(b, 0);
 
     l = ui_label(tab, "Son des touches", &ui_font_20, UI_COL_TEXT);
-    lv_obj_set_pos(l, 0, 192);
+    lv_obj_set_pos(l, 0, 254);
     sw_click = lv_switch_create(tab);
     ui_style_switch(sw_click);
-    lv_obj_align(sw_click, LV_ALIGN_TOP_RIGHT, 0, 184);
+    lv_obj_align(sw_click, LV_ALIGN_TOP_RIGHT, 0, 246);
     lv_obj_add_event_cb(sw_click, click_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     l = ui_label(tab, "Sonnerie du minuteur", &ui_font_20, UI_COL_TEXT);
-    lv_obj_set_pos(l, 0, 260);
+    lv_obj_set_pos(l, 0, 312);
     static char opts[TONE_COUNT * 24];
     opts[0] = 0;
     for (int i = 0; i < TONE_COUNT; i++) {
@@ -336,11 +392,11 @@ static void build_sound(lv_obj_t *tab)
     ui_style_dropdown(dd_ttone);
     lv_dropdown_set_options(dd_ttone, opts);
     lv_obj_set_size(dd_ttone, 240, 52);
-    lv_obj_align(dd_ttone, LV_ALIGN_TOP_RIGHT, -66, 246);
+    lv_obj_align(dd_ttone, LV_ALIGN_TOP_RIGHT, -66, 298);
     lv_obj_add_event_cb(dd_ttone, ttone_cb, LV_EVENT_VALUE_CHANGED, NULL);
     b = ui_btn(tab, LV_SYMBOL_PLAY, &ui_font_20, ttone_listen_cb, NULL);
     lv_obj_set_size(b, 56, 52);
-    lv_obj_align(b, LV_ALIGN_TOP_RIGHT, 0, 246);
+    lv_obj_align(b, LV_ALIGN_TOP_RIGHT, 0, 298);
 }
 
 /* Libellé du bouton de l'égaliseur : préréglage, et les réglages qui s'en écartent */
@@ -444,7 +500,7 @@ static void refresh_info(void)
     bool is_new = ui_github_offer(offer, sizeof offer);
     snprintf(buf, sizeof(buf), LV_SYMBOL_REFRESH "  %s", is_new ? offer : "Mises à jour");
     ui_set_text(lbl_maj, buf);
-    lv_obj_set_style_text_color(lbl_maj, is_new ? UI_COL_ACCENT : UI_COL_TEXT, 0);
+    ui_set_text_color(lbl_maj, is_new ? UI_COL_ACCENT : UI_COL_TEXT);
 }
 
 /* --- Écran --------------------------------------------------------------- */
@@ -527,6 +583,8 @@ void scr_settings_enter(void)
     lv_slider_set_value(sl_night, s->bright_night, LV_ANIM_OFF);
     display_values();
     lv_slider_set_value(sl_vmax, s->volume_max, LV_ANIM_OFF);
+    cut_ref = cut_set = s->volume;
+    cut_show();
     lv_dropdown_set_selected(dd_ttone, s->timer_tone);
     if (s->key_click_off)
         lv_obj_remove_state(sw_click, LV_STATE_CHECKED);

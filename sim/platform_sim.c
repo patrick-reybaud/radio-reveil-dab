@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <time.h>
 
+#include "app.h"
 #include "clock.h"
 #include "platform.h"
 #include "sim.h"
@@ -72,6 +73,8 @@ unsigned sim_clicks;
 
 void platform_click(void)
 {
+    if (!app_click_volume())
+        return;             /* comme sur la carte : pas de son de touche à volume zéro */
     sim_clicks++;
     if (sim_verbose)
         printf("[ui] clic\n");

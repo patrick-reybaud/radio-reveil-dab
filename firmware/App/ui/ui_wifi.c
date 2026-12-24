@@ -445,14 +445,14 @@ void ui_wifi_refresh_tab(void)
             snprintf(buf, sizeof buf, "Enregistré. Le Wi-Fi ne s'allume que pour le replay et la mise à jour.");
         }
     }
-    lv_obj_set_style_text_color(lbl_name, ready && w->ssid[0] ? UI_COL_ACCENT : UI_COL_DIM, 0);
+    ui_set_text_color(lbl_name, ready && w->ssid[0] ? UI_COL_ACCENT : UI_COL_DIM);
     ui_set_text(lbl_state, buf);
-    lv_obj_set_style_text_color(lbl_state, col, 0);
+    ui_set_text_color(lbl_state, col);
 
     if (forget_armed && lv_tick_elaps(forget_armed) >= FORGET_CONFIRM_MS)
         forget_armed = 0;
     ui_set_text(lbl_forget, forget_armed ? "Confirmer : appuyez encore" : "Oublier ce réseau");
-    lv_obj_set_style_bg_color(btn_forget, forget_armed ? UI_COL_RED : UI_COL_BTN, 0);
+    ui_set_bg_color(btn_forget, forget_armed ? UI_COL_RED : UI_COL_BTN);
     enable(btn_choose, ready);
     enable(btn_test, ready && w->ssid[0] && !job_running());
     enable(btn_forget, ready && w->ssid[0] && !job_running());
@@ -462,7 +462,7 @@ void ui_wifi_refresh_tab(void)
     else
         snprintf(buf, sizeof buf, UI_SYM_KEY "  Clé Radio France : %s", w->rf_key ? "enregistrée" : "absente, pas de replay");
     ui_set_text(lbl_key, buf);
-    lv_obj_set_style_text_color(lbl_key, w->rf_key ? UI_COL_TEXT : UI_COL_ACCENT, 0);
+    ui_set_text_color(lbl_key, w->rf_key ? UI_COL_TEXT : UI_COL_ACCENT);
 }
 
 /* ---------------------------------------------------------------- suivi */

@@ -67,3 +67,8 @@ target_include_directories(test_app PRIVATE ${APP_INC})
 target_compile_options(test_app PRIVATE ${WARN})
 add_test(NAME app_alarms COMMAND test_app)
 add_test(NAME toucher COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_touch.py $<TARGET_FILE:radio_sim>)
+# Textes coupés par « … » : reconnus inchangés, pour ne pas redessiner l'écran sans raison
+add_executable(test_label tests/test_label.c ${APP}/ui/ui_text.c ${FONT_SRC})
+target_compile_options(test_label PRIVATE ${WARN})
+target_link_libraries(test_label PRIVATE lvgl)
+add_test(NAME textes_coupes COMMAND test_label)

@@ -1,5 +1,6 @@
-/* Écran principal, radio allumée : heure, station, programme, diaporama, différé (retour de 10 s,
- * pause, avance de 10 s), présélections et commandes. */
+/* Écran principal, radio allumée : heure, molette du volume (ui_volume.c), station, programme,
+ * diaporama, différé (retour de 10 s, pause, avance de 10 s), présélections et commandes. En replay,
+ * les mêmes sauts de 10 s (UI_JUMP_S). */
 #include <stdio.h>
 #include <string.h>
 
@@ -20,7 +21,6 @@
 #define TS_RIGHT_W 136       /* « DIRECT » ou « Replay », au bout de la ligne */
 #define TS_JUMP_W 66         /* −10 s et +10 s, de part et d'autre de la pause */
 #define TS_PAUSE_W 52
-#define TS_JUMP_S 10
 #define TS_KEYS_X (UI_W - UI_PAD - TS_RIGHT_W - 8 - 2 * TS_JUMP_W - TS_PAUSE_W - 12)
 #define TS_TEXT_W (TS_KEYS_X - 8 - INFO_X)   /* « • EN DIRECT » ou le retard, à gauche des trois touches */
 #define RP_TIME_W 88         /* temps écoulé et durée, de part et d'autre du curseur du replay */
@@ -35,7 +35,7 @@
 #define CMD_Y (DOCK_Y + 8)
 #define CMD_H 78
 
-static lv_obj_t *top_left, *lbl_clock, *lbl_date, *lbl_alarm, *timer_w, *bars[4], *slider_vol, *lbl_vol_icon;
+static lv_obj_t *top_left, *lbl_clock, *lbl_date, *lbl_alarm, *timer_w, *bars[4];
 static lv_obj_t *img_slide, *lbl_slide_ph, *pause_veil;
 static lv_obj_t *lbl_station, *lbl_sub, *lbl_artist, *lbl_title, *lbl_dls;
 static lv_obj_t *lbl_ts, *bar_ts, *btn_live;
@@ -61,11 +61,6 @@ static view_t view(void)
 static lv_image_dsc_t slide_dsc;
 static uint32_t shown_slide_seq = UINT32_MAX;
 static uint16_t shown_sid = 0xFFFF;
-
-static void vol_cb(lv_event_t *e)
-{
-    app_set_volume((uint8_t)lv_slider_get_value(lv_event_get_target_obj(e)));
-}
 
 static void preset_click_cb(lv_event_t *e)
 {
@@ -168,7 +163,7 @@ static void bt_radio_cb(lv_event_t *e)
     ui_toast(UI_SYM_TOWER "  Retour à la radio");
 }
 
-/* Replay : recule ou avance de 30 s */
+/* Replay : recule ou avance du même pas que le direct */
 static void rp_jump_cb(lv_event_t *e)
 {
     int d = (int)(intptr_t)lv_event_get_user_data(e);
@@ -274,14 +269,8 @@ lv_obj_t *scr_radio_create(void)
     lbl_bt = ui_label(scr, LV_SYMBOL_BLUETOOTH, &ui_font_20, UI_COL_DIM);
     lv_obj_set_pos(lbl_bt, 549, 26);
     lv_obj_add_flag(lbl_bt, LV_OBJ_FLAG_HIDDEN);
-    lbl_vol_icon = ui_label(scr, LV_SYMBOL_VOLUME_MAX, &ui_font_20, UI_COL_DIM);
-    lv_obj_set_pos(lbl_vol_icon, 572, 26);
-    slider_vol = lv_slider_create(scr);
-    ui_style_slider(slider_vol);
-    lv_obj_set_size(slider_vol, 180, 10);
-    lv_obj_set_pos(slider_vol, 604, 32);
-    lv_slider_set_range(slider_vol, 0, 100);
-    lv_obj_add_event_cb(slider_vol, vol_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    /* Volume : la molette, à droite ; pendant qu'on la tourne, le niveau prend la place de l'heure */
+    ui_volume_create(scr, top_left);
 
     lv_obj_t *line = lv_obj_create(scr);
     lv_obj_remove_style_all(line);
@@ -348,14 +337,14 @@ lv_obj_t *scr_radio_create(void)
     lv_obj_set_pos(bar_ts, INFO_X, TS_Y + 34);
     lv_obj_set_style_bg_color(bar_ts, UI_COL_LINE, LV_PART_MAIN);
     lv_obj_set_style_bg_color(bar_ts, UI_COL_ACCENT, LV_PART_INDICATOR);
-    btn_back = ui_btn(scr, UI_SYM_BACK10 " 10", &ui_font_20, jump_cb, (void *)(intptr_t)-TS_JUMP_S);
+    btn_back = ui_btn(scr, UI_SYM_BACK10 " 10", &ui_font_20, jump_cb, (void *)(intptr_t)-UI_JUMP_S);
     lv_obj_set_size(btn_back, TS_JUMP_W, TS_H);
     lv_obj_set_pos(btn_back, TS_KEYS_X, TS_Y);
     lv_obj_set_style_pad_hor(btn_back, 0, 0);
     btn_pause = ui_btn(scr, LV_SYMBOL_PAUSE, &ui_font_20, pause_cb, NULL);
     lv_obj_set_size(btn_pause, TS_PAUSE_W, TS_H);
     lv_obj_set_pos(btn_pause, TS_KEYS_X + TS_JUMP_W + 6, TS_Y);
-    btn_fwd = ui_btn(scr, "10 " UI_SYM_FWD10, &ui_font_20, jump_cb, (void *)(intptr_t)TS_JUMP_S);
+    btn_fwd = ui_btn(scr, "10 " UI_SYM_FWD10, &ui_font_20, jump_cb, (void *)(intptr_t)UI_JUMP_S);
     lv_obj_set_size(btn_fwd, TS_JUMP_W, TS_H);
     lv_obj_set_pos(btn_fwd, TS_KEYS_X + TS_JUMP_W + TS_PAUSE_W + 12, TS_Y);
     lv_obj_set_style_pad_hor(btn_fwd, 0, 0);
@@ -445,18 +434,19 @@ lv_obj_t *scr_radio_create(void)
     lv_obj_set_style_bg_color(rb, UI_COL_RED, 0);
     lv_obj_add_flag(bt_row, LV_OBJ_FLAG_HIDDEN);
 
-    /* Replay : −30 s, pause, +30 s, choix d'une autre émission, retour au direct */
+    /* Replay : −10 s, pause, +10 s comme en direct, choix d'une autre émission, retour au direct.
+     * Pour aller plus loin dans l'émission, le curseur de position. */
     rp_row = lv_obj_create(scr);
     lv_obj_remove_style_all(rp_row);
     lv_obj_set_size(rp_row, UI_W - 2 * UI_PAD, PRESET_H);
     lv_obj_set_pos(rp_row, UI_PAD, PRESET_Y);
     lv_obj_remove_flag(rp_row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *jb = ui_btn(rp_row, UI_SYM_BACK10 "  30 s", &ui_font_20, rp_jump_cb, (void *)(intptr_t)-30);
+    lv_obj_t *jb = ui_btn(rp_row, UI_SYM_BACK10 "  10 s", &ui_font_20, rp_jump_cb, (void *)(intptr_t)-UI_JUMP_S);
     lv_obj_set_size(jb, 116, PRESET_H);
     btn_rp_pause = ui_btn(rp_row, LV_SYMBOL_PAUSE, &ui_font_28, pause_cb, NULL);
     lv_obj_set_size(btn_rp_pause, 84, PRESET_H);
     lv_obj_set_pos(btn_rp_pause, 124, 0);
-    jb = ui_btn(rp_row, "30 s  " UI_SYM_FWD10, &ui_font_20, rp_jump_cb, (void *)(intptr_t)30);
+    jb = ui_btn(rp_row, "10 s  " UI_SYM_FWD10, &ui_font_20, rp_jump_cb, (void *)(intptr_t)UI_JUMP_S);
     lv_obj_set_size(jb, 116, PRESET_H);
     lv_obj_set_pos(jb, 216, 0);
     jb = ui_btn(rp_row, LV_SYMBOL_LIST "  Émissions", &ui_font_20, nav_cb, (void *)UI_SCR_REPLAY);
@@ -513,8 +503,8 @@ static void refresh_slide(void)
         shown_slide_seq = UINT32_MAX;
     }
     if (v != VIEW_RADIO) {
-        lv_obj_add_flag(img_slide, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(lbl_slide_ph, LV_OBJ_FLAG_HIDDEN);
+        ui_set_hidden(img_slide, true);
+        ui_set_hidden(lbl_slide_ph, false);
         return;
     }
     if (ui_rs.slide_seq == shown_slide_seq && ui_rs.sid == shown_sid)
@@ -550,7 +540,7 @@ static void refresh_signal(void)
     int level = !ok ? 0 : ui_rs.signal >= 85 ? 4 : ui_rs.signal >= 65 ? 3 : ui_rs.signal >= 40 ? 2 : 1;
     for (int i = 0; i < 4; i++) {
         lv_color_t c = i < level ? (level <= 1 ? UI_COL_RED : UI_COL_TEXT) : UI_COL_FAINT;
-        lv_obj_set_style_bg_color(bars[i], c, 0);
+        ui_set_bg_color(bars[i], c);
     }
 }
 
@@ -583,20 +573,18 @@ static void refresh_view(void)
     lv_obj_set_y(lbl_station, other ? TOP_H + 38 : TOP_H + 10);
     lv_obj_set_y(lbl_artist, bt ? TOP_H + 90 : TOP_H + 80);
     lv_obj_set_y(lbl_title, bt ? TOP_H + 128 : TOP_H + 114);
-    lv_obj_set_style_text_color(lbl_title, bt ? UI_COL_DIM : UI_COL_TEXT, 0);
+    ui_set_text_color(lbl_title, bt ? UI_COL_DIM : UI_COL_TEXT);
 }
 
 /* Icône du bandeau : grisée quand un appareil est seulement connecté, ambre quand du son passe */
 static void refresh_bt(void)
 {
     bool phone = ui_bt.phone, spk = ui_bt.speaker != BTCTL_SPK_NONE;
-    if (!phone && !spk) {
-        lv_obj_add_flag(lbl_bt, LV_OBJ_FLAG_HIDDEN);
+    ui_set_hidden(lbl_bt, !phone && !spk);
+    if (!phone && !spk)
         return;
-    }
-    lv_obj_remove_flag(lbl_bt, LV_OBJ_FLAG_HIDDEN);
     bool live = ui_bt.phone_playing || ui_bt.speaker == BTCTL_SPK_ON;
-    lv_obj_set_style_text_color(lbl_bt, live ? UI_COL_ACCENT : UI_COL_DIM, 0);
+    ui_set_text_color(lbl_bt, live ? UI_COL_ACCENT : UI_COL_DIM);
 }
 
 static void refresh_programme(void)
@@ -614,7 +602,7 @@ static void refresh_programme(void)
             snprintf(buf, sizeof(buf), LV_SYMBOL_BLUETOOTH "  %s", from);
         ui_set_text(lbl_sub, buf);
         ui_set_text(lbl_station, ui_bt.title[0] ? ui_bt.title : "Son du téléphone");
-        lv_obj_set_style_text_color(lbl_artist, UI_COL_ACCENT, 0);
+        ui_set_text_color(lbl_artist, UI_COL_ACCENT);
         ui_set_text(lbl_artist, ui_bt.artist);
         ui_set_text(lbl_title, ui_bt.album);
         ui_set_text(lbl_dls, "");
@@ -656,13 +644,13 @@ static void refresh_programme(void)
 
     if (r->state != RADIO_PLAYING) {
         ui_set_text(lbl_artist, r->sid || r->state == RADIO_ERROR ? ui_state_text(r->state) : "");
-        lv_obj_set_style_text_color(lbl_artist, r->state == RADIO_ERROR || r->state == RADIO_NO_SIGNAL
-                                    ? UI_COL_RED : UI_COL_DIM, 0);
+        ui_set_text_color(lbl_artist, r->state == RADIO_ERROR || r->state == RADIO_NO_SIGNAL
+                                    ? UI_COL_RED : UI_COL_DIM);
         ui_set_text(lbl_title, "");
         ui_set_text(lbl_dls, "");
         return;
     }
-    lv_obj_set_style_text_color(lbl_artist, UI_COL_ACCENT, 0);
+    ui_set_text_color(lbl_artist, UI_COL_ACCENT);
     if (r->artist[0] || r->title[0]) {
         ui_set_text(lbl_artist, r->artist);
         ui_set_text(lbl_title, r->title);
@@ -676,7 +664,7 @@ static void refresh_programme(void)
         ui_set_text(lbl_dls, r->dls);
     }
     lv_obj_set_y(lbl_dls, r->artist[0] || r->title[0] ? TOP_H + 176 : TOP_H + 100);
-    lv_obj_set_style_text_color(lbl_dls, r->artist[0] || r->title[0] ? UI_COL_DIM : UI_COL_TEXT, 0);
+    ui_set_text_color(lbl_dls, r->artist[0] || r->title[0] ? UI_COL_DIM : UI_COL_TEXT);
 }
 
 static void time_text(char *buf, size_t n, uint32_t s)
@@ -697,7 +685,7 @@ static void refresh_rp_position(bool on)
     set_visible(rp_dur, ready);
     if (!on)
         return;
-    lv_obj_set_style_text_color(lbl_ts, UI_COL_ACCENT, 0);
+    ui_set_text_color(lbl_ts, UI_COL_ACCENT);
     if (!ready) {
         ui_set_text(lbl_ts, ui_rp.state == REPLAY_STARTING ? "Chargement…" : "");
         return;
@@ -765,13 +753,13 @@ static void refresh_timeshift(void)
     } else if (late) {
         snprintf(buf, sizeof(buf), "−%02u:%02u", (unsigned)(r->delay_s / 60), (unsigned)(r->delay_s % 60));
         ui_set_text(lbl_ts, buf);
-        lv_obj_set_style_text_color(lbl_ts, UI_COL_ACCENT, 0);
+        ui_set_text_color(lbl_ts, UI_COL_ACCENT);
         uint32_t span = r->buffer_s ? r->buffer_s : 1;
         lv_bar_set_range(bar_ts, 0, (int32_t)span);
         lv_bar_set_value(bar_ts, (int32_t)(span - (r->delay_s < span ? r->delay_s : span)), LV_ANIM_OFF);
     } else {
         ui_set_text(lbl_ts, "• EN DIRECT");
-        lv_obj_set_style_text_color(lbl_ts, UI_COL_GREEN, 0);
+        ui_set_text_color(lbl_ts, UI_COL_GREEN);
     }
     set_enabled(btn_back, r->buffer_s > r->delay_s + 1);    /* il reste de quoi reculer */
     set_enabled(btn_fwd, late);                             /* rien devant le direct */
@@ -784,10 +772,7 @@ void scr_radio_refresh(void)
 {
     char buf[48];
     struct tm t;
-    if (ui_gh.radio_new || ui_gh.module_new)
-        lv_obj_remove_flag(dot_maj, LV_OBJ_FLAG_HIDDEN);
-    else
-        lv_obj_add_flag(dot_maj, LV_OBJ_FLAG_HIDDEN);
+    ui_set_hidden(dot_maj, !(ui_gh.radio_new || ui_gh.module_new));
     clock_now(&t);
     if (clock_is_set()) {
         snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
@@ -815,12 +800,7 @@ void scr_radio_refresh(void)
     refresh_bt();
     refresh_view();
     settings_t *s = settings_get();
-    if (!lv_obj_has_state(slider_vol, LV_STATE_PRESSED)) {
-        lv_slider_set_range(slider_vol, 0, s->volume_max);
-        lv_slider_set_value(slider_vol, s->volume, LV_ANIM_OFF);
-    }
-    ui_set_text(lbl_vol_icon, s->volume == 0 ? LV_SYMBOL_MUTE
-                : s->volume < 50 ? LV_SYMBOL_VOLUME_MID : LV_SYMBOL_VOLUME_MAX);
+    ui_volume_refresh();
 
     refresh_slide();
     refresh_programme();
@@ -833,9 +813,9 @@ void scr_radio_refresh(void)
             lv_obj_set_style_text_font(lbl_preset[i], preset_font(name, (UI_W - 2 * UI_PAD - (UI_PRESETS - 1) * 8) / UI_PRESETS - 12), 0);
             lv_label_set_text(lbl_preset[i], name);
         }
-        lv_obj_set_style_text_color(lbl_preset[i], st ? UI_COL_TEXT : UI_COL_FAINT, 0);
+        ui_set_text_color(lbl_preset[i], st ? UI_COL_TEXT : UI_COL_FAINT);
         bool cur = st && st->sid == ui_rs.sid;
-        lv_obj_set_style_border_width(btn_preset[i], cur ? 2 : 0, 0);
+        ui_set_border_width(btn_preset[i], cur ? 2 : 0);
     }
 
     uint32_t left = app_timer_remaining_s();
@@ -844,7 +824,7 @@ void scr_radio_refresh(void)
     else
         snprintf(buf, sizeof(buf), "Minuteur");
     ui_set_text(lbl_timer, buf);
-    lv_obj_set_style_text_color(btn_timer, left ? UI_COL_ACCENT : UI_COL_TEXT, 0);
+    ui_set_text_color(btn_timer, left ? UI_COL_ACCENT : UI_COL_TEXT);
 
     /* Effets : le nom de celui qui est en route, en ambre. Ils ne portent que sur la radio : pas
      * de fenêtre pendant l'écoute du téléphone ou d'un replay. Sans réception, elle reste accessible
@@ -852,6 +832,6 @@ void scr_radio_refresh(void)
     ui_fx_label(buf, sizeof(buf));
     bool fx_set = buf[0] != 0;
     ui_set_text(lbl_fx, fx_set ? buf : "Effets");
-    lv_obj_set_style_text_color(btn_fx, fx_set ? UI_COL_ACCENT : UI_COL_TEXT, 0);
+    ui_set_text_color(btn_fx, fx_set ? UI_COL_ACCENT : UI_COL_TEXT);
     set_enabled(btn_fx, view() == VIEW_RADIO && (fx_set || ui_rs.state == RADIO_PLAYING));
 }

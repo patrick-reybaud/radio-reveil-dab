@@ -332,6 +332,18 @@ static void build_foot(view_t *v, const replay_list_t *l)
         }
         if (l->more)
             action = "Épisodes plus anciens";
+        if (v->show && l->hidden) {
+            /* Radio France garde beaucoup d'émissions pour son application : sans ce compte, une liste
+             * d'un seul épisode a l'air d'une panne. La touche, dessous, va chercher plus loin. */
+            if (l->count)
+                snprintf(buf, sizeof buf, "Radio France ne propose à la réécoute que %u des %u diffusions parcourues.",
+                         l->count, l->count + l->hidden);
+            else
+                snprintf(buf, sizeof buf, "Radio France ne propose à la réécoute aucune des %u diffusions parcourues.",
+                         l->hidden);
+            text = buf;
+        } else if (l->more)
+            ;
         else if (!l->count)
             text = v->show ? "Aucun épisode proposé à la réécoute." : "Aucune émission à réécouter ce jour-là.";
         else if (!v->show && day == 0)

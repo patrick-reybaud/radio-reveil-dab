@@ -154,9 +154,14 @@ Drivers/             HAL, CMSIS, BSP de la carte (copiés du package STM32Cube H
   ensuite. Essai : `sim/tests/test_touch.py`. Le
   tactile est lu toutes les 10 ms, l'I2C4 tourne à 400 kHz, et la tâche radio attend l'USB sur
   notification d'interruption au lieu de boucler. Un son de touche (désactivable dans Réglages ›
-  Son) est mixé dans la sortie audio dès l'appui (au relâchement dans une liste qui défile ou sur une
+  Son ; son niveau suit le volume d'écoute, `audio_out_click`) est mixé dans la sortie audio dès l'appui (au relâchement dans une liste qui défile ou sur une
   molette), seulement sur les boutons, commandes et objets
   marqués `UI_FLAG_CLICK_ZONE` (rangées, cartes) : pas sur le fond d'un écran ni d'une fenêtre.
+- **Rien ne se redessine au repos** : chaque rafraîchissement de LVGL envoie une image entière à la
+  dalle. Les fonctions de LVGL redessinent l'objet à chaque appel, même à valeur égale ; ce qu'un
+  écran repose à chaque tour passe donc par `ui_set_text` (qui reconnaît aussi un texte coupé par
+  « … », `App/ui/ui_text.c`), `ui_set_text_color`, `ui_set_bg_color`, `ui_set_border_width` et
+  `ui_set_hidden`. Essais : `sim/tests/test_label.c`, et les cas « repos » de `sim/tests/test_touch.py`.
 - **Notifications** (`ui_toast`) : chaque écran leur réserve une place (`ui_notif_slot`) où elles
   remplacent l'heure (radio), le titre (menus) ou s'insèrent entre l'heure et la date (veille).
 - **Fin du minuteur** : réveil dessiné à la main (`LV_EVENT_DRAW_MAIN`, lignes et arcs) dont le

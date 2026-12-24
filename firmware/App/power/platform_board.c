@@ -74,7 +74,7 @@ const char *platform_version_number(void)
 
 void platform_click(void)
 {
-    audio_out_click();
+    audio_out_click(app_click_volume());
 }
 
 void platform_cpu_info(uint16_t *mhz, uint8_t *load)
@@ -109,7 +109,8 @@ void platform_cpu_fast(bool fast)
 /* Ampli du haut-parleur : allumé quand le poste doit se faire entendre, éteint en veille. « Radio
  * allumée » ne suffit pas : en veille, un réveil ou le minuteur qui sonnent, l'essai d'une sonnerie
  * dans les réglages et le téléphone qui joue doivent s'entendre aussi. Pendant le pré-démarrage
- * d'un réveil (radio lancée en sourdine 90 s avant), il reste éteint. */
+ * d'un réveil (radio lancée en sourdine 90 s avant), il reste éteint. Il l'est aussi, radio allumée,
+ * quand le volume d'écoute est sous le seuil des réglages (app_speaker_wanted). */
 static int8_t amp_forced = -1;      /* console : -1 automatique, 0 éteint, 1 allumé */
 
 void platform_amp_force(int mode)
@@ -150,8 +151,7 @@ void platform_amp_poll(void)
     } else {
         btctl_status_t bt;
         btctl_get(&bt);
-        want = app_mode() != APP_STANDBY || app_timer_ringing() || radio_tone_active() ||
-               (bt.phone && bt.phone_playing);
+        want = app_speaker_wanted(radio_tone_active(), bt.phone && bt.phone_playing);
     }
     audio_out_amp_poll(want);
 }

@@ -38,12 +38,15 @@ static float integ;
 static bool running;
 static volatile bool want_on = true;   /* état voulu par audio_out_power() */
 
-/* Son de touche : « tic » de 12 ms à 2 kHz amorti, mixé par-dessus la sortie, à niveau fixe
- * (crête CLICK_AMPL ≈ -30 dBFS : discret, mais audible même radio au minimum) */
+/* Son de touche : « tic » de 12 ms à 2 kHz amorti, mixé par-dessus la sortie. Son niveau suit le
+ * volume d'écoute, avec la même courbe : il garde la même place par rapport à la radio, discret à
+ * bas volume, encore audible quand elle joue fort. Crête CLICK_AMPL (-10 dBFS) au volume 100, soit
+ * une dizaine de décibels au-dessus du niveau moyen d'une émission. */
 #define CLICK_FRAMES 576
-#define CLICK_AMPL 1100.0f
+#define CLICK_AMPL 10000.0f
 static int16_t click_wave[CLICK_FRAMES];
 static volatile uint32_t click_pos = CLICK_FRAMES;
+static volatile int32_t click_gain;     /* Q15, fixé au départ de chaque son */
 
 /* Recopie vers l'enceinte Bluetooth et silence du haut-parleur du poste (btspk.c, btctl.c).
  * La recopie a son propre gain, plus doux que celui du haut-parleur : l'enceinte a son volume à
@@ -157,10 +160,13 @@ static void fill(int16_t *dst)
     tap_gain_cur = tgt;
     if (fn && n < DMA_FRAMES)
         memset(&tap_buf[2 * n], 0, (DMA_FRAMES - n) * 4);
-    /* mixage du son de touche (après le volume : audible même radio au minimum) */
+    /* mixage du son de touche, à son propre niveau (celui de l'écoute, donné par audio_out_click :
+     * il s'entend aussi radio en pause, en veille ou pendant un fondu) */
     uint32_t cp = click_pos;
+    int32_t cg = click_gain;
     for (uint32_t i = 0; i < n && cp < CLICK_FRAMES; i++, cp++) {
-        int32_t l = dst[2 * i] + click_wave[cp], r = dst[2 * i + 1] + click_wave[cp];
+        int32_t c = (click_wave[cp] * cg) >> 15;
+        int32_t l = dst[2 * i] + c, r = dst[2 * i + 1] + c;
         dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
         dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
     }
@@ -169,7 +175,7 @@ static void fill(int16_t *dst)
         if (had_data)
             underruns++;   /* le flux s'est tari : coupure audible */
         for (uint32_t i = n; i < DMA_FRAMES && cp < CLICK_FRAMES; i++, cp++)
-            dst[2 * i] = dst[2 * i + 1] = click_wave[cp];
+            dst[2 * i] = dst[2 * i + 1] = (int16_t)((click_wave[cp] * cg) >> 15);
     }
     click_pos = cp;
     had_data = n == DMA_FRAMES;
@@ -340,8 +346,13 @@ void audio_out_overlay_volume(uint8_t volume)
     ov_gain = volume_gain(volume);
 }
 
-void audio_out_click(void)
+void audio_out_click(uint8_t volume)
 {
+    /* Volume d'écoute à zéro, ou sous le seuil où l'ampli est coupé : pas de son, et l'ampli n'est
+     * pas rallumé pour rien */
+    if (!volume)
+        return;
+    click_gain = volume_gain(volume);
     click_pos = 0;
     /* Poste en veille, ampli éteint : cette touche le rallume (elle-même ne s'entend pas, il met
      * 0,3 s à démarrer), les suivantes s'entendent */

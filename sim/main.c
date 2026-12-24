@@ -91,10 +91,22 @@ static void tap_read(lv_indev_t *indev, lv_indev_data_t *data)
     data->state = tap_state;
 }
 
+static unsigned redraws;         /* rafraîchissements de l'écran : sur la carte, chacun envoie une image à la dalle */
+static bool redraw_trace;        /* dire quelles zones sont redessinées */
+
+static void invalidate_cb(lv_event_t *e)
+{
+    const lv_area_t *a = lv_event_get_param(e);
+    if (redraw_trace)
+        fprintf(stderr, "zone redessinée : x %d à %d, y %d à %d\n", (int)a->x1, (int)a->x2, (int)a->y1, (int)a->y2);
+}
+
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
     (void)a;
     (void)px;
+    if (lv_display_flush_is_last(d))
+        redraws++;
     lv_display_flush_ready(d);
 }
 
@@ -138,6 +150,7 @@ static int screenshot(const char *name, const char *path)
     lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(d, fb, NULL, sizeof(fb), LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(d, flush_cb);
+    lv_display_add_event_cb(d, invalidate_cb, LV_EVENT_INVALIDATE_AREA, NULL);
     lv_indev_t *touch = lv_indev_create();
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, tap_read);
@@ -249,11 +262,20 @@ static int screenshot(const char *name, const char *path)
         fprintf(stderr, "état %d pause %d retard %u signal %u sid %04X\n", rs.state, rs.paused,
                 (unsigned)rs.delay_s, rs.signal, rs.sid);
         fprintf(stderr, "sons de touche : %u\n", sim_clicks);
+        /* SIM_REPOS=<ms> : l'écran est laissé tranquille ce temps-là, et ne doit pas se redessiner */
+        unsigned rest = getenv("SIM_REPOS") ? (unsigned)atoi(getenv("SIM_REPOS")) : 0;
+        redraws = 0;
+        redraw_trace = rest && getenv("SIM_REPOS_ZONES");
+        if (rest)
+            run_for(rest);
+        redraw_trace = false;
         /* pour tests/test_touch.py */
         const settings_t *s = settings_get();
-        fprintf(stderr, "toucher : ecran=%d fenetre=%d mode=%d sons=%u sid=%04X presel3=%04X sonnerie=%u reveil1=%d volume=%u muet=%u\n",
+        fprintf(stderr, "toucher : ecran=%d fenetre=%d mode=%d sons=%u sid=%04X presel3=%04X sonnerie=%u reveil1=%d volume=%u muet=%u "
+                "ampli=%d seuil=%u redessins=%u\n",
                 ui_current(), (int)lv_obj_get_child_count(lv_layer_top()), app_mode(), sim_clicks, rs.sid, s->presets[2],
-                s->timer_tone, s->alarms[0].on, s->volume, s->key_click_off);
+                s->timer_tone, s->alarms[0].on, s->volume, s->key_click_off, app_speaker_wanted(false, false), s->amp_cut,
+                redraws);
     }
     lv_refr_now(d);
     return save_png(path);

@@ -38,12 +38,25 @@ void settings_defaults(settings_t *s)
     s->timer_tone = TONE_CHIME;
 }
 
+uint8_t settings_volume_floor(const settings_t *s)
+{
+    if (s->amp_cut == SETTINGS_AMP_CUT_NEVER)
+        return 0;
+    uint8_t f = s->amp_cut ? s->amp_cut : 1;
+    return f > s->volume_max ? s->volume_max : f;   /* le volume maximal reste toujours audible */
+}
+
 static void sanitize(settings_t *s)
 {
-    if (s->volume_max < 10 || s->volume_max > 100)
+    if (s->volume_max < SETTINGS_VOLUME_MAX_MIN || s->volume_max > 100)
         s->volume_max = 100;
     if (s->volume > s->volume_max)
         s->volume = s->volume_max;
+    if (s->amp_cut > SETTINGS_AMP_CUT_MAX && s->amp_cut != SETTINGS_AMP_CUT_NEVER)
+        s->amp_cut = 0;
+    /* entre zéro et le seuil, il n'y a pas de volume : l'ampli y serait coupé */
+    if (s->volume && s->volume < settings_volume_floor(s))
+        s->volume = settings_volume_floor(s);
     if (s->night_from > 23) s->night_from = 22;
     if (s->night_to > 23) s->night_to = 7;
     if (s->bright_day > 100) s->bright_day = 100;

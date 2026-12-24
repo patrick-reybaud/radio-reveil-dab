@@ -45,9 +45,18 @@ void app_play_preset(int n);
 void app_preset_step(int dir);      /* joystick gauche/droite */
 void app_play_station(uint16_t sid);    /* allume la radio si besoin et mémorise last_sid */
 
-/* Volume d'écoute (borné par volume_max, mémorisé). */
+/* Volume d'écoute (borné par volume_max, mémorisé). Sous le seuil du réglage « ampli coupé sous le
+ * volume » (settings_volume_floor), il n'y a que zéro : l'ampli est alors éteint. */
 void app_set_volume(uint8_t volume);
-void app_volume_step(int delta);    /* joystick haut/bas */
+/* Molette de l'écran, joystick haut/bas. Retourne false si le volume était déjà en butée. */
+bool app_volume_step(int delta);
+/* Le volume d'écoute est sous le seuil : rien à entendre, l'ampli peut être coupé */
+bool app_volume_cut(void);
+/* Le haut-parleur a-t-il quelque chose à jouer ? C'est ce qui allume son ampli. `tone_active` : une
+ * sonnerie joue (réveil, minuteur, essai) ; `phone_playing` : le téléphone envoie du son. */
+bool app_speaker_wanted(bool tone_active, bool phone_playing);
+/* Volume des sons de touche : celui de l'écoute, 0 quand elle est coupée */
+uint8_t app_click_volume(void);
 
 /* Déclenche immédiatement le réveil index (essais, simulateur). */
 void app_ring_now(int index);

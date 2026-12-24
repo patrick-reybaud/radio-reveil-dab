@@ -14,8 +14,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 RADIO, STANDBY, RINGING, STATIONS, ALARMS, ALARM_EDIT, SETTINGS, SCAN, REPLAY, EPISODES = range(10)
+REPOS = dict(SIM_REPOS="2000")    # après les gestes, l'écran est laissé tranquille ce temps-là (ms)
 
-# (ce qu'on vérifie, écran de départ, trajet du doigt, résultat attendu)
+# (ce qu'on vérifie, écran de départ, trajet du doigt, résultat attendu[, variables du simulateur en plus])
 CASES = [
     ("bouton : appui franc", "radio", "709,432", dict(ecran=SETTINGS, sons=1)),
     ("bouton : le doigt sort", "radio", "709,432>709,250", dict(ecran=RADIO)),
@@ -27,17 +28,36 @@ CASES = [
     ("présélection : le doigt sort", "radio", "334,340+60>334,260", dict(sid="F201")),
     ("présélection : appui long", "radio", "334,340+600", dict(presel3="F201", sid="F201")),
     ("présélection : sort et reste posé", "radio", "334,340>334,200+600", dict(presel3="F202", sid="F201")),
-    ("curseur : suivi hors de sa barre", "radio", "664,37>740,200", dict(volume=range(60, 91))),
+    # Molette du volume : 3 points de course par pas, d'où que parte le doigt ; départ à 30, maximum 90
+    ("molette : un toucher ne change rien", "radio", "700,36", dict(volume=30, sons=0)),
+    ("molette : un doigt qui tremble ne change rien", "radio", "700,36>704,38>699,35>703,36", dict(volume=30)),
+    ("molette : vers la droite, le son monte", "radio", "620,36>680,36", dict(volume=50, sons=0)),
+    ("molette : vers la gauche, il baisse", "radio", "760,36>700,36", dict(volume=10)),
+    ("molette : même geste, autre départ", "radio", "600,50>660,20", dict(volume=50)),
+    ("molette : suivie hors de sa zone", "radio", "664,37>740,200", dict(volume=range(54, 57))),
+    ("molette : aller et retour", "radio", "620,36>710,36>650,36", dict(volume=40)),
+    ("molette : butée haute", "radio", "600,36>795,36;600,36>795,36", dict(volume=90, ampli=1)),
+    ("molette : après la butée, le retour répond aussitôt", "radio", "600,36>795,36;600,36>795,36+120>780,36", dict(volume=85)),
+    ("molette : avant le cran, l'ampli reste", "radio", "780,36>693,36>685,36", dict(volume=1, ampli=1)),
+    ("molette : le cran franchi, ampli coupé", "radio", "780,36>693,36>675,36", dict(volume=0, ampli=0)),
+    ("molette : butée basse", "radio", "780,36>580,36;780,36>580,36", dict(volume=0, ampli=0)),
+    ("molette : remonter de peu ne rallume pas", "radio", "780,36>675,36;600,36>610,36", dict(volume=0, ampli=0)),
+    ("molette : remonter franchit le cran", "radio", "780,36>675,36;600,36>620,36", dict(volume=3, ampli=1)),
+    ("molette à zéro : les touches se taisent", "radio", "780,36>580,36;709,432", dict(ecran=SETTINGS, sons=0, volume=0)),
+    ("réglage du seuil : plus", "settings_sound", "750,208;750,208;750,208", dict(seuil=4, volume=30)),
+    # 30 → seuil 35 refusé (30 au plus) ; à 30 le volume 30 reste audible ; un volume plus bas serait coupé
+    ("réglage du seuil : au plus haut", "settings_sound", ";".join(["750,208"] * 16), dict(seuil=30, volume=30, ampli=1)),
+    ("réglage du seuil : moins, jamais", "settings_sound", "614,208", dict(seuil=255)),
     ("croix d'une fenêtre : appui franc", "fx", "764,32", dict(fenetre=0)),
     ("croix d'une fenêtre : le doigt sort", "fx", "764,32>500,390", dict(fenetre=1)),
-    ("interrupteur : appui franc", "settings_sound", "740,292", dict(muet=1)),
-    ("interrupteur : glissé en travers", "settings_sound", "760,292>650,292", dict(muet=1)),
-    ("interrupteur : le doigt sort", "settings_sound", "740,292>740,430", dict(muet=0)),
-    ("menu déroulant : option choisie", "settings_sound", "590,360;560,300", dict(sonnerie=4)),
-    ("menu déroulant : d'une option à l'autre", "settings_sound", "590,360;560,300>560,171", dict(sonnerie=1)),
-    ("menu déroulant : le doigt sort de la liste", "settings_sound", "590,360;560,300>250,300", dict(sonnerie=3)),
-    ("menu déroulant : ouverture annulée", "settings_sound", "590,360>300,440;560,300", dict(sonnerie=3)),
-    ("onglet : le doigt sort", "settings", "90,213>500,440;590,360;560,300", dict(sonnerie=3)),
+    ("interrupteur : appui franc", "settings_sound", "740,354", dict(muet=1)),
+    ("interrupteur : glissé en travers", "settings_sound", "760,354>650,354", dict(muet=1)),
+    ("interrupteur : le doigt sort", "settings_sound", "740,354>740,470", dict(muet=0)),
+    ("menu déroulant : option choisie", "settings_sound", "590,412;560,352", dict(sonnerie=4)),
+    ("menu déroulant : d'une option à l'autre", "settings_sound", "590,412;560,352>560,223", dict(sonnerie=1)),
+    ("menu déroulant : le doigt sort de la liste", "settings_sound", "590,412;560,352>250,352", dict(sonnerie=3)),
+    ("menu déroulant : ouverture annulée", "settings_sound", "590,412>300,470;560,352", dict(sonnerie=3)),
+    ("onglet : le doigt sort", "settings", "90,213>500,440;590,412;560,352", dict(sonnerie=3)),
     ("liste : choix", "stations", "300,200", dict(ecran=RADIO, sons=1)),
     ("liste : choix, le doigt dérive", "stations", "300,200>340,203", dict(ecran=RADIO, sons=1)),
     ("bouton : appui long, puis le doigt sort", "radio", "709,432+600>709,250", dict(ecran=RADIO)),
@@ -52,13 +72,24 @@ CASES = [
     ("sonnerie : snooze", "ringing", "400,200>300,260", dict(mode=1)),
     ("sonnerie : de snooze à arrêter", "ringing", "400,250>400,430", dict(mode=2)),
     ("veille : le fond montre les menus", "standby", "400,200>600,250;708,432", dict(ecran=SETTINGS)),
+    # Écran laissé tranquille deux secondes : il ne doit pas se redessiner (sur la carte, chaque redessin
+    # envoie une image entière à la dalle). Avant la radio 0.10.0, 38 redessins dans la plupart de ces cas.
+    ("repos : radio en direct, titre coupé par « … »", "radio", "", dict(redessins=range(0, 4)), REPOS),
+    ("repos : après un tour de molette", "radio", "620,36>680,36+1200", dict(volume=50, redessins=range(0, 5)), REPOS),
+    ("repos : enceinte Bluetooth reliée", "radio", "", dict(redessins=range(0, 4)), dict(REPOS, SIM_BT="speaker")),
+    ("repos : téléphone qui joue", "radio", "", dict(redessins=range(0, 4)), dict(REPOS, SIM_BT="phone")),
+    ("repos : nouvelle version annoncée", "radio", "", dict(redessins=range(0, 4)), dict(REPOS, SIM_GITHUB="nouvelle")),
+    ("repos : replay en écoute", "radio", "", dict(redessins=range(0, 6)), dict(REPOS, SIM_REPLAY="play")),
+    ("repos : minuteur en marche", "radio", "", dict(redessins=range(0, 5)), dict(REPOS, SIM_TIMER="600")),
+    ("repos : horloge de veille", "standby", "", dict(redessins=range(0, 3)), REPOS),
+    ("repos : veille, minuteur en marche", "standby", "", dict(redessins=range(0, 5)), dict(REPOS, SIM_TIMER="600")),
 ]
 
 
 def run(sim, case):
-    name, screen, path, want = case
+    name, screen, path, want, *more = case
     with tempfile.TemporaryDirectory() as d:
-        env = dict(os.environ, SIM_DEBUG="1", SIM_SID="F201", SIM_LIVE="1", SIM_TAP=path, RADIO_SIM_DIR=d)
+        env = dict(os.environ, SIM_DEBUG="1", SIM_SID="F201", SIM_LIVE="1", SIM_TAP=path, RADIO_SIM_DIR=d, **(more[0] if more else {}))
         r = subprocess.run([sim, "--screenshot", screen, os.path.join(d, "f.png")], env=env, timeout=60,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     m = re.search(r"^toucher : (.*)$", r.stderr, re.M)

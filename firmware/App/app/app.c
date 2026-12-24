@@ -644,21 +644,58 @@ void app_preset_step(int dir)
     }
 }
 
+/* Entre zéro et le seuil de coupure de l'ampli, il n'y a pas de volume : on est soit au seuil, soit
+ * à zéro, ampli coupé, comme sur un potentiomètre à interrupteur. */
 void app_set_volume(uint8_t volume)
 {
     settings_t *s = settings_get();
+    uint8_t floor = settings_volume_floor(s);
     if (volume > s->volume_max)
         volume = s->volume_max;
+    if (volume && volume < floor)
+        volume = volume * 2 >= floor ? floor : 0;   /* au plus proche */
     s->volume = volume;
     settings_save();
-    if (st.mode != APP_STANDBY)
+    /* Un réveil qui sonne a son propre volume : celui de l'écoute, changé pendant ce temps (un doigt
+     * resté sur la molette quand le réveil se déclenche), ne doit pas le faire taire */
+    if (st.mode == APP_RADIO)
         radio_set_volume(volume);
 }
 
-void app_volume_step(int delta)
+bool app_volume_step(int delta)
 {
-    int v = settings_get()->volume + delta;
-    app_set_volume((uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v));
+    const settings_t *s = settings_get();
+    int floor = settings_volume_floor(s), v = s->volume + delta;
+    /* Le cran de l'interrupteur : en descendant on s'arrête d'abord au seuil, quel que soit le pas
+     * (le joystick en fait de cinq), et c'est le pas suivant qui coupe ; en montant, on y arrive */
+    if (v < floor)
+        v = delta > 0 || s->volume > floor ? floor : 0;
+    v = v < 0 ? 0 : v > s->volume_max ? s->volume_max : v;
+    bool moved = v != s->volume;
+    app_set_volume((uint8_t)v);
+    return moved;
+}
+
+bool app_volume_cut(void)
+{
+    const settings_t *s = settings_get();
+    return s->volume < settings_volume_floor(s);
+}
+
+bool app_speaker_wanted(bool tone_active, bool phone_playing)
+{
+    /* Un réveil, le minuteur qui sonne, l'essai d'une sonnerie : ils ont leur propre volume et
+     * doivent s'entendre, où que soit celui de l'écoute */
+    if (st.mode == APP_RINGING || st.timer_ring_ms || tone_active)
+        return true;
+    if (st.mode != APP_RADIO && !phone_playing)
+        return false;
+    return !app_volume_cut();
+}
+
+uint8_t app_click_volume(void)
+{
+    return app_volume_cut() ? 0 : settings_get()->volume;
 }
 
 void app_user_activity(void)
