@@ -18,6 +18,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "m4a.h"
 #include "net.h"
 #include "nvs.h"
 #include "rpapi.h"
@@ -34,10 +35,14 @@ static const char *TAG = "replay";
 #define STORE 1024               /* émissions dont on garde l'adresse : une dizaine de journées */
 #define REPLAY_TITLE 160         /* titre d'une ligne de liste */
 #define SHOW_URL 160             /* adresse de la page d'une émission, zéro final compris */
+#define PAGE_MAX (512u * 1024u)  /* page d'une diffusion : l'adresse de son fichier est dans les premiers kilo-octets */
+#define MOOV_MAX (2048u * 1024u) /* table d'un fichier M4A : trois heures d'émission */
 
-/* Adresses des émissions annoncées à la radio, qui ne connaît que leur numéro */
+/* Adresses des émissions annoncées à la radio, qui ne connaît que leur numéro. `url` est le fichier
+ * MP3 donné par l'API, ou (`page`) la page de la diffusion, où l'adresse de son fichier reste à lire. */
 typedef struct {
     uint32_t id, duration;
+    bool page;
     char url[URL_MAX], show_url[SHOW_URL];
 } entry_t;
 static entry_t *store;
@@ -76,6 +81,9 @@ static char find_query[48];              /* mots à chercher (« RP FQ »), pour
 static char show_url_in[SHOW_URL];
 static volatile bool key_changed;        /* la connexion ouverte porte encore l'ancienne clé */
 static bool started;
+/* La radio sait lire l'AAC (« RP CAP 1 », radio 0.11.0 ou plus) : les diffusions dont l'API ne donne
+ * que la page lui sont proposées aussi. Une radio plus ancienne ne dit rien, et n'en reçoit aucune. */
+static volatile bool cap_pages;
 
 static void *ext_malloc(size_t n)
 {
@@ -142,7 +150,8 @@ typedef struct {
 static void emit(void *ctx, const rpapi_item_t *it)
 {
     emit_t *e = ctx;
-    if (strlen(it->url) >= URL_MAX) {
+    const char *url = it->url[0] ? it->url : it->page;
+    if (strlen(url) >= URL_MAX) {
         e->dropped++;
         return;
     }
@@ -151,7 +160,8 @@ static void emit(void *ctx, const rpapi_item_t *it)
     entry_t *s = &store[id % STORE];
     s->id = id;
     s->duration = it->duration;
-    strlcpy(s->url, it->url, sizeof s->url);
+    s->page = !it->url[0];
+    strlcpy(s->url, url, sizeof s->url);
     strlcpy(s->show_url, strlen(it->show_url) < sizeof s->show_url ? it->show_url : "", sizeof s->show_url);
     xSemaphoreGive(store_lock);
     char show[64], title[160], line[300];
@@ -297,7 +307,8 @@ static void run_job(const job_t *j)
             out(j->gen, show_url);
             out(j->gen, "\n");
         }
-        ok = j->show ? rpapi_show_parse(json, emit, &e, &res) : rpapi_day_parse(json, j->start, j->end, emit, &e, &res);
+        ok = j->show ? rpapi_show_parse(json, cap_pages, emit, &e, &res)
+                     : rpapi_day_parse(json, j->start, j->end, cap_pages, emit, &e, &res);
         if (!ok) {
             err = "API";
             ESP_LOGW(TAG, "réponse inattendue : %.160s", json);
@@ -358,6 +369,7 @@ static void find_emit(find_t *f, const char *title, const char *url)
     entry_t *s = &store[id % STORE];
     s->id = id;
     s->duration = 0;
+    s->page = false;
     s->url[0] = 0;               /* une émission, pas un fichier : seuls ses épisodes se demandent */
     strlcpy(s->show_url, url, sizeof s->show_url);
     xSemaphoreGive(store_lock);
@@ -481,9 +493,20 @@ static uint32_t range_total;             /* taille du fichier, lue dans la répo
 static struct {
     uint32_t id;
     bool direct;                         /* `url` est l'adresse finale, après les redirections */
-    char url[1200], origin[URL_MAX];
+    char url[1200], origin[RPAPI_MEDIA_MAX];
     uint32_t head, total, rate;          /* en-tête ID3, taille, octets par seconde */
+    bool m4a;                            /* fichier M4A : ses trames AAC partent une à une, en ADTS */
+    m4a_t tab;                           /* tables du fichier M4A (mémoire externe) */
 } src;
+static uint8_t *frame_buf;               /* une trame AAC et son en-tête */
+
+/* Oublie l'émission en cours et rend la mémoire de ses tables */
+static void src_reset(void)
+{
+    free(src.tab.sizes);
+    free(src.tab.chunks);
+    memset(&src, 0, sizeof src);
+}
 
 static esp_err_t on_http(esp_http_client_event_t *ev)
 {
@@ -568,6 +591,139 @@ static bool read_exact(uint8_t *buf, int n)
     return true;
 }
 
+/* La radio veut-elle toujours ce flux ? */
+static bool wanted(const play_t *p);
+
+/* Page d'une diffusion sur le site de Radio France : on la lit jusqu'à l'adresse de son fichier
+ * audio, puis on raccroche. Retourne le genre du fichier, son adresse dans `media` ; ou
+ * RPAPI_MEDIA_NONE, et `*reached` dit si la page a bien été lue (elle n'a alors pas de son). */
+static rpapi_media_t resolve(const play_t *p, const char *page, char *media, size_t size, bool *reached)
+{
+    static rpapi_scan_t scan;            /* hors de la pile */
+    rpapi_media_t kind = RPAPI_MEDIA_NONE;
+    *reached = false;
+    esp_http_client_config_t cfg = {
+        .url = page,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 2048,
+        .buffer_size_tx = 1024,
+        .timeout_ms = 10000,
+        .user_agent = "radio-reveil (ESP32)",
+        .disable_auto_redirect = true,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    char *buf = malloc(1024);
+    if (!c || !buf) {
+        free(buf);
+        if (c)
+            esp_http_client_cleanup(c);
+        return kind;
+    }
+    /* texte brut : le client ne sait pas décompresser */
+    esp_http_client_set_header(c, "Accept-Encoding", "identity");
+    rpapi_scan_init(&scan);
+    for (int hop = 0; hop < 5 && wanted(p); hop++) {
+        if (esp_http_client_open(c, 0) != ESP_OK || esp_http_client_fetch_headers(c) < 0)
+            break;
+        int status = esp_http_client_get_status_code(c);
+        if (status >= 301 && status <= 308 && status != 304) {      /* franceinter.fr renvoie à radiofrance.fr */
+            esp_err_t e = esp_http_client_set_redirection(c);
+            esp_http_client_close(c);
+            if (e != ESP_OK)
+                break;
+            continue;
+        }
+        if (status != 200) {
+            ESP_LOGW(TAG, "page : statut %d", status);
+            *reached = status == 404 || status == 410;      /* diffusion retirée du site */
+            break;
+        }
+        uint32_t got = 0;
+        int n = 0;
+        while (kind == RPAPI_MEDIA_NONE && got < PAGE_MAX && wanted(p) && (n = esp_http_client_read(c, buf, 1024)) > 0) {
+            kind = rpapi_scan(&scan, buf, (size_t)n);
+            got += (uint32_t)n;
+        }
+        /* lue jusqu'au bout (ou assez loin) sans y trouver de son : elle n'en a pas */
+        *reached = kind != RPAPI_MEDIA_NONE || n == 0 || got >= PAGE_MAX;
+        ESP_LOGI(TAG, "page : %" PRIu32 " octets lus, %s", got,
+                 kind == RPAPI_MEDIA_M4A ? "fichier M4A" : kind == RPAPI_MEDIA_MP3 ? "fichier MP3" : "pas de fichier");
+        break;
+    }
+    if (kind != RPAPI_MEDIA_NONE && strlen(scan.url) < size)
+        strlcpy(media, scan.url, size);
+    else
+        kind = RPAPI_MEDIA_NONE;
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    free(buf);
+    return kind;
+}
+
+/* Première écoute d'un fichier M4A : sa table (`moov`), d'où viennent la taille et la place de
+ * chaque trame. Elle est le plus souvent en tête du fichier, parfois à la fin : on la trouve en
+ * lisant l'en-tête de chaque boîte de premier niveau. NULL : tout va bien ; sinon le code d'erreur. */
+static const char *open_m4a(const play_t *p)
+{
+    uint8_t h[16];
+    uint64_t off = 0, size = 0;
+    uint32_t type = 0;
+    for (int i = 0; ; i++) {
+        if (i == 16)
+            return "FORMAT";                        /* seize boîtes sans table : ce n'est pas un fichier pour nous */
+        if (!wanted(p) || !open_range((uint32_t)off, (uint32_t)off + 15) || !read_exact(h, 16) || !range_total)
+            return "FILE";
+        if (!m4a_box(h, &size, &type))
+            return "FORMAT";
+        if (!size)
+            size = range_total - off;               /* boîte qui va jusqu'à la fin du fichier */
+        if (type == M4A_TYPE('m', 'o', 'o', 'v'))
+            break;
+        off += size;
+        if (off + 16 > range_total)
+            return "FORMAT";                        /* pas de table dans ce fichier */
+    }
+    src.total = range_total;
+    if (size < 16 || size > MOOV_MAX || off + size > src.total) {
+        ESP_LOGW(TAG, "M4A : table de %" PRIu64 " octets", size);
+        return "FORMAT";
+    }
+    uint8_t *moov = ext_malloc((size_t)size);
+    if (!moov)
+        return "MEM";
+    bool ok = open_range((uint32_t)off, (uint32_t)(off + size - 1));
+    for (uint32_t got = 0; ok && got < size;) {
+        uint32_t n = size - got > 4096 ? 4096 : (uint32_t)(size - got);
+        ok = wanted(p) && read_exact(moov + got, (int)n);
+        got += n;
+    }
+    esp_http_client_close(http);
+    if (!ok) {
+        free(moov);
+        return "FILE";
+    }
+    const char *err = m4a_parse(moov, (uint32_t)size, src.total, &src.tab, ext_malloc);
+    if (err) {
+        ESP_LOGW(TAG, "M4A : %s", err);
+        free(moov);
+        free(src.tab.chunks);
+        memset(&src.tab, 0, sizeof src.tab);
+        return strstr(err, "mémoire") ? "MEM" : "FORMAT";
+    }
+    /* le tampon ne garde que les tailles des trames, tassées à son début */
+    uint8_t *less = heap_caps_realloc(moov, (size_t)src.tab.frames * 2, MALLOC_CAP_SPIRAM);
+    if (less)
+        src.tab.sizes = (uint16_t *)(void *)less;
+    if (!frame_buf)
+        frame_buf = ext_malloc(M4A_FRAME_MAX + M4A_ADTS_HEADER);
+    if (!frame_buf)
+        return "MEM";
+    src.m4a = true;
+    ESP_LOGI(TAG, "M4A : %" PRIu32 " trames, %" PRIu32 " Hz, %u voie(s), %" PRIu32 " s, table de %" PRIu64 " octets à l'octet %" PRIu64,
+             src.tab.frames, src.tab.rate, src.tab.channels, m4a_duration(&src.tab), size, off);
+    return NULL;
+}
+
 /* Première écoute d'une émission : où commence le son, et à quel débit */
 static bool probe(uint32_t duration)
 {
@@ -583,6 +739,8 @@ static bool probe(uint32_t duration)
     src.rate = rpapi_mp3_rate(h);
     if (!src.rate)
         src.rate = duration ? (src.total - src.head) / duration : 16000;
+    if (src.rate < 1000)
+        src.rate = 16000;        /* durée de la grille sans rapport avec le fichier : débit habituel */
     ESP_LOGI(TAG, "fichier : %" PRIu32 " octets dont %" PRIu32 " d'en-tête, %" PRIu32 " octets/s", src.total, src.head,
              src.rate);
     return src.rate >= 1000;
@@ -593,11 +751,76 @@ static bool wanted(const play_t *p)
     return play_gen == p->gen;
 }
 
+/* Dépose des octets dans le canal du son, en attendant que la radio fasse de la place ; false si
+ * elle a demandé autre chose */
+static bool send_audio(const play_t *p, const uint8_t *data, size_t len)
+{
+    for (size_t off = 0; off < len;) {
+        int w = wanted(p) ? chan_write(BL_CH_AUDIO, p->gen, data + off, len - off) : -1;
+        if (w < 0)
+            return false;
+        off += (size_t)w;
+        if (!w)
+            vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return true;
+}
+
 /* Attend `ms`, moins si la radio demande autre chose */
 static void wait_wanted(const play_t *p, uint32_t ms)
 {
     for (uint32_t t = 0; t < ms && wanted(p); t += 50)
         vTaskDelay(pdMS_TO_TICKS(50));
+}
+
+/* Envoie les trames AAC d'un fichier M4A à partir de la seconde demandée, chacune précédée de son
+ * en-tête ADTS. Elles se suivent dans le fichier, par groupes : une demande par plage d'octets tant
+ * qu'elles se suivent, une autre quand le groupe suivant est ailleurs ou que le serveur a raccroché. */
+static void play_m4a(const play_t *p)
+{
+    const m4a_t *t = &src.tab;
+    uint32_t f = m4a_frame_at(t, p->sec);
+    int fails = 0;
+    while (wanted(p) && f < t->frames) {
+        bool progress = false;
+        uint32_t pos = m4a_offset(t, f);
+        if (open_range(pos, 0)) {
+            while (wanted(p) && f < t->frames) {
+                if (progress && !m4a_contiguous(t, f)) {
+                    /* Groupe suivant un peu plus loin (autre chose entre les deux, comme une image) :
+                     * ce qui les sépare est lu et jeté, la connexion est gardée. Loin, ou en
+                     * arrière : nouvelle demande. Les fichiers de Radio France n'ont pas de trou. */
+                    uint32_t next = m4a_offset(t, f);
+                    if (next < pos || next - pos > M4A_FRAME_MAX)
+                        break;
+                    if (next > pos && !read_exact(frame_buf, (int)(next - pos)))
+                        break;
+                    pos = next;
+                }
+                uint32_t n = t->sizes[f];
+                m4a_adts(t, n, frame_buf);
+                /* une trame part entière ou pas du tout : la radio ne reçoit jamais de morceau */
+                if (!read_exact(frame_buf + M4A_ADTS_HEADER, (int)n) || !send_audio(p, frame_buf, n + M4A_ADTS_HEADER))
+                    break;
+                pos += n;
+                f++;
+                progress = true;
+            }
+        }
+        esp_http_client_close(http);
+        if (progress) {
+            fails = 0;
+        } else if (wanted(p)) {
+            if (++fails > 6) {
+                link_event("RP ERR %u FILE", p->gen);
+                return;
+            }
+            ESP_LOGW(TAG, "reprise n° %d à la trame %" PRIu32, fails, f);
+            wait_wanted(p, 500u << fails);
+        }
+    }
+    if (wanted(p))
+        chan_finish(BL_CH_AUDIO, p->gen);
 }
 
 static void play(const play_t *p, uint8_t *buf, size_t size)
@@ -619,19 +842,48 @@ static void play(const play_t *p, uint8_t *buf, size_t size)
         return;
     }
     if (src.id != p->id || !src.rate) {
-        memset(&src, 0, sizeof src);
+        /* Première écoute de cette émission : l'adresse de son fichier (donnée par l'API, ou à lire
+         * dans la page de la diffusion), puis ce qu'il faut savoir du fichier pour s'y déplacer */
+        const char *err = NULL;
+        rpapi_media_t kind = RPAPI_MEDIA_MP3;
+        src_reset();
         src.id = p->id;
-        strlcpy(src.origin, e.url, sizeof src.origin);
-        strlcpy(src.url, e.url, sizeof src.url);
-        bool ok = false;
-        for (int i = 0; i < 3 && !ok && wanted(p); i++)
-            ok = probe(e.duration);
-        if (!ok) {
-            src.id = 0;
+        if (e.page) {
+            bool reached = false;
+            kind = RPAPI_MEDIA_NONE;
+            for (int i = 0; i < 3 && kind == RPAPI_MEDIA_NONE && !reached && wanted(p); i++)
+                kind = resolve(p, e.url, src.origin, sizeof src.origin, &reached);
+            if (kind == RPAPI_MEDIA_NONE)
+                err = reached ? "NOAUDIO" : "FILE";
+        } else {
+            strlcpy(src.origin, e.url, sizeof src.origin);
+        }
+        strlcpy(src.url, src.origin, sizeof src.url);
+        if (!err && kind == RPAPI_MEDIA_M4A) {
+            err = "FILE";
+            for (int i = 0; i < 3 && err && !strcmp(err, "FILE") && wanted(p); i++)
+                err = open_m4a(p);
+            if (!err)
+                src.rate = m4a_stream_rate(&src.tab);
+        } else if (!err) {
+            bool ok = false;
+            for (int i = 0; i < 3 && !ok && wanted(p); i++)
+                ok = probe(e.duration);
+            if (!ok)
+                err = "FILE";
+        }
+        if (err) {
+            src_reset();
             if (wanted(p))
-                link_event("RP ERR %u FILE", p->gen);
+                link_event("RP ERR %u %s", p->gen, err);
             return;
         }
+    }
+    if (src.m4a) {
+        /* « A » : flux AAC (ADTS), et non MP3 */
+        link_event("RP INFO %u %" PRIu32 " %" PRIu32 " A", p->gen, m4a_stream_bytes(&src.tab), src.rate);
+        play_m4a(p);
+        return;
     }
     link_event("RP INFO %u %" PRIu32 " %" PRIu32, p->gen, src.total - src.head, src.rate);
     uint64_t skip = (uint64_t)p->sec * src.rate;
@@ -742,6 +994,10 @@ bool replay_command(const char *cmd)
         return false;
     if (!strncmp(cmd, "RP KEY ", 7)) {
         link_event(key_save(strcmp(cmd + 7, "-") ? cmd + 7 : "") ? "RP KEY OK" : "ERR RP KEY");
+        return true;
+    }
+    if (!strncmp(cmd, "RP CAP ", 7)) {       /* ce que la radio sait lire : 1 = AAC */
+        cap_pages = atoi(cmd + 7) & 1;
         return true;
     }
     if (!strcmp(cmd, "RP STAT")) {

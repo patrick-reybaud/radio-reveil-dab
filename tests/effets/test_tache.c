@@ -275,6 +275,7 @@ static bool btaudio_active(void) { return phone; }
 static bool replay_audio_active(void) { return false; }
 static void btaudio_pump(void) { other_fill(-2); }
 static void replay_audio_pump(void) {}
+static void replay_audio_release(void) {}
 
 static void fx_render_timed(int16_t *out, uint32_t n)
 {

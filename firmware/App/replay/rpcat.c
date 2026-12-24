@@ -631,6 +631,8 @@ const char *replay_error_text(const char *code)
         {"NOWIFI", "Aucun réseau Wi-Fi : à régler dans Réglages, onglet Wi-Fi"},
         {"WIFI", "Réseau Wi-Fi injoignable"},
         {"FILE", "Cette émission n'a pas pu être lue"},
+        {"NOAUDIO", "Radio France ne propose pas cette émission à la réécoute"},
+        {"FORMAT", "Cette émission est dans un format que le poste ne lit pas"},
         {"GONE", "Liste périmée, rouvrez la journée"},
         {"MEM", "Module sans mémoire externe"},
         {"MODEM", "Le module Wi-Fi ne répond pas"},

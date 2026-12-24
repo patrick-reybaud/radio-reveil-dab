@@ -2,7 +2,8 @@
  *
  *   test_api                       cas écrits à la main
  *   test_api query <station> <début> <fin> | <émission> <suite ou ->    demande, telle que le modem l'envoie
- *   test_api day <f.json> <début> <fin> | show <f.json>    vraie réponse, affichée
+ *   test_api day <f.json> <début> <fin> | show <f.json>    vraie réponse, affichée (diffusions désignées par leur page comprises)
+ *   test_api page <f.html>                                 adresse du fichier audio lue dans la page d'une diffusion
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +16,7 @@ static int fails;
 
 static int n_items, verbose;
 static rpapi_item_t last;
-static char last_title[300], last_show[300], last_url[400], last_su[200];
+static char last_title[300], last_show[300], last_url[400], last_su[200], last_page[400];
 
 static void on_item(void *ctx, const rpapi_item_t *it)
 {
@@ -26,8 +27,10 @@ static void on_item(void *ctx, const rpapi_item_t *it)
     rpapi_clean(last_show, sizeof last_show, it->show);
     snprintf(last_url, sizeof last_url, "%s", it->url);
     snprintf(last_su, sizeof last_su, "%s", it->show_url);
+    snprintf(last_page, sizeof last_page, "%s", it->page);
     if (verbose)
-        printf("%lld  %5u s  %-34.34s | %.70s\n", (long long)it->start, it->duration, last_show, last_title);
+        printf("%lld  %5u s  %s  %-34.34s | %.70s\n", (long long)it->start, it->duration, it->url[0] ? "MP3 " : "page", last_show,
+               last_title);
 }
 
 static int n_shows;
@@ -69,11 +72,25 @@ int main(int argc, char **argv)
         puts(b);
         return 0;
     }
+    if (argc > 2 && !strcmp(argv[1], "page")) {
+        /* la page arrive par morceaux de 1 Ko, comme sur le modem */
+        char *h = slurp(argv[2]);
+        size_t n = strlen(h), at = 0;
+        rpapi_scan_t sc;
+        rpapi_media_t kind = RPAPI_MEDIA_NONE;
+        rpapi_scan_init(&sc);
+        for (; at < n && kind == RPAPI_MEDIA_NONE; at += 1024)
+            kind = rpapi_scan(&sc, h + at, n - at < 1024 ? n - at : 1024);
+        printf("%s après %zu octets sur %zu : %s\n", kind == RPAPI_MEDIA_M4A ? "M4A" : kind == RPAPI_MEDIA_MP3 ? "MP3" : "rien",
+               at < n ? at : n, n, kind != RPAPI_MEDIA_NONE ? sc.url : "");
+        free(h);
+        return kind == RPAPI_MEDIA_NONE;
+    }
     if (argc > 2) {
         verbose = 1;
         char *j = slurp(argv[2]);
-        bool ok = !strcmp(argv[1], "day") ? rpapi_day_parse(j, atoll(argv[3]), atoll(argv[4]), on_item, NULL, &r)
-                                          : rpapi_show_parse(j, on_item, NULL, &r);
+        bool ok = !strcmp(argv[1], "day") ? rpapi_day_parse(j, atoll(argv[3]), atoll(argv[4]), true, on_item, NULL, &r)
+                                          : rpapi_show_parse(j, true, on_item, NULL, &r);
         printf("%s : %d réécoutables, %d sans fichier, suite « %s »\n", ok ? "lu" : "REFUSÉ", r.items, r.hidden, r.cursor);
         free(j);
         return !ok;
@@ -100,18 +117,103 @@ int main(int argc, char **argv)
         "{\"start\":130,\"diffusion\":null},"
         "{\"start\":200,\"diffusion\":{\"title\":\"après\",\"podcastEpisode\":{\"url\":\"u2\"}}}]}}";
     n_items = 0;
-    CHECK(rpapi_day_parse(day, 100, 200, on_item, NULL, &r));
+    CHECK(rpapi_day_parse(day, 100, 200, false, on_item, NULL, &r));
     CHECK(r.items == 1 && r.hidden == 1 && n_items == 1 && last.start == 100 && last.duration == 778);
     CHECK(!strcmp(last_title, "Le journal de 7h") && !strcmp(last_show, "Journal") && !strcmp(last_url, "u1") && !strcmp(last_su, "s1"));
-    CHECK(!rpapi_day_parse("{\"errors\":[{\"message\":\"x\"}],\"data\":null}", 0, 1, on_item, NULL, &r));
-    CHECK(!rpapi_day_parse("{\"data\":{\"grid\":[{\"start\":1", 0, 9, on_item, NULL, &r));
-    CHECK(!rpapi_day_parse("", 0, 9, on_item, NULL, &r));
-    CHECK(rpapi_day_parse("{\"data\":{\"grid\":[]}}", 0, 9, on_item, NULL, &r) && !r.items && !r.hidden);
+    CHECK(!rpapi_day_parse("{\"errors\":[{\"message\":\"x\"}],\"data\":null}", 0, 1, true, on_item, NULL, &r));
+    CHECK(!rpapi_day_parse("{\"data\":{\"grid\":[{\"start\":1", 0, 9, false, on_item, NULL, &r));
+    CHECK(!rpapi_day_parse("", 0, 9, true, on_item, NULL, &r));
+    CHECK(rpapi_day_parse("{\"data\":{\"grid\":[]}}", 0, 9, true, on_item, NULL, &r) && !r.items && !r.hidden);
+
+    /* --- diffusions dont l'API ne donne que la page (vraie réponse du 24/12/2026, raccourcie) :
+     * rendues à une radio qui sait lire leur fichier, comptées « sans fichier » pour les autres --- */
+    CHECK(rpapi_day_query(q, sizeof q, "FRANCEINTER", 1, 2) && strstr(q, "{ start end diffusion { title url show {"));
+    static const char day2[] =
+        "{\"data\":{\"grid\":["
+        "{\"start\":1797948260,\"end\":1797950360,\"diffusion\":{\"title\":\"Le procès d'Oscar Wilde - Le récit\",\"url\":"
+        "\"https://www.franceinter.fr/franceinter/podcasts/affaires-sensibles/affaires-sensibles-le-recit-du-mardi-22-decembre-2026-5070714\","
+        "\"show\":{\"title\":\"Affaires sensibles\",\"url\":\"https://www.franceinter.fr/franceinter/podcasts/affaires-sensibles\"},"
+        "\"podcastEpisode\":null}},"
+        "{\"start\":1797950000,\"end\":1797950900,\"diffusion\":{\"title\":\"avec les deux\",\"url\":\"https://x.fr/p\","
+        "\"podcastEpisode\":{\"url\":\"https://x.fr/a.mp3\",\"duration\":870}}},"
+        "{\"start\":1797951000,\"end\":1797951100,\"diffusion\":{\"title\":\"ni l'un ni l'autre\",\"url\":null,\"podcastEpisode\":null}},"
+        "{\"start\":1797952000,\"end\":1797952100,\"diffusion\":{\"title\":\"page ailleurs\",\"url\":\"http://x.fr/p\",\"podcastEpisode\":null}},"
+        "{\"start\":1797953000,\"end\":1797953100,\"diffusion\":{\"title\":\"page piégée\",\"url\":\"https://x.fr/a b\\\"c\",\"podcastEpisode\":null}}"
+        "]}}";
+    n_items = 0;
+    CHECK(rpapi_day_parse(day2, 1797940000, 1797960000, false, on_item, NULL, &r));
+    CHECK(r.items == 1 && r.hidden == 4 && !strcmp(last_title, "avec les deux") && !strcmp(last_url, "https://x.fr/a.mp3") && !last_page[0]);
+    CHECK(last.duration == 870);
+    n_items = 0;
+    CHECK(rpapi_day_parse(day2, 1797940000, 1797950000, true, on_item, NULL, &r));
+    CHECK(r.items == 1 && r.hidden == 0 && n_items == 1 && !last_url[0] && strstr(last_page, "le-recit-du-mardi-22-decembre-2026-5070714"));
+    CHECK(last.duration == 2100 && !strcmp(last_show, "Affaires sensibles"));      /* durée : celle de la grille */
+    CHECK(rpapi_day_parse(day2, 1797940000, 1797960000, true, on_item, NULL, &r));
+    CHECK(r.items == 2 && r.hidden == 3);       /* une page n'est acceptée que si c'est une adresse https sans rien d'étrange */
+    static const char show2[] =
+        "{\"data\":{\"diffusionsOfShowByUrl\":{\"edges\":["
+        "{\"cursor\":\"MQ==\",\"node\":{\"title\":\"L'intégrale\",\"url\":\"https://www.franceinter.fr/franceinter/podcasts/affaires-sensibles/a-1\","
+        "\"published_date\":\"1798034680\",\"podcastEpisode\":null}},"
+        "{\"cursor\":\"Mg==\",\"node\":{\"title\":\"Congo 1905\",\"url\":null,\"published_date\":\"1797602680\","
+        "\"podcastEpisode\":{\"url\":\"https://proxycast.radiofrance.fr/x.mp3?project=y\",\"duration\":3284}}},"
+        "{\"cursor\":\"Mw==\",\"node\":{\"title\":\"rien\",\"url\":null,\"published_date\":\"1797500000\",\"podcastEpisode\":null}}]}}}";
+    n_items = 0;
+    CHECK(rpapi_show_parse(show2, false, on_item, NULL, &r) && r.items == 1 && r.hidden == 2 && n_items == 1);
+    n_items = 0;
+    CHECK(rpapi_show_parse(show2, true, on_item, NULL, &r) && r.items == 2 && r.hidden == 1 && n_items == 2);
+    CHECK(rpapi_show_query(q, sizeof q, "https://x.fr/a-b", "") && strstr(q, "node { title url published_date podcastEpisode {"));
+
+    /* --- adresse du fichier lue dans la page d'une diffusion ---
+     * Extrait d'une vraie page (24/12/2026), précédé de ce qui pourrait tromper : le nom sans valeur,
+     * une vidéo, une adresse démesurée. Donnée en morceaux de toutes les tailles. */
+    {
+        static char page[6000];
+        const char *want = "https://media.radiofrance-podcast.net/podcast09/26774-22.12.2026-ITEMA_24803101-2026F22805S0356-NET_MFI_"
+                           "8FB6F46D-FF7C-4247-BDA3-898B7C80E34C-27-7c67fe222c2fd9814bd0002cbd0c5126.m4a";
+        int n = snprintf(page, sizeof page,
+                         "<html><head><script>var a={\"contentUrl\"};x=\"\"contentUrl\"\";</script>"
+                         "<script type=\"application/ld+json\">{\"@type\":\"VideoObject\",\"contentUrl\":\"https://www.youtube.com/watch?v=abc\"},"
+                         "{\"contentUrl\":\"https://x.fr/%0*d.mp3\"},"
+                         "{\"@type\":\"RadioEpisode\",\"name\":\"Le procès d'Oscar Wilde\",\"mainEntity\":{\"@type\":\"AudioObject\","
+                         "\"contentUrl\":\"%s\",\"duration\":\"P0Y0M0DT0H54M19S\",\"encodingFormat\":\"audio/mp4\"}},"
+                         "{\"contentUrl\":\"https://x.fr/apres.mp3\"}</script>", 600, 7, want);
+        for (int piece = 1; piece <= n; piece += piece < 40 ? 1 : 97) {
+            rpapi_scan_t sc;
+            rpapi_media_t kind = RPAPI_MEDIA_NONE;
+            rpapi_scan_init(&sc);
+            for (int at = 0; at < n && kind == RPAPI_MEDIA_NONE; at += piece)
+                kind = rpapi_scan(&sc, page + at, (size_t)(n - at < piece ? n - at : piece));
+            CHECK(kind == RPAPI_MEDIA_M4A && !strcmp(sc.url, want));
+        }
+        /* écritures que le site pourrait adopter : espaces, barres et « & » échappés */
+        static const struct { const char *html, *url; int kind; } v[] = {
+            {"{\"contentUrl\" :\n \"https:\\/\\/a.fr\\/b.mp3?x=1\\u0026y=2\"}", "https://a.fr/b.mp3?x=1&y=2", RPAPI_MEDIA_MP3},
+            {"\"contentUrl\":\"https://a.fr/b.M4A\"", "", RPAPI_MEDIA_NONE},
+            {"\"contentUrl\":\"https://a.fr/b.m4a?jeton=1#t\"", "https://a.fr/b.m4a?jeton=1#t", RPAPI_MEDIA_M4A},
+            {"\"contentUrl\":\"http://a.fr/b.mp3\"", "", RPAPI_MEDIA_NONE},
+            {"\"contentUrl\":\"https://a.fr/b c.mp3\"", "", RPAPI_MEDIA_NONE},
+            {"\"contentUrl\":\"https://a.fr/\\u00e9.mp3\"", "", RPAPI_MEDIA_NONE},
+            {"\"contentUrl\":\"https://a.fr/\\u20ac.mp3\"", "", RPAPI_MEDIA_NONE},
+            {"\"contentUrl\":\"https://a.fr/b.mp3", "", RPAPI_MEDIA_NONE},              /* page coupée avant la fin de l'adresse */
+            {"\"contenturl\":\"https://a.fr/b.mp3\"", "", RPAPI_MEDIA_NONE},
+            {"\"contentUrl\":12,\"x\":\"https://a.fr/b.mp3\"", "", RPAPI_MEDIA_NONE},
+        };
+        for (unsigned i = 0; i < sizeof v / sizeof v[0]; i++) {
+            rpapi_scan_t sc;
+            rpapi_scan_init(&sc);
+            rpapi_media_t kind = rpapi_scan(&sc, v[i].html, strlen(v[i].html));
+            CHECK((int)kind == v[i].kind);
+            CHECK(kind == RPAPI_MEDIA_NONE || !strcmp(sc.url, v[i].url));
+        }
+        CHECK(rpapi_media_kind("https://a.fr/x.mp3") == RPAPI_MEDIA_MP3 && rpapi_media_kind("https://a.fr/x.m4a") == RPAPI_MEDIA_M4A);
+        CHECK(rpapi_media_kind("https://a.fr/x.mp4") == RPAPI_MEDIA_NONE);     /* une vidéo : pas pour le poste */
+        CHECK(rpapi_media_kind("") == RPAPI_MEDIA_NONE && rpapi_media_kind(".mp3") == RPAPI_MEDIA_NONE);
+    }
 
     n_items = 0;
     CHECK(rpapi_show_parse("{\"data\":{\"diffusionsOfShowByUrl\":{\"edges\":[{\"cursor\":\"MQ==\",\"node\":{\"title\":\"a\","
                            "\"published_date\":\"1797426240\",\"podcastEpisode\":{\"url\":\"u\",\"duration\":2754}}}]}}}",
-                           on_item, NULL, &r));
+                           false, on_item, NULL, &r));
     CHECK(n_items == 1 && last.start == 1797426240 && last.duration == 2754 && !r.cursor[0]);   /* page incomplète */
 
     char c[8];

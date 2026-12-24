@@ -1,9 +1,10 @@
 /* Lecteur du replay, côté carte : ce dont ont besoin la tâche de liaison (btlink.c) et la tâche
  * audio (radio.c). L'interface n'utilise que replay.h.
  *
- * Le MP3 arrive par la liaison dans un grand tampon en SDRAM, qui garde aussi ce qui vient d'être
- * joué : reculer ou avancer un peu ne redemande rien. La tâche audio le décode (minimp3) et le
- * verse dans la sortie, comme le son du téléphone. L'horloge est celle de la radio : c'est elle
+ * Le son compressé (MP3, ou trames AAC étiquetées en ADTS pour les émissions que Radio France ne
+ * publie qu'en M4A) arrive par la liaison dans un grand tampon en SDRAM, qui garde aussi ce qui
+ * vient d'être joué : reculer ou avancer un peu ne redemande rien. La tâche audio le décode
+ * (minimp3, ou FAAD2) et le verse dans la sortie, comme le son du téléphone. L'horloge est celle de la radio : c'est elle
  * qui tire les données, il n'y a pas de dérive à corriger.
  */
 #ifndef RPPLAYER_H
@@ -29,6 +30,9 @@ void replay_link_poll(void);
 bool replay_audio_active(void);
 /* Verse le son décodé dans la sortie */
 void replay_audio_pump(void);
+/* Le replay n'est plus la source jouée : il rend la mémoire de son décodeur AAC, s'il en avait
+ * ouvert un. À appeler avant que la radio rouvre le sien. */
+void replay_audio_release(void);
 
 typedef struct {
     uint32_t received;     /* octets reçus depuis le démarrage de la carte */
@@ -36,6 +40,7 @@ typedef struct {
     uint32_t underruns;    /* attentes de données en cours d'écoute */
     uint32_t bad_frames;   /* trames sautées */
     uint32_t rate;         /* octets par seconde */
+    bool aac;              /* le flux en cours est de l'AAC (trames ADTS), sinon du MP3 */
 } replay_stats_t;
 void replay_stats(replay_stats_t *st);
 

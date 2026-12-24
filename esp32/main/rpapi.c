@@ -31,8 +31,8 @@ bool rpapi_day_query(char *buf, size_t size, const char *station, int64_t start,
     if (!station_ok(station))
         return false;
     int n = snprintf(buf, size,
-                     "{\"query\":\"{ grid(start: %" PRId64 ", end: %" PRId64 ", station: %s) { ... on DiffusionStep { start "
-                     "diffusion { title show { title url } podcastEpisode { url duration } } } } }\"}",
+                     "{\"query\":\"{ grid(start: %" PRId64 ", end: %" PRId64 ", station: %s) { ... on DiffusionStep { start end "
+                     "diffusion { title url show { title url } podcastEpisode { url duration } } } } }\"}",
                      start, end, station);
     return n > 0 && (size_t)n < size;
 }
@@ -42,7 +42,7 @@ bool rpapi_show_query(char *buf, size_t size, const char *show_url, const char *
     if (!*show_url || !plain(show_url) || !plain(cursor))
         return false;
     int n = snprintf(buf, size,
-                     "{\"query\":\"{ diffusionsOfShowByUrl(url: \\\"%s\\\", first: %d%s%s%s) { edges { cursor node { title "
+                     "{\"query\":\"{ diffusionsOfShowByUrl(url: \\\"%s\\\", first: %d%s%s%s) { edges { cursor node { title url "
                      "published_date podcastEpisode { url duration } } } } }\"}",
                      show_url, RPAPI_PAGE, *cursor ? ", after: \\\"" : "", cursor, *cursor ? "\\\"" : "");
     return n > 0 && (size_t)n < size;
@@ -64,21 +64,27 @@ static int64_t num(const cJSON *o, const char *key)
     return 0;
 }
 
-/* Remplit l'élément à partir d'une diffusion ; false si elle n'a pas de fichier à réécouter */
-static bool from_diffusion(const cJSON *d, rpapi_item_t *it)
+/* Remplit l'élément à partir d'une diffusion ; false si elle n'a rien à réécouter : ni fichier
+ * donné par l'API, ni (si `pages`) page où le chercher */
+static bool from_diffusion(const cJSON *d, bool pages, rpapi_item_t *it)
 {
     const cJSON *ep = cJSON_GetObjectItemCaseSensitive(d, "podcastEpisode");
     const cJSON *show = cJSON_GetObjectItemCaseSensitive(d, "show");
     it->url = str(ep, "url");
+    it->page = it->url[0] ? "" : str(d, "url");
     int64_t dur = num(ep, "duration");
-    it->duration = dur > 0 && dur < 48 * 3600 ? (uint32_t)dur : 0;
+    if (dur > 0 && dur < 48 * 3600)
+        it->duration = (uint32_t)dur;
     it->title = str(d, "title");
     it->show = str(show, "title");
     it->show_url = str(show, "url");
-    return it->url[0] != 0;
+    /* une page est une adresse du site, que le modem ira lire : rien d'autre n'est accepté */
+    if (strncmp(it->page, "https://", 8) || !plain(it->page))
+        it->page = "";
+    return it->url[0] || (pages && it->page[0]);
 }
 
-bool rpapi_day_parse(const char *json, int64_t start, int64_t end, rpapi_item_cb cb, void *ctx, rpapi_result_t *res)
+bool rpapi_day_parse(const char *json, int64_t start, int64_t end, bool pages, rpapi_item_cb cb, void *ctx, rpapi_result_t *res)
 {
     memset(res, 0, sizeof *res);
     cJSON *root = cJSON_Parse(json);
@@ -91,7 +97,11 @@ bool rpapi_day_parse(const char *json, int64_t start, int64_t end, rpapi_item_cb
             rpapi_item_t it = {.start = num(step, "start")};
             if (!cJSON_IsObject(d) || it.start < start || it.start >= end)
                 continue;
-            if (from_diffusion(d, &it)) {
+            /* durée d'après la grille, pour les diffusions dont l'API ne donne pas le fichier */
+            int64_t len = num(step, "end") - it.start;
+            if (len > 0 && len < 48 * 3600)
+                it.duration = (uint32_t)len;
+            if (from_diffusion(d, pages, &it)) {
                 res->items++;
                 cb(ctx, &it);
             } else {
@@ -103,7 +113,7 @@ bool rpapi_day_parse(const char *json, int64_t start, int64_t end, rpapi_item_cb
     return ok;
 }
 
-bool rpapi_show_parse(const char *json, rpapi_item_cb cb, void *ctx, rpapi_result_t *res)
+bool rpapi_show_parse(const char *json, bool pages, rpapi_item_cb cb, void *ctx, rpapi_result_t *res)
 {
     memset(res, 0, sizeof *res);
     cJSON *root = cJSON_Parse(json);
@@ -118,7 +128,7 @@ bool rpapi_show_parse(const char *json, rpapi_item_cb cb, void *ctx, rpapi_resul
             snprintf(res->cursor, sizeof res->cursor, "%s", strlen(c) < sizeof res->cursor && plain(c) ? c : "");
             const cJSON *d = cJSON_GetObjectItemCaseSensitive(e, "node");
             rpapi_item_t it = {.start = num(d, "published_date")};
-            if (cJSON_IsObject(d) && from_diffusion(d, &it)) {
+            if (cJSON_IsObject(d) && from_diffusion(d, pages, &it)) {
                 res->items++;
                 cb(ctx, &it);
             } else {
@@ -279,4 +289,110 @@ uint32_t rpapi_mp3_rate(const uint8_t h[4])
     if (version == 1)
         return 0;
     return (version == 3 ? v1 : v2)[h[2] >> 4] * 125u;
+}
+
+/* ---------------------------------------------------------------- page d'une diffusion */
+
+rpapi_media_t rpapi_media_kind(const char *url)
+{
+    size_t n = strcspn(url, "?#");
+    if (n < 5 || strncmp(url, "https://", 8))
+        return RPAPI_MEDIA_NONE;
+    if (!strncmp(url + n - 4, ".mp3", 4))
+        return RPAPI_MEDIA_MP3;
+    if (!strncmp(url + n - 4, ".m4a", 4))      /* pas les « .mp4 » : ce sont des vidéos */
+        return RPAPI_MEDIA_M4A;
+    return RPAPI_MEDIA_NONE;
+}
+
+void rpapi_scan_init(rpapi_scan_t *s)
+{
+    memset(s, 0, sizeof *s);
+}
+
+/* États : recherche du nom, puis « : », puis le guillemet ouvrant, puis l'adresse jusqu'au guillemet
+ * fermant, avec ses échappements JSON (« \/ », « \u0026 ») */
+enum { SCAN_NAME, SCAN_COLON, SCAN_QUOTE, SCAN_URL, SCAN_ESC, SCAN_HEX };
+
+/* Ajoute un caractère à l'adresse. Trop longue, ou portant autre chose que des caractères
+ * d'adresse : elle sera écartée (len au-delà du tampon). */
+static void scan_put(rpapi_scan_t *s, char c)
+{
+    if ((unsigned char)c <= ' ' || (unsigned char)c >= 127 || s->len >= RPAPI_MEDIA_MAX - 1)
+        s->len = RPAPI_MEDIA_MAX;
+    else
+        s->url[s->len++] = c;
+}
+
+rpapi_media_t rpapi_scan(rpapi_scan_t *s, const char *data, size_t n)
+{
+    static const char name[] = "\"contentUrl\"";
+    const uint8_t name_len = sizeof name - 1;
+    for (size_t i = 0; i < n; i++) {
+        char c = data[i];
+        switch (s->state) {
+        case SCAN_NAME:
+            /* le nom ne se recouvre lui-même que par son guillemet : un échec repart de là */
+            if (c == name[s->matched])
+                s->matched++;
+            else
+                s->matched = c == '"';
+            if (s->matched == name_len) {
+                s->matched = 0;
+                s->state = SCAN_COLON;
+            }
+            break;
+        case SCAN_COLON:
+        case SCAN_QUOTE:
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                break;
+            if (c == (s->state == SCAN_COLON ? ':' : '"')) {
+                s->state++;
+                s->len = 0;
+            } else {
+                s->state = SCAN_NAME;
+                s->matched = c == '"';
+            }
+            break;
+        case SCAN_URL:
+            if (c == '\\') {
+                s->state = SCAN_ESC;
+            } else if (c == '"') {
+                s->url[s->len < RPAPI_MEDIA_MAX ? s->len : 0] = 0;
+                s->state = SCAN_NAME;
+                rpapi_media_t kind = rpapi_media_kind(s->url);
+                if (kind != RPAPI_MEDIA_NONE)
+                    return kind;
+            } else {
+                scan_put(s, c);
+            }
+            break;
+        case SCAN_ESC:
+            if (c == 'u') {
+                s->state = SCAN_HEX;
+                s->matched = 0;         /* compte les quatre chiffres */
+                s->hex = 0;
+            } else {
+                scan_put(s, c);         /* « \/ », « \\ » */
+                s->state = SCAN_URL;
+            }
+            break;
+        case SCAN_HEX: {
+            int v = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+            /* un caractère d'adresse tient dans les deux derniers chiffres ; les deux premiers
+             * doivent être nuls, sinon ce n'en est pas un */
+            if (v < 0 || (s->matched < 2 && v))
+                s->len = RPAPI_MEDIA_MAX;
+            else
+                s->hex = (uint8_t)(s->hex << 4 | v);
+            if (++s->matched == 4) {
+                scan_put(s, (char)s->hex);
+                s->matched = 0;
+                s->state = SCAN_URL;
+            }
+            break;
+        }
+        }
+    }
+    return RPAPI_MEDIA_NONE;
 }

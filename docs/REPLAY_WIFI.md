@@ -27,6 +27,12 @@ stations. La radio garde la liste (24 au plus) avec l'adresse de la page de chaq
 par cette adresse que le module redemande ses épisodes. Un module plus ancien ne donne pas cette
 adresse : la touche « ★ Favori » n'apparaît pas.
 
+**Émissions publiées seulement en M4A** (radio 0.11.0, module 0.9.0) : *Affaires sensibles*, la
+plupart des chroniques et bien d'autres n'ont pas de MP3 dans l'API. Elles apparaissent quand même
+dans les listes et s'écoutent comme les autres, après quelques secondes de plus au démarrage : le
+module va chercher leur fichier par la page de la diffusion (§2, mesures du 24 décembre), et la radio
+en décode l'AAC. Notice : [`MISE_A_JOUR_0.11.md`](MISE_A_JOUR_0.11.md).
+
 FIP et Mouv' n'ont pas de grille dans l'API : pas de touche Replay.
 
 ## 2. Ce que Radio France propose
@@ -40,9 +46,10 @@ Mesuré avec la clé du projet sur l'Open API (`https://openapi.radiofrance.fr/v
 | Temps de réponse | 3 à 30 s par tranche de 3 h, selon le nombre de diffusions |
 | Fichiers | MP3 128 kbit/s, 44,1 kHz, accès à n'importe quel endroit du fichier |
 
-Les journaux, la matinale, *La Terre au carré*, *Le 13/14* ou *Le téléphone sonne* y sont. Pas
-*Affaires sensibles* ni la plupart des humoristes : Radio France les garde pour son application. La
-liste indique combien de diffusions manquent.
+Les journaux, la matinale, *La Terre au carré*, *Le 13/14* ou *Le téléphone sonne* y sont en MP3. Pas
+*Affaires sensibles* ni la plupart des humoristes : l'API ne donne pour eux que l'adresse de leur page.
+Jusqu'à la radio 0.10.0 ils manquaient donc à la liste, qui disait combien ; depuis la 0.11.0 le module
+va chercher leur fichier, un M4A, par cette page.
 
 Mesuré le 19 décembre 2026 :
 
@@ -68,6 +75,12 @@ Depuis la radio 0.10.0, la liste des épisodes dit combien de diffusions Radio F
 (« … ne propose à la réécoute que 1 des 20 diffusions parcourues »), au-dessus de la touche
 « Épisodes plus anciens ».
 
+Même jour, une journée entière de France Inter (22 décembre) : 71 diffusions, dont 37 avec un MP3 par
+l'API, 25 avec seulement leur page, 9 sans rien. **Les 25 pages donnent toutes un fichier M4A**,
+entre 11 et 14 Ko du début de la page. Le site répond à n'importe quel client (y compris celui de
+l'ESP32), renvoie de `franceinter.fr` à `radiofrance.fr`, et ses en-têtes tiennent en 1,1 Ko. C'est
+ce que lisent la radio 0.11.0 et le module 0.9.0.
+
 Pour lire ces épisodes-là, il faudrait donc aller chercher l'adresse du flux dans la page de
 l'émission et lire du M4A : le décodeur AAC est déjà dans la radio (DAB+), pas la lecture du
 fichier M4A. Pour « Mon petit France Inter », il faudrait l'écoute d'un flux en direct par le
@@ -90,12 +103,15 @@ Radio France ──HTTPS──> ESP32 ──liaison SPI──> STM32 ──> hau
 
 - **Modem** (`esp32/main/`) : `net.c` allume le Wi-Fi à la première demande et le coupe après
   2 minutes sans usage, ou en veille. `replay.c` interroge l'API et télécharge ; après une coupure
-  il reprend le fichier au même octet. Les adresses et la clé ne quittent pas le modem : la radio
+  il reprend le fichier au même octet. D'un fichier M4A, il lit la table (`m4a.c`) et envoie les
+  trames AAC une à une, étiquetées en ADTS ; après une coupure il reprend à la même trame. Les adresses et la clé ne quittent pas le modem : la radio
   ne connaît que des numéros.
 - **Liaison** (`btlink_proto.h`, `BL_FLAG_DATA`) : deux flux d'octets sans perte, à côté du son de
   l'enceinte. La radio demande chaque paquet, donc règle le débit ; un paquet perdu est renvoyé.
 - **Radio** (`firmware/App/replay/`) : `rpplayer.c` garde jusqu'à 65 s d'avance et environ 3 min de
-  ce qui vient d'être joué, dans 4 Mo de SDRAM. Un petit déplacement est donc immédiat.
+  ce qui vient d'être joué, dans 4 Mo de SDRAM. Un petit déplacement est donc immédiat. Le MP3 est
+  décodé par minimp3, l'AAC par FAAD2, le décodeur du DAB+ (un seul des deux décodeurs AAC ouvert à
+  la fois).
 
 ## 4. Wi-Fi et Bluetooth ensemble
 

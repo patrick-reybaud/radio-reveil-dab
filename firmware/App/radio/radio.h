@@ -66,6 +66,9 @@ void radio_play(uint16_t sid);
 /* Arrête la lecture et coupe le dongle (radio_play le rallume). */
 void radio_stop(void);
 
+/* Tâche audio seulement : le décodeur AAC du direct rend sa mémoire (le replay ouvre le sien pour une
+ * émission en AAC, et le tas n'en loge qu'un à coup sûr). Il se rouvre seul à la première trame du direct. */
+void radio_aac_release(void);
 void radio_set_volume(uint8_t volume);          /* 0..100, appliqué immédiatement */
 /* Montée progressive de 0 au volume donné (réveil). */
 void radio_fade_in(uint8_t volume, uint16_t seconds);

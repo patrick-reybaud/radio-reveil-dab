@@ -71,9 +71,46 @@ bool storage_write(store_key_t key, const void *buf, size_t len)
     return true;
 }
 
+/* ------------------------------------------------ décodeur AAC de la radio */
+/* Sa mémoire est comptée : un seul décodeur ouvert à la fois, et tout est rendu à la fin */
+static size_t faad_live, faad_peak;
+static int faad_blocks, dab_releases;
+void *faad_port_malloc(size_t n)
+{
+    size_t *q = malloc(n + 16);
+    q[0] = n;
+    faad_live += n;
+    faad_blocks++;
+    if (faad_live > faad_peak)
+        faad_peak = faad_live;
+    return q + 2;
+}
+void faad_port_free(void *v)
+{
+    if (!v)
+        return;
+    size_t *q = (size_t *)v - 2;
+    faad_live -= q[0];
+    faad_blocks--;
+    free(q);
+}
+/* le décodeur du direct rend sa mémoire avant que celui du replay s'ouvre */
+void radio_aac_release(void) { dab_releases++; }
+
 /* ------------------------------------------------ modem d'essai */
 static uint8_t *mp3;
 static uint32_t mp3_len;
+/* Le fichier joué : MP3 à 128 kbit/s, ou flux AAC tel que le modem l'envoie (trames ADTS), dont on
+ * connaît alors le début de chaque trame : une écoute commence toujours sur l'une d'elles */
+static uint32_t media_rate = 16000, *aac_at, aac_frames, aac_hz;
+static bool media_aac, info_lost;        /* info_lost : l'annonce du modem (« RP INFO ») se perd */
+static uint32_t media_pos(uint32_t sec)
+{
+    if (!media_aac)
+        return sec * 16000;
+    uint64_t f = (uint64_t)sec * aac_hz / 1024;
+    return f < aac_frames ? aac_at[f] : mp3_len;
+}
 static uint8_t ring0[65536], ring1[16384];
 static struct {
     uint32_t pos;
@@ -123,10 +160,14 @@ bool btlink_send(const char *t)
     char s[32], c[24];
     if (sscanf(t, "RP PLAY %lu %lu %u", &id, &sec, &gen) == 3) {
         st.gen = (uint8_t)gen;
-        st.pos = (uint32_t)sec * 16000;
+        st.pos = media_pos((uint32_t)sec);
         st.on = true;
         chan_open(BL_CH_AUDIO, st.gen);
-        snprintf(event, sizeof event, id == 666 ? "RP ERR %u GONE" : "RP INFO %u %lu 16000", gen, (unsigned long)mp3_len);
+        if (id == 666)
+            snprintf(event, sizeof event, "RP ERR %u GONE", gen);
+        else if (!info_lost)
+            snprintf(event, sizeof event, "RP INFO %u %lu %lu%s", gen, (unsigned long)mp3_len, (unsigned long)media_rate,
+                     media_aac ? " A" : "");
         if (id == 666)
             st.on = false;
     } else if (!strcmp(t, "RP STOP") || !strcmp(t, "RP OFF")) {
@@ -260,9 +301,11 @@ static replay_stats_t k;
 
 static void test_play(void)
 {
-    replay_item_t it = {.id = 1, .start = 1, .dur_s = mp3_len / 16000 + 9, .title = "essai"};
-    uint32_t dur = mp3_len / 16000;
-    printf("lecture d'un fichier de %u s\n", dur);
+    replay_item_t it = {.id = 1, .start = 1, .dur_s = mp3_len / media_rate + 9, .title = "essai"};
+    uint32_t dur = mp3_len / media_rate;
+    printf("lecture d'un fichier %s de %u s\n", media_aac ? "AAC" : "MP3", dur);
+    GET();
+    uint32_t under0 = k.underruns, bad0 = k.bad_frames, jumps0 = jumps;
     replay_play(&it, "FRANCE INTER");
     GET();
     CHECK(s.state == REPLAY_STARTING && s.pos_s == 0);
@@ -274,10 +317,10 @@ static void test_play(void)
     uint32_t w0 = written, t0 = test_ticks;
     run(10000);
     GET();
-    CHECK(silence_ms == 0 && k.underruns == 0 && k.bad_frames <= 1);
+    CHECK(silence_ms == 0 && k.underruns == under0 && k.bad_frames <= bad0 + 1);
     CHECK(abs((int)(written - w0) - (int)(test_ticks - t0) * 48) < 3000);
     CHECK(s.pos_s >= 10 && s.pos_s <= 12);
-    printf("   position %u s après 11,5 s, avance %u s, niveau %.0f, sauts %u\n", s.pos_s, s.ahead_s, sqrt(energy / written), jumps);
+    printf("   position %u s après 11,5 s, avance %u s, niveau %.0f, sauts %u\n", s.pos_s, s.ahead_s, sqrt(energy / written), jumps - jumps0);
 
     /* avancer dans l'avance déjà reçue, puis reculer dans ce qui vient d'être joué : sans demande */
     int cmds = n_sent;
@@ -325,6 +368,153 @@ static void test_play(void)
     run(5000);
     GET();
     CHECK(s.state == REPLAY_OFF && s.end_seq == e + 2);
+}
+
+/* Le fichier joué devient le flux AAC donné (ADTS) */
+static void use_aac(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        exit(2);
+    fseek(f, 0, SEEK_END);
+    mp3_len = (uint32_t)ftell(f);
+    rewind(f);
+    mp3 = malloc(mp3_len);
+    mp3_len = (uint32_t)fread(mp3, 1, mp3_len, f);
+    fclose(f);
+    static const uint32_t hz[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000};
+    aac_hz = hz[mp3[2] >> 2 & 15];
+    aac_at = malloc((mp3_len / 8 + 1) * sizeof *aac_at);
+    aac_frames = 0;
+    for (uint32_t at = 0; at + 7 <= mp3_len;) {
+        aac_at[aac_frames++] = at;
+        at += (uint32_t)(mp3[at + 3] & 3) << 11 | (uint32_t)mp3[at + 4] << 3 | mp3[at + 5] >> 5;
+    }
+    media_aac = true;
+    media_rate = (uint32_t)((uint64_t)mp3_len * aac_hz / ((uint64_t)aac_frames * 1024));
+    faad_peak = faad_live;      /* le plus haut de cette émission, en lecture normale */
+}
+
+/* Émissions en AAC : ce que le module et la radio se disent, et ce qui se passe quand le flux est abîmé */
+static void test_aac(void)
+{
+    replay_item_t it = {.id = 1, .start = 1, .title = "essai"};
+    uint32_t dur = mp3_len / media_rate;
+
+    /* Tout est rendu après une écoute : le décodeur du direct pourra rouvrir le sien */
+    CHECK(dab_releases > 0);                    /* celui du direct avait cédé la place */
+    replay_audio_release();
+    CHECK(faad_live == 0 && faad_blocks == 0);
+    printf("   mémoire du décodeur AAC : %zu octets au plus en lecture normale, tout est rendu\n", faad_peak);
+    CHECK(faad_peak < 100000);                  /* sur ce Mac ; la carte, en 32 bits, en demande moins */
+
+    /* L'annonce du modem se perd : le début du flux montre que c'est de l'AAC */
+    printf("AAC sans que le modem le dise, puis flux abîmé\n");
+    info_lost = true;
+    uint32_t w0 = written;
+    double e0 = energy;
+    replay_play(&it, "");
+    run(6000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.pos_s >= 4 && s.pos_s <= 6 && written - w0 > 4 * 48000);
+    CHECK(sqrt((energy - e0) / (written - w0)) > 1000);
+    info_lost = false;
+
+    /* Des octets changés dans ce qui est encore devant : les trames touchées sont passées, la
+     * suite s'entend, rien ne s'arrête */
+    replay_stop();
+    run(100);
+    uint32_t seed = 3, hit = 0;
+    for (uint32_t at = media_pos(20); at < media_pos(40); at += 700 + seed % 900) {
+        seed = seed * 1664525u + 1013904223u;
+        mp3[at] ^= (uint8_t)(1u << (seed >> 9 & 7));
+        hit++;
+    }
+    /* un trou : des trames entières remplacées par n'importe quoi, puis des débuts de trame factices */
+    for (uint32_t at = media_pos(45); at < media_pos(47); at++) {
+        seed = seed * 1664525u + 1013904223u;
+        mp3[at] = at % 97 == 0 ? 0xFF : at % 97 == 1 ? 0xF1 : (uint8_t)(seed >> 11);
+    }
+    replay_play(&it, "");
+    run(2000);
+    GET();
+    uint32_t bad0 = k.bad_frames, w1 = written, t1 = test_ticks, j1 = jumps;
+    silence_ms = 0;
+    run(58000);
+    GET();
+    printf("   %u octets abîmés et deux secondes de bruit : %u trames passées, %u ms de silence, %u sauts du son, position %u s\n",
+           hit, k.bad_frames - bad0, silence_ms, jumps - j1, s.pos_s);
+    /* Une trame abîmée est passée, la suivante est jouée à sa place : le son ne s'arrête pas (l'avance
+     * y pourvoit), et l'émission avance d'autant plus vite, de quelques secondes ici */
+    CHECK(s.state == REPLAY_PLAYING && s.pos_s >= 60 && s.pos_s <= 75);
+    CHECK(k.bad_frames - bad0 > 50 && k.bad_frames - bad0 < 800);
+    CHECK(silence_ms == 0 && written - w1 > (test_ticks - t1) * 48 - 48000);
+
+    /* Fin d'émission : la dernière trame est jouée, puis la radio reprend */
+    replay_seek(dur - 5);
+    uint32_t e = s.end_seq;
+    run(12000);
+    GET();
+    CHECK(s.state == REPLAY_OFF && s.end_seq == e + 1);
+    replay_audio_release();
+    CHECK(faad_live == 0 && faad_blocks == 0);
+
+    /* Ce que la radio dit au module : « RP CAP 1 » une fois après chaque présentation d'un module qui
+     * sait chercher ces émissions (0.9.0 ou plus), jamais à un module plus ancien */
+    int n0 = n_sent;
+    replay_link_event("HELLO bt_modem 0.8.0 cablage A");
+    replay_play(&it, "");
+    run(200);
+    replay_stop();
+    run(100);
+    bool said = false;
+    for (int i = n0; i < n_sent; i++)
+        said = said || !strncmp(sent[i % 64], "RP CAP", 6);
+    CHECK(!said);
+    n0 = n_sent;
+    replay_link_event("HELLO bt_modem 0.9.0 cablage A");
+    replay_play(&it, "");
+    run(200);
+    replay_stop();
+    run(100);
+    replay_play(&it, "");
+    run(200);
+    replay_stop();
+    run(100);
+    int caps = 0;
+    for (int i = n0; i < n_sent; i++)
+        caps += !strcmp(sent[i % 64], "RP CAP 1");
+    CHECK(caps == 1 && !strcmp(sent[n0 % 64], "RP CAP 1"));
+    replay_link_event("HELLO bt_modem 0.10.2 cablage A");       /* une présentation de plus : on le redit */
+    replay_play(&it, "");
+    run(200);
+    replay_stop();
+    for (int i = n0, c = 0; i < n_sent; i++)
+        if (!strcmp(sent[i % 64], "RP CAP 1") && ++c == 2)
+            caps = 2;
+    CHECK(caps == 2);
+    /* la liaison retombe et revient (le module a été éteint pour la veille, ou a repris une version
+     * plus ancienne) : rien n'est dit avant qu'il se présente de nouveau */
+    n0 = n_sent;
+    replay_link_up(false);
+    replay_link_up(true);
+    replay_play(&it, "");
+    run(200);
+    replay_stop();
+    run(100);
+    caps = 0;
+    for (int i = n0; i < n_sent; i++)
+        caps += !strncmp(sent[i % 64], "RP CAP", 6);
+    CHECK(caps == 0);
+    replay_link_event("HELLO bt_modem 0.9.0 cablage A");
+    replay_play(&it, "");
+    run(200);
+    replay_stop();
+    run(100);
+    for (int i = n0; i < n_sent; i++)
+        caps += !strcmp(sent[i % 64], "RP CAP 1");
+    CHECK(caps == 1);
+    replay_audio_release();
 }
 
 static void test_trouble(void)
@@ -715,6 +905,16 @@ int main(int argc, char **argv)
     test_lists();
     test_find();
     test_favs();
+    /* Les mêmes gestes sur une émission en AAC, puis ce qui lui est propre ; à 48 kHz comme celles
+     * de Radio France, puis à 44,1 kHz */
+    for (int i = 2; i < argc; i++) {
+        run(3000);
+        free(mp3);
+        free(aac_at);
+        use_aac(argv[i]);
+        test_play();
+        test_aac();
+    }
     printf(fails ? "%d échecs\n" : "replay : tout passe\n", fails);
     return fails != 0;
 }

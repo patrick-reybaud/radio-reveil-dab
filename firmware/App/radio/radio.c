@@ -623,6 +623,14 @@ static NeAACDecHandle dec;
 static int cur_fmt = -1;
 static uint32_t frames_per_au = 1920, out_rate = 48000;
 
+void radio_aac_release(void)
+{
+    if (dec)
+        NeAACDecClose(dec);
+    dec = NULL;
+    cur_fmt = -1;
+}
+
 /* Décode l'AU suivante de la file différée. Retourne le nombre de trames stéréo, et dans *pcm le son,
  * valable jusqu'à l'appel suivant ; 0 s'il n'y a rien à lire (*empty vrai) ou si l'AU est inutilisable. */
 static uint32_t decode_next(int16_t **pcm_out, bool *empty)
@@ -769,6 +777,7 @@ static void audio_task(void *arg)
         }
         if (src != SRC_RADIO) {
             /* fin du flux : la radio reprend en direct */
+            replay_audio_release();
             audio_out_flush();
             audio_out_regulate(0, 0);
             audio_out_set_rate(out_rate);

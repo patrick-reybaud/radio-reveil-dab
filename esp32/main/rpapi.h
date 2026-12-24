@@ -8,13 +8,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Une diffusion réécoutable */
+/* Une diffusion réécoutable. L'API donne le fichier MP3 d'une partie seulement des diffusions ; pour
+ * les autres elle ne donne que l'adresse de leur page sur le site de Radio France, où se lit celle
+ * de leur fichier (rpapi_scan), le plus souvent un M4A (m4a.h). */
 typedef struct {
     int64_t start;          /* heure de diffusion, UTC */
-    uint32_t duration;      /* secondes */
+    uint32_t duration;      /* secondes, 0 si inconnue */
     const char *show;       /* émission, "" si inconnue */
     const char *title;
-    const char *url;        /* MP3 */
+    const char *url;        /* fichier MP3 donné par l'API, "" s'il n'y en a pas */
+    const char *page;       /* sinon, page de la diffusion sur le site */
     const char *show_url;   /* page de l'émission, "" si inconnue */
 } rpapi_item_t;
 
@@ -34,9 +37,29 @@ bool rpapi_show_query(char *buf, size_t size, const char *show_url, const char *
 
 /* Lit une réponse. Seules les diffusions commencées dans [start, end[ sont gardées : l'API rend
  * aussi celles qui étaient en cours au début de la tranche, déjà vues dans la précédente.
+ * `pages` : les diffusions qui n'ont que leur page sont rendues aussi (la radio sait lire leur
+ * fichier) ; sinon elles comptent parmi celles sans fichier, comme avant.
  * Retourne false si la réponse n'est pas celle attendue. */
-bool rpapi_day_parse(const char *json, int64_t start, int64_t end, rpapi_item_cb cb, void *ctx, rpapi_result_t *res);
-bool rpapi_show_parse(const char *json, rpapi_item_cb cb, void *ctx, rpapi_result_t *res);
+bool rpapi_day_parse(const char *json, int64_t start, int64_t end, bool pages, rpapi_item_cb cb, void *ctx, rpapi_result_t *res);
+bool rpapi_show_parse(const char *json, bool pages, rpapi_item_cb cb, void *ctx, rpapi_result_t *res);
+
+/* Adresse du fichier audio d'une diffusion, lue dans sa page web : le bloc de description que le
+ * site y place pour les moteurs de recherche (JSON-LD) la donne sous le nom « contentUrl ». La page
+ * arrive par morceaux, on s'arrête dès que l'adresse est là (vers 12 Ko sur 400). */
+#define RPAPI_MEDIA_MAX 400
+typedef enum { RPAPI_MEDIA_NONE, RPAPI_MEDIA_MP3, RPAPI_MEDIA_M4A } rpapi_media_t;
+typedef struct {
+    uint8_t state, matched, hex;
+    uint16_t len;
+    char url[RPAPI_MEDIA_MAX];
+} rpapi_scan_t;
+void rpapi_scan_init(rpapi_scan_t *s);
+/* Donne un morceau de la page. Retourne le genre du fichier dès que son adresse est entière dans
+ * `s->url`, RPAPI_MEDIA_NONE s'il faut la suite. Une adresse qui n'est ni un MP3 ni un M4A est
+ * passée, la recherche continue. */
+rpapi_media_t rpapi_scan(rpapi_scan_t *s, const char *data, size_t n);
+/* Genre d'un fichier d'après la fin de son adresse (avant un éventuel « ? ») */
+rpapi_media_t rpapi_media_kind(const char *url);
 
 /* Émissions d'une station, par pages de RPAPI_SHOWS (l'API n'en donne pas plus à la fois). Elle n'a
  * pas de recherche : le modem lit la liste entière et cherche lui-même dans les titres. */

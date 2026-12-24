@@ -55,6 +55,7 @@ main/audio.c   deux tampons de son : téléphone → radio, radio → enceinte
 components/btstack_config   configuration de BTstack (btstack_config.h)
 main/net.c     Wi-Fi : réseau de la maison, allumage à la demande, priorité au son Bluetooth
 main/replay.c  replay : demandes à l'API, téléchargement des émissions ; rpapi.c en lit les réponses
+               et la page d'une diffusion ; m4a.c lit les fichiers M4A (trames AAC envoyées en ADTS)
 main/chan.c    canaux de données sans perte vers la radio (listes, MP3)
 main/update.c  mode mise à jour : Wi-Fi, serveur web, écriture de la nouvelle version, relais vers la radio
 main/majnet.c  mise à jour depuis GitHub : lit la dernière version publiée et en télécharge les fichiers
@@ -100,7 +101,8 @@ affiché par la radio précédé de « ← ».
 | `RP KEY <clé>`, `RP KEY -` | `RP KEY OK` | garde en NVS la clé de l'Open API de Radio France, ou l'oublie ; `tools/replay_key.py` l'envoie sans l'afficher |
 | `RP DAY <station> <début> <heures> <flux>` | liste (voir plus bas) | diffusions réécoutables commencées dans la tranche ; station : nom de l'API (`FRANCEINTER`) ; début en secondes UTC |
 | `RP SHOW <n°> <suite ou -> <flux>` | liste | épisodes de l'émission à laquelle appartient la diffusion n°, 20 par demande |
-| `RP PLAY <n°> <seconde> <flux>` | `RP INFO <flux> <octets> <octets/s>`, puis le MP3 ; ou `RP ERR <flux> <code>` | télécharge la diffusion à partir de cette seconde |
+| `RP CAP <n>` | | ce que la radio sait lire : `1` = l'AAC (radio 0.11.0 ou plus). Les diffusions dont l'API ne donne que la page web lui sont alors proposées aussi ; sans ce mot, elles restent comptées « sans fichier ». À redire après chaque redémarrage du module |
+| `RP PLAY <n°> <seconde> <flux>` | `RP INFO <flux> <octets> <octets/s> [A]`, puis le son ; ou `RP ERR <flux> <code>` | télécharge la diffusion à partir de cette seconde. Sans `A` : le fichier MP3 tel quel. Avec `A` : les trames AAC d'un fichier M4A, chacune derrière un en-tête ADTS de 7 octets (`m4a.c`) ; `<octets>` et `<octets/s>` décrivent ce flux-là |
 | `RP STOP`, `RP OFF` | `NET OFF` si le Wi-Fi était allumé | arrête l'écoute ; `RP OFF` (veille) coupe aussi le Wi-Fi |
 | `RP STAT` | `RP STAT cle=<0/1> api=<demandes> ram=<octets> ext=<octets>` | |
 | `WSTAT` | `WCFG 1 <nom>` ou `WCFG 0`, `WKEY <0/1>`, puis `NET STA <adresse>` ou `NET OFF` | réseau enregistré, clé de l'Open API présente, état du Wi-Fi |
@@ -118,7 +120,17 @@ champs séparés par des tabulations : `I n° début durée épisodes? émission
 trouvée, `P <émissions passées en revue>` après chaque page lue, puis `N 0 <+ s'il y en avait plus de 60>`.
 Codes d'erreur : `NOKEY`, `KEY` (refusée),
 `QUOTA`, `NOWIFI` (aucun réseau enregistré), `WIFI` (injoignable), `API`, `GONE` (numéro oublié),
-`FILE`, `MEM` (pas de mémoire externe).
+`FILE`, `MEM` (pas de mémoire externe), `NOAUDIO` (la page de la diffusion n'a pas de fichier audio),
+`FORMAT` (fichier M4A illisible, ou d'un autre codec que l'AAC LC).
+
+**Diffusions sans MP3.** L'Open API ne donne le fichier MP3 que d'une partie des diffusions ; pour les
+autres (*Affaires sensibles*, la plupart des chroniques) elle donne seulement l'adresse de leur page
+sur le site de Radio France. Le modem lit alors cette page jusqu'à l'adresse du fichier (`"contentUrl"`
+du bloc JSON-LD, dans les 15 premiers kilo-octets), le plus souvent un M4A. D'un M4A il télécharge la
+table (`moov`, 190 octets par seconde d'émission, 2 Mo au plus), en garde la taille de chaque trame
+(2 octets par trame, en mémoire externe, le temps de l'écoute), puis demande les trames par plages
+d'octets. Essais : `tests/replay` (lecture du M4A comparée à ffmpeg, page, API) et `tests/rpqemu`
+(ce code sur un ESP32 émulé, face aux vrais serveurs).
 
 ## Mettre à jour sans fil
 
