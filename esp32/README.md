@@ -100,7 +100,7 @@ affiché par la radio précédé de « ← ».
 | — | `ERR UPDATE <cause>`, `UPDATE WARN chargeur sans retour`, `ERR NVS`, `ERR BT arrets repetes` | mode impossible à démarrer ; chargeur flashé sans retour arrière ; mémoire des réglages inutilisable ; Bluetooth laissé éteint après trois arrêts sur erreur |
 | `RP KEY <clé>`, `RP KEY -` | `RP KEY OK` | garde en NVS la clé de l'Open API de Radio France, ou l'oublie ; `tools/replay_key.py` l'envoie sans l'afficher |
 | `RP DAY <station> <début> <heures> <flux>` | liste (voir plus bas) | diffusions réécoutables commencées dans la tranche ; station : nom de l'API (`FRANCEINTER`) ; début en secondes UTC |
-| `RP SHOW <n°> <suite ou -> <flux>` | liste | épisodes de l'émission à laquelle appartient la diffusion n°, 20 par demande |
+| `RP SHOW <n°> <suite ou -> <flux>` | liste | épisodes de l'émission à laquelle appartient la diffusion n°, 20 par demande. La suite est celle que la liste précédente a rendue, sans que la radio ait à la comprendre : une suite de l'Open API, ou « `#N` » pour la page N de la liste du site |
 | `RP CAP <n>` | | ce que la radio sait lire : `1` = l'AAC (radio 0.11.0 ou plus). Les diffusions dont l'API ne donne que la page web lui sont alors proposées aussi ; sans ce mot, elles restent comptées « sans fichier ». À redire après chaque redémarrage du module |
 | `RP PLAY <n°> <seconde> <flux>` | `RP INFO <flux> <octets> <octets/s> [A]`, puis le son ; ou `RP ERR <flux> <code>` | télécharge la diffusion à partir de cette seconde. Sans `A` : le fichier MP3 tel quel. Avec `A` : les trames AAC d'un fichier M4A, chacune derrière un en-tête ADTS de 7 octets (`m4a.c`) ; `<octets>` et `<octets/s>` décrivent ce flux-là |
 | `RP STOP`, `RP OFF` | `NET OFF` si le Wi-Fi était allumé | arrête l'écoute ; `RP OFF` (veille) coupe aussi le Wi-Fi |
@@ -122,6 +122,23 @@ Codes d'erreur : `NOKEY`, `KEY` (refusée),
 `QUOTA`, `NOWIFI` (aucun réseau enregistré), `WIFI` (injoignable), `API`, `GONE` (numéro oublié),
 `FILE`, `MEM` (pas de mémoire externe), `NOAUDIO` (la page de la diffusion n'a pas de fichier audio),
 `FORMAT` (fichier M4A illisible, ou d'un autre codec que l'AAC LC).
+
+**Épisodes d'une émission : deux sources.** Pour une radio qui lit l'AAC (`RP CAP 1`), la liste des
+épisodes vient du site de Radio France, complétée par l'Open API. Le site sert cette liste en données
+(« `<page de l'émission>/__data.json` », puis « `…?p=2` »…, 50 Ko par page de 20), dans un format à
+plat où chaque objet donne le rang de ses valeurs dans un même tableau. Il a tous les épisodes qui
+ont une page, rediffusions comprises (rattachées à la page de leur première diffusion), depuis le
+début de l'émission. L'API, elle, donne en MP3 des émissions sans page sur le site (le journal de
+7 h). À la première page, le modem interroge l'API ; si elle donne tout en MP3 il s'en tient à elle
+(la suite qu'il rend est alors la sienne). Sinon il lit le site, y reporte les MP3 de l'API pour les
+mêmes diffusions (même heure, à la seconde), et rend cette liste, suite « `#2` », sauf si l'émission
+vit sur l'API (liste de l'API plus fournie, surtout en MP3, ou plus d'un épisode sur cinq qui n'a
+de fichier que par elle : `rpapi_rows_pick`) ; les pages « `#N` » ne viennent que du site. Toute
+réponse est regardée avant d'être lue : 32 niveaux d'emboîtement et 12 000 valeurs au plus. Un épisode qui a un son mais
+pas de page n'est pas compté « sans fichier » s'il tient tout entier dans un épisode proposé de la
+même page (le récit et l'invité d'une émission dont l'intégrale est là). Si le site ne répond pas ou
+change de forme, la première page est celle de l'API. Code : `rpapi_site_*`, `rpapi_rows_*`
+(`rpapi.c`), `show_job` (`replay.c`).
 
 **Diffusions sans MP3.** L'Open API ne donne le fichier MP3 que d'une partie des diffusions ; pour les
 autres (*Affaires sensibles*, la plupart des chroniques) elle donne seulement l'adresse de leur page

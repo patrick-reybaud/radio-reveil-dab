@@ -15,4 +15,6 @@ cd tests/majqemu && ./lancer.sh                                 # la dernière v
 MAJ_TAG=v0.9.0 ./lancer.sh                                      # une version d'essai (prerelease)
 ```
 
-`lancer.sh` construit dans `build/`, ou dans le dossier donné par `BUILD`.
+`lancer.sh` construit dans `build/`, ou dans le dossier donné par `BUILD`. Il écrit en tête la version
+essayée et ne s'arrête pas de lui-même : après la ligne « N échec(s) », le module redémarre sur la
+version publiée, et il faut arrêter l'émulateur (Ctrl-A puis X).

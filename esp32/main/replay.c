@@ -36,6 +36,9 @@ static const char *TAG = "replay";
 #define REPLAY_TITLE 160         /* titre d'une ligne de liste */
 #define SHOW_URL 160             /* adresse de la page d'une émission, zéro final compris */
 #define PAGE_MAX (512u * 1024u)  /* page d'une diffusion : l'adresse de son fichier est dans les premiers kilo-octets */
+#define SITE_MAX (128u * 1024u)  /* une page de la liste d'épisodes du site : 35 à 60 Ko */
+#define SITE_MS 15000            /* temps laissé au site pour la donner */
+#define JOB_MS 70000             /* la radio renonce au bout de 80 s (rpcat.c) : répondre avant */
 #define MOOV_MAX (2048u * 1024u) /* table d'un fichier M4A : trois heures d'émission */
 
 /* Adresses des émissions annoncées à la radio, qui ne connaît que leur numéro. `url` est le fichier
@@ -268,11 +271,174 @@ static char *api_post(const char *body, uint8_t gen, const char **err)
     return buf;
 }
 
+/* ---------------------------------------------------------------- épisodes d'une émission */
+
+/* Lit une adresse du site en entier (texte terminé par un zéro, à libérer). NULL si le site ne
+ * répond pas comme attendu dans le temps donné, ou si la radio a demandé autre chose entre-temps :
+ * passé la connexion, l'attente se fait par pas d'une demi-seconde, comme pour l'API. */
+static char *site_get(const char *url, uint8_t gen, uint32_t budget_ms)
+{
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 2048,
+        .buffer_size_tx = 1024,
+        .timeout_ms = 10000,
+        .user_agent = "radio-reveil (ESP32)",
+        .disable_auto_redirect = true,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    size_t cap = 65536, got = 0;
+    char *buf = c ? ext_malloc(cap + 1) : NULL;
+    bool done = false;
+    TickType_t t0 = xTaskGetTickCount();
+#define SITE_LATE() (list_gen != gen || xTaskGetTickCount() - t0 > pdMS_TO_TICKS(budget_ms))
+    if (c)
+        esp_http_client_set_header(c, "Accept-Encoding", "identity");    /* le client ne sait pas décompresser */
+    for (int hop = 0; buf && hop < 3 && !SITE_LATE(); hop++) {
+        int64_t h;
+        esp_http_client_set_timeout_ms(c, 10000);
+        if (esp_http_client_open(c, 0) != ESP_OK)
+            break;
+        esp_http_client_set_timeout_ms(c, 500);
+        while ((h = esp_http_client_fetch_headers(c)) == -ESP_ERR_HTTP_EAGAIN)
+            if (SITE_LATE())
+                break;
+        if (h < 0)
+            break;
+        int status = esp_http_client_get_status_code(c);
+        if (status >= 301 && status <= 308 && status != 304) {
+            esp_err_t e = esp_http_client_set_redirection(c);
+            esp_http_client_close(c);
+            if (e != ESP_OK)
+                break;
+            continue;
+        }
+        if (status != 200) {
+            ESP_LOGW(TAG, "site : statut %d", status);
+            break;
+        }
+        while (!SITE_LATE()) {
+            if (got == cap) {
+                char *p = cap < SITE_MAX ? heap_caps_realloc(buf, cap * 2 + 1, MALLOC_CAP_SPIRAM) : NULL;
+                if (!p)
+                    break;
+                buf = p;
+                cap *= 2;
+            }
+            int n = esp_http_client_read(c, buf + got, (int)(cap - got));
+            if (n == -ESP_ERR_HTTP_EAGAIN)
+                continue;
+            if (n < 0)
+                break;
+            if (n == 0) {
+                done = esp_http_client_is_complete_data_received(c);
+                break;
+            }
+            got += (size_t)n;
+        }
+        break;
+    }
+#undef SITE_LATE
+    if (c) {
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+    }
+    if (!done) {
+        ESP_LOGW(TAG, "site : liste non reçue (%u octets)", (unsigned)got);
+        free(buf);
+        return NULL;
+    }
+    buf[got] = 0;
+    ESP_LOGI(TAG, "site : %u octets en %" PRIu32 " ms", (unsigned)got, (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount() - t0));
+    return buf;
+}
+
+static void emit_rows(emit_t *e, const rpapi_rows_t *l)
+{
+    for (int i = 0; i < l->n; i++) {
+        const rpapi_row_t *r = &l->rows[i];
+        if (!r->url[0])
+            continue;
+        rpapi_item_t it = {.start = r->start, .duration = r->duration, .show = "", .title = r->title,
+                           .url = r->page ? "" : r->url, .page = r->page ? r->url : "", .show_url = ""};
+        emit(e, &it);
+    }
+}
+
+/* Épisodes d'une émission, pour une radio qui lit l'AAC : la liste du site de Radio France, complétée
+ * par celle de l'Open API. Le site a tous les épisodes qui ont une page, rediffusions et années
+ * passées comprises ; l'API donne en MP3 ceux qui n'en ont pas (certains journaux, parfois le
+ * dernier épisode). `url` est l'adresse de la page `page` de la liste du site ; `t0`, le moment où
+ * la demande de la radio a été prise.
+ *
+ * Première page : l'API d'abord. Si elle donne tout en MP3, on s'en tient à elle, comme avant, et
+ * la suite viendra d'elle aussi. Sinon on lit le site et rpapi_rows_pick réunit les deux listes et
+ * choisit. Pages suivantes (« #N ») : le site seul, six fois plus rapide.
+ *
+ * Retourne true une fois la liste écrite (`res` : épisodes sans fichier et suite) ; sinon `*err`
+ * dit pourquoi, NULL si la radio a demandé autre chose entre-temps. */
+static bool show_job(const job_t *j, const char *show_url, const char *url, unsigned page, TickType_t t0, emit_t *e,
+                     rpapi_result_t *res, const char **err)
+{
+    static char body[512];               /* hors de la pile ; une seule tâche fait les listes */
+    rpapi_rows_t api_rows = {.rows = ext_malloc(RPAPI_ROWS * sizeof(rpapi_row_t))};
+    rpapi_rows_t site = {.rows = ext_malloc(RPAPI_ROWS * sizeof(rpapi_row_t))};
+    rpapi_result_t ra = {0}, rs = {0};
+    bool api_ok = false, site_ok = false, sent = false;
+    const char *api_err = "API";
+    char *json;
+    *err = "MEM";
+    if (!api_rows.rows || !site.rows)
+        goto end;
+    *err = NULL;
+    if (page == 1 && rpapi_show_query(body, sizeof body, show_url, "")) {
+        json = api_post(body, j->gen, &api_err);
+        if (json) {
+            api_ok = rpapi_show_parse(json, true, rpapi_rows_add, &api_rows, &ra);
+            free(json);
+        }
+        if (list_gen != j->gen)
+            goto end;
+    }
+    bool all_mp3 = api_ok && api_rows.n > 0 && !ra.hidden && !api_rows.dropped && api_rows.mp3 == api_rows.n;
+    uint32_t spent = pdTICKS_TO_MS(xTaskGetTickCount() - t0);
+    /* une API très lente a pu prendre presque tout le temps que la radio accorde : on s'en tient
+     * alors à sa liste plutôt que de répondre trop tard */
+    if (!all_mp3 && spent + 2000 < JOB_MS) {
+        json = site_get(url, j->gen, JOB_MS - spent < SITE_MS ? JOB_MS - spent : SITE_MS);
+        if (json) {
+            site_ok = rpapi_site_parse(json, page, true, rpapi_rows_add, &site, &rs);
+            free(json);
+        }
+        if (list_gen != j->gen)
+            goto end;
+    }
+    const rpapi_rows_t *l = rpapi_rows_pick(site_ok ? &site : NULL, &rs, api_ok ? &api_rows : NULL, &ra, res);
+    if (!l || (page == 1 && !api_ok && !res->items)) {
+        /* rien à montrer et l'API n'a pas répondu : c'est sa panne qu'il faut dire (clé refusée,
+         * quota), pas « aucun épisode » */
+        *err = page == 1 ? api_err : "API";
+        goto end;
+    }
+    ESP_LOGI(TAG, "épisodes, page %u : %d à écouter, %d sans fichier, liste %s", page, res->items, res->hidden,
+             l == &site ? (api_ok ? "du site complétée par l'API" : "du site") : all_mp3 ? "de l'API, toute en MP3" : "de l'API");
+    emit_rows(e, l);
+    sent = true;
+end:
+    free(api_rows.rows);
+    free(site.rows);
+    return sent;
+}
+
 static void run_job(const job_t *j)
 {
     const char *err = NULL;
+    TickType_t t0 = xTaskGetTickCount();
+    static char site_url[RPAPI_SITE_URL];        /* hors de la pile */
     char body[512], line[64], show_url[SHOW_URL] = "", *json = NULL;
     bool ok = false;
+    unsigned site_page = 0;
     emit_t e = {.gen = j->gen};
     rpapi_result_t res = {0};
     if (!store) {
@@ -288,17 +454,29 @@ static void run_job(const job_t *j)
                 strlcpy(show_url, store[j->id % STORE].show_url, sizeof show_url);
             xSemaphoreGive(store_lock);
         }
-        if (!rpapi_show_query(body, sizeof body, show_url, j->cursor))
+        /* une suite « #N » désigne une page de la liste du site ; toute autre vient de l'Open API */
+        site_page = cap_pages ? rpapi_site_page(j->cursor) : 0;
+        if (site_page && !rpapi_site_url(site_url, sizeof site_url, show_url, site_page))
+            site_page = 0;
+        if (!rpapi_show_query(body, sizeof body, show_url, site_page ? "" : j->cursor))
             err = "GONE";
     } else if (!rpapi_day_query(body, sizeof body, j->station, j->start, j->end)) {
         err = "API";
     }
     if (!err) {
         net_result_t r = net_up(20000);
-        if (r != NET_OK)
+        if (r != NET_OK) {
             err = net_error(r);
-        else
+        } else if (site_page) {
+            out(j->gen, "U\t");
+            out(j->gen, show_url);
+            out(j->gen, "\n");
+            ok = show_job(j, show_url, site_url, site_page, t0, &e, &res, &err);
+            if (!ok && !err)
+                return;          /* la radio a demandé autre chose entre-temps */
+        } else {
             json = api_post(body, j->gen, &err);
+        }
     }
     if (json) {
         if (j->show) {

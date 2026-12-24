@@ -43,6 +43,66 @@ bool rpapi_show_query(char *buf, size_t size, const char *show_url, const char *
 bool rpapi_day_parse(const char *json, int64_t start, int64_t end, bool pages, rpapi_item_cb cb, void *ctx, rpapi_result_t *res);
 bool rpapi_show_parse(const char *json, bool pages, rpapi_item_cb cb, void *ctx, rpapi_result_t *res);
 
+/* Épisodes d'une émission lus sur le site de Radio France, qui les a tous : les diffusions à
+ * l'antenne, les rediffusions (rattachées à la page de leur première diffusion) et les années
+ * passées. L'Open API n'en donne qu'une partie. Le site sert cette liste en données, par pages de
+ * vingt : « <page de l'émission>/__data.json », puis « …/__data.json?p=2 » et ainsi de suite.
+ *
+ * rpapi_site_page : numéro de la page que désigne une suite de liste ; 1 pour "", N pour « #N »,
+ * 0 si la suite n'est pas du site (elle vient alors de l'Open API).
+ * rpapi_site_url : adresse à demander ; false si l'émission n'est pas rangée comme le site le fait
+ * (« …/<station>/podcasts/<émission> »). Les adresses que donne l'API sont au nom de la station
+ * (www.franceinter.fr), qui renvoie à www.radiofrance.fr : on y va tout droit. */
+#define RPAPI_SITE_URL 320
+unsigned rpapi_site_page(const char *cursor);
+bool rpapi_site_url(char *buf, size_t size, const char *show_url, unsigned page);
+/* Lit une page de la liste. Chaque épisode qui a un son et une page est rendu, désigné par sa
+ * page ; les autres (la météo, certains journaux) comptent parmi ceux sans fichier. Avec `gaps`,
+ * ceux qui ont un son mais pas de page sont rendus aussi, sans adresse (`url` et `page` vides),
+ * tout en restant comptés sans fichier : l'Open API en donne parfois le MP3, à retrouver par
+ * l'heure de diffusion, qui est la même des deux côtés. `res->cursor` désigne la page suivante.
+ * Retourne false si la réponse n'a pas la forme attendue. */
+bool rpapi_site_parse(const char *json, unsigned page, bool gaps, rpapi_item_cb cb, void *ctx, rpapi_result_t *res);
+
+/* Les deux listes d'une même émission, réunies. Ni l'une ni l'autre n'est complète : le site n'a
+ * pas de page pour certains journaux, que l'Open API donne en MP3 ; l'API n'a rien pour les
+ * rediffusions ni, souvent, pour le dernier épisode. Les épisodes d'une page sont gardés ici le
+ * temps de les rapprocher. */
+#define RPAPI_ROWS 64
+typedef struct {
+    int64_t start;
+    uint32_t duration;
+    bool page;                    /* `url` est une page du site, où l'adresse du fichier reste à lire */
+    char url[RPAPI_SITE_URL];     /* "" : rien à écouter */
+    char title[160];
+} rpapi_row_t;
+typedef struct {
+    rpapi_row_t *rows;            /* RPAPI_ROWS places, données par l'appelant */
+    int n;
+    int mp3;                      /* épisodes dont le fichier est donné tel quel */
+    int dropped;                  /* épisodes écartés : liste pleine ou adresse trop longue */
+} rpapi_rows_t;
+/* Un rpapi_item_cb : range l'épisode dans le rpapi_rows_t donné en contexte */
+void rpapi_rows_add(void *ctx, const rpapi_item_t *it);
+/* Complète la liste du site par celle de l'API, épisode par épisode (même heure de diffusion) :
+ * le MP3 que donne l'API passe devant la page du site, c'est le chemin le plus court ; une page
+ * donnée par l'API ne sert que si le site n'en a pas. Une diffusion de l'API ne sert qu'un épisode,
+ * et une heure inconnue (0) ne rapproche rien. Retourne le nombre d'épisodes à écouter. */
+int rpapi_rows_merge(rpapi_rows_t *site, const rpapi_rows_t *api);
+/* Réunit les deux listes de la première page d'une émission et dit laquelle écrire ; `site` ou `api`
+ * est NULL quand cette source n'a pas répondu (`rs`, `ra` : ce que leur lecture a rendu). La liste
+ * du site, complétée, est rendue sauf si l'émission vit sur l'API : liste de l'API plus fournie,
+ * surtout en MP3, ou plus d'un épisode sur cinq qui n'a de fichier que par elle (les journaux sans
+ * page sur le site). La suite rendue est celle de la liste choisie, pour que les pages suivantes
+ * viennent de la même source. `res` : épisodes à écouter, épisodes sans fichier, suite. Retourne la
+ * liste à écrire, dont les lignes sans adresse sont à passer ; NULL si aucune source n'a répondu. */
+const rpapi_rows_t *rpapi_rows_pick(rpapi_rows_t *site, const rpapi_result_t *rs, const rpapi_rows_t *api,
+                                    const rpapi_result_t *ra, rpapi_result_t *res);
+/* Épisodes sans adresse qui tiennent tout entiers dans un épisode à écouter, plus long, de la même
+ * liste : le récit et l'invité d'une émission dont l'intégrale est là. Rien ne manque alors à
+ * l'auditeur, et ils ne sont pas à compter parmi les épisodes sans fichier. */
+int rpapi_rows_parts(const rpapi_rows_t *l);
+
 /* Adresse du fichier audio d'une diffusion, lue dans sa page web : le bloc de description que le
  * site y place pour les moteurs de recherche (JSON-LD) la donne sous le nom « contentUrl ». La page
  * arrive par morceaux, on s'arrête dès que l'adresse est là (vers 12 Ko sur 400). */

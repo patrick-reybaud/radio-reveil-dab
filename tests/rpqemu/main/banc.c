@@ -203,7 +203,7 @@ static void say(const char *cmd)
 
 static struct {
     int items, hidden;
-    uint32_t first_id, ids[40];
+    uint32_t first_id, ids[40], starts[40];
     char first_title[96], cursor[24], error[16];
 } got;
 
@@ -226,8 +226,11 @@ static void list(const char *cmd, int seconds)
         if (s[0] == 'I') {
             uint32_t id = strtoul(s + 2, NULL, 10);
             const char *title = strrchr(s, '\t');
-            if (got.items < 40)
+            if (got.items < 40) {
+                const char *t = strchr(s + 2, '\t');
                 got.ids[got.items] = id;
+                got.starts[got.items] = t ? strtoul(t + 1, NULL, 10) : 0;
+            }
             if (!got.items++) {
                 got.first_id = id;
                 snprintf(got.first_title, sizeof got.first_title, "%s", title ? title + 1 : "");
@@ -241,6 +244,19 @@ static void list(const char *cmd, int seconds)
     printf("   %s en %lu ms : %d écoutables, %d sans fichier%s%s ; première : « %s »\n", li.done ? "liste" : "PAS DE RÉPONSE",
            (unsigned long)pdTICKS_TO_MS(xTaskGetTickCount() - t0), got.items, got.hidden, got.error[0] ? ", erreur " : "", got.error,
            got.first_title);
+}
+
+/* Demande une page des épisodes de l'émission `url` : son adresse par morceaux, comme le fait la
+ * radio pour une favorite, puis la demande ; `cursor` vaut « - » pour la première page. */
+static void show_list(const char *url, const char *cursor, int seconds)
+{
+    char c[BL_MSG_MAX + 16];
+    for (size_t at = 0; at < strlen(url); at += 40) {
+        snprintf(c, sizeof c, "RP U%c %.40s", at ? '+' : '=', url + at);
+        say(c);
+    }
+    snprintf(c, sizeof c, "RP SHOWU %u %s %%u", (unsigned)strlen(url), cursor);
+    list(c, seconds);
 }
 
 /* Écoute l'émission `id` depuis la seconde `sec`, jusqu'à `bytes` octets reçus. Retourne le temps
@@ -296,31 +312,70 @@ void app_main(void)
     CHECK(key_ok);
 
     /* --- épisodes d'une émission que Radio France ne publie presque plus qu'en M4A --- */
-    printf("\n-- épisodes d'Affaires sensibles, pour une radio qui ne lit que le MP3\n");
-    for (size_t at = 0; at < strlen(show); at += 40) {
-        snprintf(c, sizeof c, "RP U%c %.40s", at ? '+' : '=', show + at);
-        say(c);
-    }
-    snprintf(c, sizeof c, "RP SHOWU %u - %%u", (unsigned)strlen(show));
-    list(c, 60);
+    printf("\n-- épisodes d'Affaires sensibles, pour une radio qui ne lit que le MP3 : l'Open API seule\n");
+    show_list(show, "-", 60);
     int mp3_only = got.items;
-    CHECK(li.done && !got.error[0] && got.items + got.hidden == 20);
+    CHECK(li.done && !got.error[0] && got.items + got.hidden == 20 && got.cursor[0] && got.cursor[0] != '#');
 
-    printf("\n-- les mêmes, pour une radio qui lit l'AAC\n");
+    /* --- la liste du site, complétée par l'API : tout s'écoute, rediffusions comprises --- */
+    printf("\n-- les mêmes, pour une radio qui lit l'AAC : la liste du site, complétée par l'API\n");
     say("RP CAP 1");
-    for (size_t at = 0; at < strlen(show); at += 40) {
-        snprintf(c, sizeof c, "RP U%c %.40s", at ? '+' : '=', show + at);
-        say(c);
+    show_list(show, "-", 90);
+    CHECK(li.done && !got.error[0] && got.items >= 19 && got.items > mp3_only + 10 && got.items + got.hidden == 20);
+    CHECK(!strcmp(got.cursor, "#2"));
+    uint32_t episode = got.first_id, page1[40];
+    int n1 = got.items < 40 ? got.items : 40;
+    memcpy(page1, got.starts, sizeof page1);
+
+    printf("\n-- page suivante : le site seul\n");
+    show_list(show, "#2", 60);
+    CHECK(li.done && !got.error[0] && got.items >= 15 && got.items + got.hidden == 20 && !strcmp(got.cursor, "#3"));
+    /* aucune diffusion de la première page ne revient dans la deuxième : on compare les heures de
+     * diffusion, les numéros donnés par le module étant neufs à chaque ligne */
+    int again = 0, timed = 0;
+    for (int i = 0; i < got.items && i < 40; i++) {
+        timed += got.starts[i] > 1000000000;
+        for (int k = 0; k < n1; k++)
+            again += got.starts[i] == page1[k];
     }
-    snprintf(c, sizeof c, "RP SHOWU %u - %%u", (unsigned)strlen(show));
-    list(c, 60);
-    CHECK(li.done && !got.error[0] && got.items >= 15 && got.items > mp3_only + 10 && got.items + got.hidden == 20);
-    uint32_t episode = got.first_id;
+    CHECK(again == 0 && timed == (got.items < 40 ? got.items : 40));
+    uint32_t older = got.ids[got.items > 0 ? (got.items < 40 ? got.items : 40) - 1 : 0];
+
+    /* la page 181 est la dernière le 24/12/2026 ; l'émission grandit, on ne demande donc pas ici
+     * qu'elle le reste (une dernière page sans suite est essayée par tests/replay) */
+    printf("\n-- page 181 : les débuts de l'émission\n");
+    show_list(show, "#181", 60);
+    CHECK(li.done && !got.error[0] && got.items > 0 && got.items <= 20);
+    uint32_t oldest = got.first_id;
+
+    printf("\n-- au-delà de la dernière page : une erreur, pas de liste\n");
+    show_list(show, "#999", 60);
+    CHECK(li.done && got.error[0] && got.items == 0);
+
+    printf("\n-- un journal que l'API donne en entier en MP3 : rien ne change, la suite vient d'elle\n");
+    show_list("https://www.franceinter.fr/franceinter/podcasts/le-journal-de-7h", "-", 60);
+    CHECK(li.done && !got.error[0] && got.items == 20 && got.hidden == 0 && got.cursor[0] && got.cursor[0] != '#');
+    uint32_t journal = got.first_id;
+
+    printf("\n-- une émission que ni le site ni l'API ne connaissent\n");
+    show_list("https://www.radiofrance.fr/franceinter/podcasts/cette-emission-n-existe-pas", "-", 60);
+    CHECK(li.done && got.items == 0);
     memory("après les listes");
 
+    printf("\n-- écoute du journal : un MP3, l'ancien chemin\n");
+    int first = play(journal, 0, false, 100000, 90);
+    CHECK(info.seen == 1 && info.kind[0] != 'A' && first >= 0 && au.bytes >= 100000);
+
+    printf("\n-- écoute d'un épisode de la page 2, puis du plus ancien de l'émission\n");
+    first = play(older, 30, true, 100000, 90);
+    CHECK(info.seen == 1 && first >= 0 && au.bytes >= 100000 && au.bad == 0);
+    first = play(oldest, 10, false, 60000, 90);
+    printf("   le plus ancien : %s\n", info.kind[0] == 'A' ? "AAC" : "MP3");
+    CHECK(info.seen == 1 && first >= 0 && au.bytes >= 60000);
+
     /* --- écoute d'un épisode en M4A --- */
-    printf("\n-- écoute du plus récent, depuis le début\n");
-    int first = play(episode, 0, true, 1500000, 180);
+    printf("\n-- écoute du premier de la liste, depuis le début\n");
+    first = play(episode, 0, true, 1500000, 180);
     CHECK(info.seen == 1 && info.kind[0] == 'A' && info.rate > 8000 && info.rate < 60000);
     uint32_t dur = info.rate ? (uint32_t)(info.bytes / info.rate) : 0;
     printf("   durée annoncée : %" PRIu32 " min %02" PRIu32 " s\n", dur / 60, dur % 60);

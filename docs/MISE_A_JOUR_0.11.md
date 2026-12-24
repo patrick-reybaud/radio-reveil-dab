@@ -107,8 +107,8 @@ liste d'épisodes du site au lieu de celle de l'Open API. Constaté le 24 décem
 
 Le champ `podcast` de l'Open API, qui devrait donner l'adresse du flux, répond par une erreur.
 
-Rien de cela n'est écrit. Cela éloignerait un peu plus le poste de l'API officielle : la liste
-elle-même viendrait du site.
+**Fait depuis, dans le module 0.10.0** : il lit la liste en données du site et la complète par celle
+de l'Open API. Voir [`MISE_A_JOUR_MODULE_0.10.md`](MISE_A_JOUR_MODULE_0.10.md).
 
 ## Vérifier ensuite
 

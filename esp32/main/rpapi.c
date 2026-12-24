@@ -54,14 +54,55 @@ static const char *str(const cJSON *o, const char *key)
     return cJSON_IsString(v) && v->valuestring ? v->valuestring : "";
 }
 
+/* Une heure ou une durée, en secondes : un entier de [0, 2^32[, sinon 0. Un nombre démesuré dans
+ * une réponse ne doit ni déborder à la conversion, ni fausser les calculs qui suivent. */
+static int64_t whole(double d)
+{
+    return d >= 0 && d < 4294967296.0 ? (int64_t)d : 0;
+}
+
 static int64_t num(const cJSON *o, const char *key)
 {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
     if (cJSON_IsNumber(v))
-        return (int64_t)v->valuedouble;
+        return whole(v->valuedouble);
     if (cJSON_IsString(v) && v->valuestring)   /* published_date arrive en texte */
-        return strtoll(v->valuestring, NULL, 10);
+        return whole(strtod(v->valuestring, NULL));
     return 0;
+}
+
+/* Lit une réponse, après avoir regardé sa forme. cJSON descend d'un niveau de pile par crochet
+ * ouvert et en accepte mille : cent suffiraient à faire déborder la pile de la tâche des listes.
+ * Et il garde une cinquantaine d'octets par valeur : une réponse faite de milliers de valeurs
+ * minuscules prendrait la mémoire de l'écoute en cours. Les vraies réponses s'emboîtent sur six
+ * niveaux et comptent 3 000 valeurs pour 50 Ko. */
+#define JSON_DEPTH 32
+#define JSON_VALUES 12000
+static cJSON *parse(const char *json)
+{
+    int depth = 0, values = 0;
+    bool text = false;
+    for (const char *p = json; *p; p++) {
+        if (text) {
+            if (*p == '\\' && p[1])
+                p++;
+            else if (*p == '"')
+                text = false;
+        } else if (*p == '"') {
+            text = true;
+        } else if (*p == '[' || *p == '{') {
+            values++;
+            if (++depth > JSON_DEPTH)
+                return NULL;
+        } else if (*p == ']' || *p == '}') {
+            depth--;
+        } else if (*p == ',') {
+            values++;
+        }
+        if (values > JSON_VALUES)
+            return NULL;
+    }
+    return cJSON_Parse(json);
 }
 
 /* Remplit l'élément à partir d'une diffusion ; false si elle n'a rien à réécouter : ni fichier
@@ -87,7 +128,7 @@ static bool from_diffusion(const cJSON *d, bool pages, rpapi_item_t *it)
 bool rpapi_day_parse(const char *json, int64_t start, int64_t end, bool pages, rpapi_item_cb cb, void *ctx, rpapi_result_t *res)
 {
     memset(res, 0, sizeof *res);
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse(json);
     const cJSON *grid = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "data"), "grid");
     bool ok = cJSON_IsArray(grid);
     const cJSON *step;
@@ -116,7 +157,7 @@ bool rpapi_day_parse(const char *json, int64_t start, int64_t end, bool pages, r
 bool rpapi_show_parse(const char *json, bool pages, rpapi_item_cb cb, void *ctx, rpapi_result_t *res)
 {
     memset(res, 0, sizeof *res);
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse(json);
     const cJSON *list = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "data"), "diffusionsOfShowByUrl");
     const cJSON *edges = cJSON_GetObjectItemCaseSensitive(list, "edges"), *e;
     bool ok = cJSON_IsArray(edges);
@@ -142,6 +183,223 @@ bool rpapi_show_parse(const char *json, bool pages, rpapi_item_cb cb, void *ctx,
     return ok;
 }
 
+/* ---------------------------------------------------------------- les deux listes réunies */
+
+void rpapi_rows_add(void *ctx, const rpapi_item_t *it)
+{
+    rpapi_rows_t *l = ctx;
+    const char *url = it->url[0] ? it->url : it->page;
+    if (l->n >= RPAPI_ROWS || strlen(url) >= sizeof l->rows[0].url) {
+        l->dropped++;
+        return;
+    }
+    rpapi_row_t *r = &l->rows[l->n++];
+    r->start = it->start;
+    r->duration = it->duration;
+    r->page = !it->url[0];
+    strcpy(r->url, url);
+    rpapi_clean(r->title, sizeof r->title, it->title);
+    l->mp3 += it->url[0] != 0;
+}
+
+int rpapi_rows_merge(rpapi_rows_t *site, const rpapi_rows_t *api)
+{
+    bool used[RPAPI_ROWS] = {false};     /* une diffusion de l'API ne sert qu'un épisode du site */
+    int playable = 0;
+    for (int i = 0; i < site->n; i++) {
+        rpapi_row_t *s = &site->rows[i];
+        for (int k = 0; api && s->start > 0 && k < api->n && k < RPAPI_ROWS; k++) {
+            const rpapi_row_t *a = &api->rows[k];
+            if (used[k] || a->start != s->start || !a->url[0] || (a->page && s->url[0]))
+                continue;
+            used[k] = true;
+            strcpy(s->url, a->url);
+            s->page = a->page;
+            if (!s->duration)
+                s->duration = a->duration;
+            break;
+        }
+        playable += s->url[0] != 0;
+    }
+    return playable;
+}
+
+const rpapi_rows_t *rpapi_rows_pick(rpapi_rows_t *site, const rpapi_result_t *rs, const rpapi_rows_t *api,
+                                    const rpapi_result_t *ra, rpapi_result_t *res)
+{
+    memset(res, 0, sizeof *res);
+    if (site) {
+        int own = 0;
+        for (int i = 0; i < site->n; i++)
+            own += site->rows[i].url[0] != 0;
+        int playable = rpapi_rows_merge(site, api), filled = playable - own;
+        /* L'émission vit-elle sur l'API ? Oui si sa liste est la plus fournie, si elle est surtout
+         * en MP3, ou si plus d'un épisode sur cinq n'a de fichier que par elle : la suite de la
+         * liste du site, lue seule, les perdrait. */
+        bool by_api = api && (api->n > playable || api->mp3 * 2 > site->n || filled * 4 > own);
+        if (!by_api) {
+            int hidden = rs->items + rs->hidden - playable - rpapi_rows_parts(site);
+            res->items = playable;
+            res->hidden = hidden > 0 ? hidden : 0;
+            snprintf(res->cursor, sizeof res->cursor, "%s", rs->cursor);
+            return site;
+        }
+    }
+    if (!api)
+        return NULL;
+    res->items = api->n;
+    res->hidden = ra->hidden + api->dropped;
+    snprintf(res->cursor, sizeof res->cursor, "%s", ra->cursor);
+    return api;
+}
+
+#define PART_SLACK 120           /* secondes de jeu sur le début et la fin d'un morceau */
+
+int rpapi_rows_parts(const rpapi_rows_t *l)
+{
+    int parts = 0;
+    for (int i = 0; i < l->n; i++) {
+        const rpapi_row_t *g = &l->rows[i];
+        if (g->url[0] || !g->duration)
+            continue;
+        for (int k = 0; k < l->n; k++) {
+            const rpapi_row_t *w = &l->rows[k];
+            if (w->url[0] && w->duration > g->duration && g->start >= w->start - PART_SLACK &&
+                g->start + g->duration <= w->start + w->duration + PART_SLACK) {
+                parts++;
+                break;
+            }
+        }
+    }
+    return parts;
+}
+
+/* ---------------------------------------------------------------- liste d'épisodes du site */
+
+#define SITE_HOST "https://www.radiofrance.fr"
+#define SITE_PAGES 9999          /* bien au-delà de la plus longue liste : 181 pages pour Affaires sensibles */
+#define SITE_ITEMS 100           /* épisodes lus dans une page */
+
+unsigned rpapi_site_page(const char *cursor)
+{
+    if (!*cursor)
+        return 1;
+    if (cursor[0] != '#' || cursor[1] < '1' || cursor[1] > '9')
+        return 0;
+    char *end;
+    unsigned long n = strtoul(cursor + 1, &end, 10);
+    return *end || n < 2 || n > SITE_PAGES ? 0 : (unsigned)n;
+}
+
+bool rpapi_site_url(char *buf, size_t size, const char *show_url, unsigned page)
+{
+    if (strncmp(show_url, "https://", 8) || !page || page > SITE_PAGES)
+        return false;
+    const char *p = strchr(show_url + 8, '/');   /* le chemin, après le nom du serveur */
+    if (!p || !plain(p) || !strstr(p, "/podcasts/") || strpbrk(p, "?#%"))
+        return false;
+    size_t len = strlen(p);
+    while (len > 1 && p[len - 1] == '/')
+        len--;
+    /* la première page se demande sans numéro : avec « ?p=1 » le site renvoie ailleurs */
+    int n = page > 1 ? snprintf(buf, size, SITE_HOST "%.*s/__data.json?p=%u", (int)len, p, page)
+                     : snprintf(buf, size, SITE_HOST "%.*s/__data.json", (int)len, p);
+    return n > 0 && (size_t)n < size;
+}
+
+/* Le site range ses données à plat (format « devalue » de SvelteKit) : un seul tableau, où chaque
+ * objet donne, pour chacun de ses noms, le rang de la valeur dans ce même tableau. Un rang négatif
+ * veut dire « rien ». */
+typedef struct {
+    const cJSON **v;
+    int n;
+} flat_t;
+
+static const cJSON *flat_at(const flat_t *f, const cJSON *rank)
+{
+    if (!cJSON_IsNumber(rank) || rank->valuedouble < 0 || rank->valuedouble >= f->n)
+        return NULL;
+    return f->v[(int)rank->valuedouble];
+}
+
+static const cJSON *flat_get(const flat_t *f, const cJSON *obj, const char *key)
+{
+    return cJSON_IsObject(obj) ? flat_at(f, cJSON_GetObjectItemCaseSensitive(obj, key)) : NULL;
+}
+
+static const char *flat_str(const flat_t *f, const cJSON *obj, const char *key)
+{
+    const cJSON *v = flat_get(f, obj, key);
+    return cJSON_IsString(v) && v->valuestring ? v->valuestring : "";
+}
+
+static int64_t flat_num(const flat_t *f, const cJSON *obj, const char *key)
+{
+    const cJSON *v = flat_get(f, obj, key);
+    return cJSON_IsNumber(v) ? whole(v->valuedouble) : 0;
+}
+
+bool rpapi_site_parse(const char *json, unsigned page, bool gaps, rpapi_item_cb cb, void *ctx, rpapi_result_t *res)
+{
+    memset(res, 0, sizeof *res);
+    cJSON *root = parse(json);
+    const cJSON *nodes = cJSON_GetObjectItemCaseSensitive(root, "nodes"), *node;
+    bool ok = false;
+    /* la réponse porte plusieurs tableaux (l'habillage du site, puis la page) : la liste est dans
+     * celui dont le premier élément a un « content » avec des « expressions » */
+    cJSON_ArrayForEach(node, nodes) {
+        const cJSON *data = cJSON_GetObjectItemCaseSensitive(node, "data"), *e;
+        int n = cJSON_IsArray(data) ? cJSON_GetArraySize(data) : 0;
+        if (ok || n < 1)
+            continue;
+        flat_t f = {.v = cJSON_malloc((size_t)n * sizeof *f.v)};
+        if (!f.v)
+            break;
+        cJSON_ArrayForEach(e, data)
+            if (f.n < n)
+                f.v[f.n++] = e;
+        const cJSON *ex = flat_get(&f, flat_get(&f, f.v[0], "content"), "expressions");
+        const cJSON *items = flat_get(&f, ex, "items"), *rank;
+        if (cJSON_IsArray(items)) {
+            int seen = 0;
+            ok = true;
+            cJSON_ArrayForEach(rank, items) {
+                if (seen >= SITE_ITEMS)
+                    break;       /* une page en a vingt */
+                const cJSON *it = flat_at(&f, rank), *props = flat_get(&f, it, "titleProps");
+                const cJSON *sound = flat_get(&f, it, "manifestation");
+                const char *href = flat_str(&f, props, "href"), *title = flat_str(&f, props, "title");
+                char url[RPAPI_SITE_URL];
+                int64_t dur = flat_num(&f, cJSON_IsObject(sound) ? sound : it, "duration");
+                seen++;
+                /* la page de l'épisode est une adresse du site, que le modem ira lire : un chemin
+                 * simple, rien d'autre ; sans son ou sans page, il n'y a rien à écouter ici */
+                int len = snprintf(url, sizeof url, SITE_HOST "%s", href);
+                bool has_page = href[0] == '/' && href[1] != '/' && plain(href) && len < (int)sizeof url;
+                if (!has_page)
+                    res->hidden++;
+                if (!cJSON_IsObject(sound) || !title[0] || (!has_page && !gaps)) {
+                    res->hidden += has_page;
+                    continue;
+                }
+                rpapi_item_t out = {.start = flat_num(&f, it, "startDate"), .show = "", .title = title, .url = "",
+                                    .page = has_page ? url : "", .show_url = ""};
+                if (dur > 0 && dur < 48 * 3600)
+                    out.duration = (uint32_t)dur;
+                res->items += has_page;
+                cb(ctx, &out);
+            }
+            /* « next » dit qu'une page suit ; son contenu (un rang dans la liste) ne sert pas */
+            const cJSON *next = flat_get(&f, ex, "next");
+            if (seen && cJSON_IsString(next) && next->valuestring[0] && page >= 1 && page < SITE_PAGES)
+                snprintf(res->cursor, sizeof res->cursor, "#%u", page + 1);
+        }
+        cJSON_free(f.v);
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
 bool rpapi_shows_query(char *buf, size_t size, const char *station, const char *cursor)
 {
     if (!station_ok(station) || !plain(cursor))
@@ -155,7 +413,7 @@ bool rpapi_shows_parse(const char *json, rpapi_show_cb cb, void *ctx, int *count
 {
     *count = 0;
     cursor[0] = 0;
-    cJSON *root = cJSON_Parse(json);
+    cJSON *root = parse(json);
     const cJSON *list = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "data"), "shows");
     const cJSON *edges = cJSON_GetObjectItemCaseSensitive(list, "edges"), *e;
     bool ok = cJSON_IsArray(edges);

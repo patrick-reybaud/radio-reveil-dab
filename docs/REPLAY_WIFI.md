@@ -81,10 +81,25 @@ entre 11 et 14 Ko du début de la page. Le site répond à n'importe quel client
 l'ESP32), renvoie de `franceinter.fr` à `radiofrance.fr`, et ses en-têtes tiennent en 1,1 Ko. C'est
 ce que lisent la radio 0.11.0 et le module 0.9.0.
 
-Pour lire ces épisodes-là, il faudrait donc aller chercher l'adresse du flux dans la page de
-l'émission et lire du M4A : le décodeur AAC est déjà dans la radio (DAB+), pas la lecture du
-fichier M4A. Pour « Mon petit France Inter », il faudrait l'écoute d'un flux en direct par le
-Wi-Fi. Ni l'un ni l'autre n'est fait.
+Mesuré une troisième fois le 24 décembre, après la question « pourquoi pas les 120 ? » :
+
+| Demande | Résultat |
+|---|---|
+| *Affaires sensibles* par l'Open API, du 15 octobre au 23 décembre (50 jours d'antenne, 119 diffusions) | 74 diffusions avec un fichier ou une page ; **37 jours sur 50** ont leur émission. Les 13 autres sont des rediffusions : l'API ne leur donne rien |
+| Les mêmes dates dans la liste du site | 88 diffusions avec une page ; **50 jours sur 50**. Les rediffusions y sont rattachées à la page de leur première diffusion (2022, 2024…), qui a son fichier M4A |
+| Les 31 qui restent sans page | toutes le récit ou l'invité d'une émission dont l'intégrale a la sienne : avant la mi-novembre, seule l'intégrale a une page |
+| Liste du site en données (`<page de l'émission>/__data.json`, puis `?p=2`…) | 35 à 60 Ko par page de 20, en 1,5 s ; 181 pages pour *Affaires sensibles*, jusqu'à 2012 ; avec `?p=1` ou au-delà de la dernière page, 73 octets qui renvoient à la page de l'émission |
+| Heure de diffusion | la même, à la seconde, dans l'Open API (`published_date`) et sur le site (`startDate`) : c'est par elle que les deux listes se rapprochent |
+| Journal de 7 h, journal de 7 h 30 | aucune page sur le site (un son, mais rien pour le prendre) ; 20 MP3 sur 20 par l'Open API |
+| Journal de 8 h | une page et un M4A sur le site ; un MP3 par l'Open API |
+| Météo, journal de 9 h | ni page sur le site, ni fichier par l'API |
+| Adresses des émissions données par l'API | au nom de la station (`www.franceinter.fr/franceinter/podcasts/…`), qui renvoie à `www.radiofrance.fr` avec le même chemin |
+
+C'est ce que lit le module 0.10.0 : la liste du site, complétée par celle de l'Open API
+([`MISE_A_JOUR_MODULE_0.10.md`](MISE_A_JOUR_MODULE_0.10.md)).
+
+Pour « Mon petit France Inter », il faudrait l'écoute d'un flux en direct par le Wi-Fi : ce n'est
+pas fait.
 
 **Conditions** : 1 000 demandes par jour. La demande de clé annonçait un seul appareil, un usage non
 commercial, et des émissions lues sans être conservées. Le code s'y tient : rien n'est écrit en
