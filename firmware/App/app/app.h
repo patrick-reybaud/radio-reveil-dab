@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "settings.h"
+#include "webradio.h"
 
 typedef enum {
     APP_RADIO,      /* radio allumée */
@@ -28,6 +29,8 @@ void app_deep_off(void);            /* bouton Wakeup appui long */
 void app_snooze(void);
 void app_alarm_stop(void);
 int app_ringing_alarm(void);        /* index du réveil qui sonne, -1 sinon */
+/* Le réveil qui sonne joue sa sonnerie : c'est sa source, ou la radio n'est pas venue à temps */
+bool app_ringing_tone(void);
 
 /* Minuteur de cuisine : compte à rebours qui sonne à la fin, radio allumée ou non.
  * app_timer_start(0) l'arrête ; app_timer_add ajoute ou retire du temps. */
@@ -44,6 +47,11 @@ bool app_next_alarm(int64_t *utc, int *index);
 void app_play_preset(int n);
 void app_preset_step(int dir);      /* joystick gauche/droite */
 void app_play_station(uint16_t sid);    /* allume la radio si besoin et mémorise last_sid */
+/* Radio en ligne (webradio.h) : allume la radio si besoin, écoute la station, et s'en souvient : elle
+ * reprendra d'elle-même quand on rallumera le poste. Le DAB+ reste accordé dessous. */
+void app_play_web(const webradio_t *st);
+/* Revient au DAB+ : la radio en ligne s'arrête, et ne sera pas reprise en rallumant le poste */
+void app_web_stop(void);
 
 /* Volume d'écoute (borné par volume_max, mémorisé). Sous le seuil du réglage « ampli coupé sous le
  * volume » (settings_volume_floor), il n'y a que zéro : l'ampli est alors éteint. */

@@ -123,6 +123,11 @@ C'est faisable, et c'est la suite logique de la recherche ; ce n'est pas dans ce
 
 ### Comment écouter « Mon petit France Inter »
 
+> **Corrigé le 24 décembre 2026.** Ce paragraphe disait à tort qu'elle n'est pas dans le DAB+. Elle y
+> est, sous le nom « MON PETIT INTER », sur le multiplex de France Inter (Métropolitain 2, canal
+> 8B) : le balayage du projet du 27 octobre la contient. Et les radios en ligne existent depuis la
+> radio 0.12.0 ([`MISE_A_JOUR_0.12.md`](MISE_A_JOUR_0.12.md)). Le texte d'origine suit.
+
 Aujourd'hui, on ne peut pas. C'est une radio diffusée par Internet seulement : elle n'est pas dans
 le DAB+, et l'Open API ne la connaît pas (pour France Inter, elle ne propose qu'une radio en
 ligne, « La musique d'Inter »). Son flux existe pourtant

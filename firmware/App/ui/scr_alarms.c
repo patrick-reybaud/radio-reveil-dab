@@ -29,9 +29,14 @@ static void switch_cb(lv_event_t *e)
 
 static void source_text(const alarm_t *a, char *buf, size_t n)
 {
-    const station_t *st = a->sid ? stations_find(a->sid) : NULL;
+    static webradio_t web;      /* hors de la pile */
+    const station_t *st = a->sid && a->source == ALARM_SRC_STATION ? stations_find(a->sid) : NULL;
     const char *src = a->source == ALARM_SRC_TONE ? tone_name(a->tone) : st ? st->label : "Dernière station";
-    snprintf(buf, n, "%s  ·  vol. %d  ·  montée %d s", src, a->volume, a->fade_s);
+    /* sa radio en ligne ; retirée des favorites entre-temps, le réveil sonne */
+    bool online = a->source == ALARM_SRC_WEB && webradio_fav_find(a->sid, &web);
+    if (a->source == ALARM_SRC_WEB)
+        src = online ? web.name : tone_name(a->tone);
+    snprintf(buf, n, "%s%s  ·  vol. %d  ·  montée %d s", online ? LV_SYMBOL_WIFI " " : "", src, a->volume, a->fade_s);
 }
 
 lv_obj_t *scr_alarms_create(void)
@@ -77,7 +82,7 @@ void scr_alarms_enter(void)
 {
     for (int i = 0; i < ALARMS_MAX; i++) {
         const alarm_t *a = &settings_get()->alarms[i];
-        char buf[80];
+        char buf[WEBRADIO_NAME_MAX + 64];
         snprintf(buf, sizeof(buf), "%02d:%02d", a->hh, a->mm);
         lv_label_set_text(cards[i].time, buf);
         lv_obj_set_style_text_color(cards[i].time, a->on ? UI_COL_ACCENT : UI_COL_DIM, 0);
@@ -111,7 +116,10 @@ static int edit_idx;
 static alarm_t edit;
 static lv_obj_t *ed_title, *roll_h, *roll_m, *sw_on, *btn_day[7], *dd_src, *btn_radio, *btn_tone, *btn_listen;
 static lv_obj_t *sl_vol, *sl_fade, *sl_snooze, *lbl_vol, *lbl_fade, *lbl_snooze;
-static char src_opts[STATIONS_MAX * 26 + 64];
+static char src_opts[STATIONS_MAX * 26 + WEBRADIO_FAVS_MAX * (WEBRADIO_NAME_MAX + 8) + 64];
+/* « Radio » couvre deux sources : une station DAB+, ou une radio en ligne favorite. Celle des deux
+ * qui était choisie est gardée quand on passe par « Sonnerie ». */
+static uint8_t radio_source = ALARM_SRC_STATION;
 
 static void update_values(void)
 {
@@ -152,8 +160,19 @@ static void read_form(void)
     if (edit.source == ALARM_SRC_TONE) {
         edit.tone = (uint8_t)sel;
     } else {
-        const station_t *st = sel >= 1 ? stations_get((int)sel - 1) : NULL;
-        edit.sid = st ? st->sid : 0;
+        /* la liste : « Dernière station », les radios en ligne favorites, puis les stations DAB+ */
+        static webradio_t web;      /* hors de la pile */
+        uint16_t uid = 0;
+        int favs = webradio_fav_count();
+        if (sel >= 1 && (int)sel <= favs && webradio_fav_get((int)sel - 1, &web, &uid)) {
+            edit.source = ALARM_SRC_WEB;
+            edit.sid = uid;
+        } else {
+            const station_t *st = (int)sel > favs ? stations_get((int)sel - 1 - favs) : NULL;
+            edit.source = ALARM_SRC_STATION;
+            edit.sid = st ? st->sid : 0;
+        }
+        radio_source = edit.source;
     }
 }
 
@@ -181,12 +200,23 @@ static void fill_source(void)
     lv_obj_set_width(dd_src, UI_W - UI_PAD - 524);
     strcpy(src_opts, "Dernière station");
     uint32_t sel = 0;
+    /* les radios en ligne favorites d'abord, il y en a peu : le réveil les joue par le Wi-Fi, et
+     * sonne si elles ne viennent pas */
+    static webradio_t web;          /* hors de la pile */
+    uint16_t uid;
+    int favs = 0;
+    for (; webradio_fav_get(favs, &web, &uid); favs++) {
+        size_t len = strlen(src_opts);
+        snprintf(src_opts + len, sizeof(src_opts) - len, "\n" LV_SYMBOL_WIFI " %s", web.name);
+        if (edit.source == ALARM_SRC_WEB && edit.sid == uid)
+            sel = (uint32_t)favs + 1;
+    }
     for (int i = 0; i < stations_count(); i++) {
         const station_t *st = stations_get(i);
         size_t len = strlen(src_opts);
         snprintf(src_opts + len, sizeof(src_opts) - len, "\n%s", st->label);
-        if (edit.sid == st->sid)
-            sel = (uint32_t)i + 1;
+        if (edit.source == ALARM_SRC_STATION && edit.sid == st->sid)
+            sel = (uint32_t)(favs + i) + 1;
     }
     lv_dropdown_set_options(dd_src, src_opts);
     lv_dropdown_set_selected(dd_src, sel);
@@ -196,9 +226,9 @@ static void source_cb(lv_event_t *e)
 {
     uint8_t src = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
     radio_overlay(0, 0, 0);
-    if (src != edit.source) {
+    if ((src == ALARM_SRC_TONE) != (edit.source == ALARM_SRC_TONE)) {
         read_form();          /* garde la station ou la sonnerie déjà choisie */
-        edit.source = src;
+        edit.source = src == ALARM_SRC_TONE ? ALARM_SRC_TONE : radio_source;
     }
     fill_source();
 }
@@ -343,6 +373,7 @@ void scr_alarm_edit_open(int index)
 {
     edit_idx = index;
     edit = settings_get()->alarms[index];
+    radio_source = edit.source == ALARM_SRC_WEB ? ALARM_SRC_WEB : ALARM_SRC_STATION;
     char buf[24];
     snprintf(buf, sizeof(buf), "Réveil %d", index + 1);
     lv_label_set_text(ed_title, buf);

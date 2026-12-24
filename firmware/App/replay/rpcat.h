@@ -28,5 +28,8 @@ void rpcat_end(void);
 void rpcat_poll(void);
 /* Le modem a redémarré, ou ne reconnaît plus nos numéros : tout est à redemander */
 void rpcat_invalidate(void);
+/* Le canal des listes va servir à l'annuaire des radios en ligne (wrcat.h) : la liste en cours de
+ * réception est abandonnée, sans fermer le canal ; elle sera redemandée quand on y reviendra */
+void rpcat_yield(void);
 
 #endif

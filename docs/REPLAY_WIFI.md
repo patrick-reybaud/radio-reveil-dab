@@ -60,7 +60,7 @@ Mesuré le 19 décembre 2026 :
 | Flux podcast public d'*Affaires sensibles* (`radiofrance-podcast.net/podcast09/podcast_<identifiant>.xml`) | 166 épisodes sur trois mois, dont 165 en AAC (M4A) et 1 en MP3 |
 | Même flux pour *Le Masque et la Plume*, *La Terre au carré*, *Grand bien vous fasse* | 50 sur 51, 87 sur 89 et 37 sur 38 en M4A |
 | Adresse de ce flux | absente de l'API (le champ `podcast` répond par une erreur) ; elle figure dans la page web de l'émission |
-| « Mon petit France Inter » | absente de l'API et du DAB+ ; flux en direct `icecast.radiofrance.fr/monpetitfranceinter-midfi.mp3` |
+| « Mon petit France Inter » | absente de l'API ; flux en direct `icecast.radiofrance.fr/monpetitfranceinter-midfi.mp3`. **Corrigé le 24 décembre 2026** : cette ligne la disait absente du DAB+ aussi, à tort. Le balayage du projet du 27 octobre (`dab_test/stations.json`) la contient, sous le nom « MON PETIT INTER » (SId F24F, multiplex Métropolitain 2, canal 8B, comme France Inter) |
 
 Mesuré de nouveau le 24 décembre 2026, après la question « pourquoi un seul épisode » :
 
@@ -98,8 +98,9 @@ Mesuré une troisième fois le 24 décembre, après la question « pourquoi pas 
 C'est ce que lit le module 0.10.0 : la liste du site, complétée par celle de l'Open API
 ([`MISE_A_JOUR_MODULE_0.10.md`](MISE_A_JOUR_MODULE_0.10.md)).
 
-Pour « Mon petit France Inter », il faudrait l'écoute d'un flux en direct par le Wi-Fi : ce n'est
-pas fait.
+« Mon petit France Inter » s'écoute en DAB+ (« MON PETIT INTER », sur le multiplex de France Inter),
+et, depuis la radio 0.12.0 et le module 0.11.0, par le Wi-Fi comme toute radio en ligne
+([`MISE_A_JOUR_0.12.md`](MISE_A_JOUR_0.12.md)).
 
 **Conditions** : 1 000 demandes par jour. La demande de clé annonçait un seul appareil, un usage non
 commercial, et des émissions lues sans être conservées. Le code s'y tient : rien n'est écrit en

@@ -22,6 +22,7 @@
 #include "net.h"
 #include "nvs.h"
 #include "rpapi.h"
+#include "wradio.h"
 
 static const char *TAG = "replay";
 
@@ -62,11 +63,16 @@ typedef struct {
     char cursor[24];
     char url[SHOW_URL];
     uint8_t gen;
+    /* Radios en ligne (wradio.h) : stations de l'annuaire dont le nom contient les mots rangés dans
+     * `url`, ou (`top`) les plus écoutées du pays rangé dans `station` */
+    bool web, top;
 } job_t;
 
 typedef struct {
     uint32_t id, sec;
     uint8_t gen;
+    bool live;                   /* radio en ligne : le flux sans fin de l'adresse `url` */
+    char url[WRADIO_URL_MAX];
 } play_t;
 
 static QueueHandle_t job_q, play_q;      /* une place : la dernière demande remplace la précédente */
@@ -641,6 +647,109 @@ static void run_find(const job_t *j)
         chan_finish(BL_CH_LIST, j->gen);
 }
 
+/* ---------------------------------------------------------------- radios en ligne : annuaire */
+
+#define WEB_AGENT "radio-reveil (ESP32)"     /* l'annuaire demande aux programmes de dire qui ils sont */
+#define WEB_MS 30000             /* temps laissé à l'annuaire, serveurs de rechange compris */
+
+static void web_emit(void *ctx, const wradio_station_t *st)
+{
+    char line[WRADIO_LINE_MAX];
+    if (wradio_line(line, sizeof line, st))
+        out(*(const uint8_t *)ctx, line);
+}
+
+/* Interroge un serveur de l'annuaire et envoie à la radio les stations que le poste sait lire, au
+ * fil de la réponse (250 Ko pour 200 stations : elle n'est jamais gardée). Retourne true si la liste
+ * a été lue jusqu'au bout, ou jusqu'à en avoir assez. */
+static bool web_ask(const char *host, const char *path, uint8_t gen, TickType_t t0, wradio_parse_t *ps)
+{
+    static char url[WRADIO_PATH_MAX + 64];       /* hors de la pile ; une seule tâche fait les listes */
+    snprintf(url, sizeof url, "https://%s%s", host, path);
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .buffer_size = 2048,
+        .buffer_size_tx = 1024,
+        .timeout_ms = 8000,
+        .user_agent = WEB_AGENT,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    char *buf = malloc(1024);
+    bool ok = false;
+    if (c && buf) {
+        /* texte brut : le client ne sait pas décompresser */
+        esp_http_client_set_header(c, "Accept-Encoding", "identity");
+        if (esp_http_client_open(c, 0) == ESP_OK && esp_http_client_fetch_headers(c) >= 0) {
+            int status = esp_http_client_get_status_code(c), n = 0;
+            bool more = status == 200;
+            if (!more)
+                ESP_LOGW(TAG, "annuaire %s : statut %d", host, status);
+            while (more && list_gen == gen && xTaskGetTickCount() - t0 < pdMS_TO_TICKS(WEB_MS) &&
+                   (n = esp_http_client_read(c, buf, 1024)) > 0)
+                more = wradio_parse_feed(ps, buf, (size_t)n, web_emit, &gen);
+            ok = status == 200 && !ps->bad && (ps->closed || ps->more);
+        } else {
+            ESP_LOGW(TAG, "annuaire %s : injoignable", host);
+        }
+    }
+    if (c) {
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+    }
+    free(buf);
+    return ok;
+}
+
+static void run_web(const job_t *j)
+{
+    static wradio_parse_t ps;        /* hors de la pile : 4 Ko */
+    static char path[WRADIO_PATH_MAX];
+    static uint8_t first;            /* serveur qui a répondu la dernière fois : on recommence par lui */
+    char line[48];
+    const char *err = NULL;
+    bool done = false;
+    TickType_t t0 = xTaskGetTickCount();
+    wradio_parse_init(&ps);
+    if (!store) {
+        err = "MEM";
+    } else if (!wradio_search_path(path, sizeof path, j->top ? "" : j->url, j->top ? j->station : "")) {
+        err = "DIR";
+    } else {
+        net_result_t r = net_up(20000);
+        if (r != NET_OK)
+            err = net_error(r);
+    }
+    for (int i = 0; !err && !done && i < WRADIO_HOSTS && list_gen == j->gen; i++) {
+        int h = (first + i) % WRADIO_HOSTS;
+        wradio_parse_init(&ps);
+        done = web_ask(wradio_hosts[h], path, j->gen, t0, &ps);
+        if (!done && ps.found) {
+            /* coupée en route : ce qui est parti vers la radio reste, et on le dit incomplet. Un
+             * autre serveur rendrait les mêmes stations une seconde fois. */
+            ps.more = true;
+            done = true;
+        }
+        if (done)
+            first = (uint8_t)h;
+        else if (xTaskGetTickCount() - t0 > pdMS_TO_TICKS(WEB_MS))
+            break;
+    }
+    if (list_gen != j->gen)
+        return;                  /* la radio a demandé autre chose entre-temps */
+    if (done)
+        ESP_LOGI(TAG, "annuaire : %d stations, %d écartées%s, en %" PRIu32 " ms", ps.found, ps.unplayable,
+                 ps.more ? ", davantage" : "", (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount() - t0));
+    if (err)
+        snprintf(line, sizeof line, "E\t%s\n", err);
+    else if (!done)
+        snprintf(line, sizeof line, "E\tDIR\n");
+    else
+        snprintf(line, sizeof line, "N\t%d\t%s\n", ps.unplayable, ps.more ? "+" : "");
+    if (out(j->gen, line))
+        chan_finish(BL_CH_LIST, j->gen);
+}
+
 static void list_task(void *arg)
 {
     static job_t j;              /* hors de la pile : la demande porte l'adresse d'une émission */
@@ -649,7 +758,9 @@ static void list_task(void *arg)
             if (j.gen != list_gen)
                 continue;
             listing = true;
-            if (j.find)
+            if (j.web)
+                run_web(&j);
+            else if (j.find)
                 run_find(&j);
             else
                 run_job(&j);
@@ -1107,17 +1218,190 @@ static void play(const play_t *p, uint8_t *buf, size_t size)
         chan_finish(BL_CH_AUDIO, p->gen);
 }
 
+/* ---------------------------------------------------------------- radio en ligne : écoute */
+
+#define LIVE_TRIES 6             /* connexions de suite sans rien recevoir avant de renoncer */
+#define TITLE_CHUNK 32           /* morceau de titre par message : « RP T+ 127 » et 32 octets font 42 sur 47 */
+
+/* Ce que le serveur dit du flux dans ses en-têtes */
+typedef struct {
+    char type[48];
+    uint32_t metaint, kbps;
+} live_head_t;
+
+static esp_err_t on_live(esp_http_client_event_t *ev)
+{
+    live_head_t *h = ev->user_data;
+    if (ev->event_id != HTTP_EVENT_ON_HEADER || !h)
+        return ESP_OK;
+    if (!strcasecmp(ev->header_key, "Content-Type"))
+        strlcpy(h->type, ev->header_value, sizeof h->type);
+    else if (!strcasecmp(ev->header_key, "icy-metaint"))
+        h->metaint = (uint32_t)strtoul(ev->header_value, NULL, 10);
+    else if (!strcasecmp(ev->header_key, "icy-br"))
+        h->kbps = (uint32_t)strtoul(ev->header_value, NULL, 10);
+    return ESP_OK;
+}
+
+/* Ouvre le flux, en suivant les redirections. Retourne le client ouvert, ou NULL : `*refused` dit
+ * alors que le serveur a répondu que ce flux n'existe pas, il est inutile d'insister. */
+static esp_http_client_handle_t live_open(const play_t *p, live_head_t *head, bool *refused)
+{
+    esp_http_client_config_t cfg = {
+        .url = p->url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .event_handler = on_live,
+        .user_data = head,
+        .buffer_size = 2048,
+        .buffer_size_tx = 1024,
+        .timeout_ms = 10000,
+        .user_agent = WEB_AGENT,
+        .disable_auto_redirect = true,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c)
+        return NULL;
+    /* le titre en cours, glissé dans le flux par les serveurs qui le connaissent */
+    esp_http_client_set_header(c, "Icy-MetaData", "1");
+    for (int hop = 0; hop < 6 && wanted(p); hop++) {
+        memset(head, 0, sizeof *head);
+        if (esp_http_client_open(c, 0) != ESP_OK || esp_http_client_fetch_headers(c) < 0)
+            break;
+        int status = esp_http_client_get_status_code(c);
+        if (status >= 301 && status <= 308 && status != 304) {
+            esp_err_t e = esp_http_client_set_redirection(c);
+            esp_http_client_close(c);
+            if (e != ESP_OK)
+                break;
+            continue;
+        }
+        if (status == 200)
+            return c;
+        ESP_LOGW(TAG, "radio en ligne : statut %d", status);
+        *refused = status >= 400 && status < 500;
+        break;
+    }
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    return NULL;
+}
+
+/* Dit à la radio le titre en cours, par morceaux : « RP T= », « RP T+ »…, puis « RP T. » et sa
+ * longueur. File des messages pleine : ce titre est sauté, le suivant passera. */
+static void live_title(const play_t *p, const char *title)
+{
+    size_t len = strlen(title), at = 0;
+    if (!link_event_room((unsigned)(len / (TITLE_CHUNK - 4) + 3)))
+        return;
+    do {
+        size_t k = len - at > TITLE_CHUNK ? TITLE_CHUNK : len - at;
+        while (k && at + k < len && ((unsigned char)title[at + k] & 0xC0) == 0x80)
+            k--;                         /* jamais de caractère coupé en deux */
+        if (k > 1 && at + k < len && title[at + k - 1] == ' ')
+            k--;                         /* une espace en fin de message se perdrait : elle ouvre le suivant */
+        link_event("RP T%c %u %.*s", at ? '+' : '=', p->gen, (int)k, title + at);
+        at += k ? k : 1;
+    } while (at < len);
+    link_event("RP T. %u %u", p->gen, (unsigned)len);
+}
+
+/* Écoute d'une radio en ligne : le flux est lu tant que la radio le veut. Il n'a ni taille ni fin ;
+ * si le serveur raccroche (ou si la radio, en pause, a cessé de le prendre), on le rouvre : il
+ * reprend au direct. */
+static void play_live(const play_t *p, uint8_t *buf, size_t size)
+{
+    static wradio_icy_t icy;             /* hors de la pile */
+    static live_head_t head;
+    bool told = false;                   /* la radio connaît le genre du flux */
+    int fails = 0;
+    if (!store) {
+        link_event("RP ERR %u MEM", p->gen);
+        return;
+    }
+    net_result_t r = net_up(20000);
+    if (r != NET_OK) {
+        link_event("RP ERR %u %s", p->gen, net_error(r));
+        return;
+    }
+    while (wanted(p)) {
+        bool refused = false, progress = false;
+        const char *err = NULL;
+        /* à chaque reprise : si le Wi-Fi a renoncé pendant une coupure de la box, c'est ce qui le relance */
+        esp_http_client_handle_t c = net_up(20000) == NET_OK ? live_open(p, &head, &refused) : NULL;
+        if (c) {
+            wradio_kind_t kind = wradio_kind_of_type(head.type);
+            if (kind == WRADIO_LIST || kind == WRADIO_OTHER)
+                err = "FORMAT";          /* liste de lecture, HLS, Ogg… : inutile d'en lire davantage */
+            wradio_icy_init(&icy, head.metaint);
+            /* le début du flux, pour en connaître le genre et le débit */
+            size_t got = 0;
+            int n = 0;
+            while (!err && got < size && wanted(p) && (n = esp_http_client_read(c, (char *)buf + got, (int)(size - got))) > 0)
+                got += wradio_icy_feed(&icy, buf + got, (size_t)n);
+            if (!err && got && wanted(p)) {
+                uint32_t rate = 0;
+                wradio_kind_t seen = wradio_sniff(buf, got, &rate);
+                if (seen != WRADIO_UNKNOWN)
+                    kind = seen;         /* le serveur annonce parfois un type faux : le début fait foi */
+                if (kind != WRADIO_MP3 && kind != WRADIO_AAC) {
+                    err = "FORMAT";
+                } else {
+                    /* MP3 : le débit de la première trame ; AAC : celui qu'annonce le serveur, plus
+                     * sûr que la mesure de quelques trames. 0 : la radio le mesurera elle-même. */
+                    if (head.kbps && head.kbps < 2000 && (kind == WRADIO_AAC || !rate))
+                        rate = head.kbps * 125u;
+                    if (!told) {
+                        ESP_LOGI(TAG, "radio en ligne : %s, %" PRIu32 " octets/s, titres %s", kind == WRADIO_AAC ? "AAC" : "MP3",
+                                 rate, icy.metaint ? "oui" : "non");
+                        link_event("RP INFO %u 0 %" PRIu32 "%s", p->gen, rate, kind == WRADIO_AAC ? " A" : "");
+                        told = true;
+                    }
+                    progress = send_audio(p, buf, got);
+                    while (progress && wanted(p) && (n = esp_http_client_read(c, (char *)buf, (int)size)) > 0) {
+                        size_t a = wradio_icy_feed(&icy, buf, (size_t)n);
+                        if (icy.changed) {
+                            icy.changed = false;
+                            live_title(p, icy.title);
+                        }
+                        if (a && !send_audio(p, buf, a))
+                            break;
+                    }
+                }
+            }
+            esp_http_client_close(c);
+            esp_http_client_cleanup(c);
+        }
+        if (!wanted(p))
+            return;
+        if (err) {
+            link_event("RP ERR %u %s", p->gen, err);
+            return;
+        }
+        if (progress) {
+            fails = 0;
+            ESP_LOGW(TAG, "radio en ligne : flux coupé, on le rouvre");
+        } else if (refused || ++fails > LIVE_TRIES) {
+            link_event("RP ERR %u FILE", p->gen);
+            return;
+        }
+        wait_wanted(p, progress ? 500u : 500u << fails);
+    }
+}
+
 static void play_task(void *arg)
 {
     const size_t size = 4096;
     uint8_t *buf = malloc(size);
-    play_t p;
+    static play_t p;             /* hors de la pile : la demande porte l'adresse d'un flux */
     for (;;) {
         xQueueReceive(play_q, &p, portMAX_DELAY);
         if (!buf || !wanted(&p))
             continue;
         playing = true;
-        play(&p, buf, size);
+        if (p.live)
+            play_live(&p, buf, size);
+        else
+            play(&p, buf, size);
         if (http)
             esp_http_client_close(http);
         last_use = xTaskGetTickCount();
@@ -1165,8 +1449,11 @@ bool replay_command(const char *cmd)
 {
     /* hors de la pile : la demande porte l'adresse d'une émission. Une seule tâche appelle ici. */
     static job_t j;
-    play_t p = {0};
+    static play_t p;
+    /* adresse du flux du « RP WPLAY » qui suit, reçue par morceaux (« RP W= » puis « RP W+ ») */
+    static char web_url_in[WRADIO_URL_MAX];
     memset(&j, 0, sizeof j);
+    memset(&p, 0, sizeof p);
     unsigned gen, hours, len;
     if (strncmp(cmd, "RP ", 3))
         return false;
@@ -1208,7 +1495,40 @@ bool replay_command(const char *cmd)
         strlcat(show_url_in, cmd + 6, sizeof show_url_in);
         return true;
     }
-    if (sscanf(cmd, "RP FIND %31s %u", j.station, &gen) == 2) {
+    if (!strncmp(cmd, "RP W= ", 6)) {
+        strlcpy(web_url_in, cmd + 6, sizeof web_url_in);
+        return true;
+    }
+    if (!strncmp(cmd, "RP W+ ", 6)) {
+        strlcat(web_url_in, cmd + 6, sizeof web_url_in);
+        return true;
+    }
+    if (sscanf(cmd, "RP WPLAY %u %u", &len, &gen) == 2) {
+        /* radio en ligne : le flux de l'adresse reçue à l'instant. Un morceau manquant : la radio
+         * la redonne. L'adresse ne sert qu'une fois. */
+        bool whole = len && len < sizeof p.url && strlen(web_url_in) == len;
+        p.gen = (uint8_t)gen;
+        p.live = true;
+        if (whole)
+            strlcpy(p.url, web_url_in, sizeof p.url);
+        web_url_in[0] = 0;
+        play_gen = p.gen;
+        chan_open(BL_CH_AUDIO, p.gen);
+        if (whole)
+            xQueueOverwrite(play_q, &p);
+        else
+            link_event("RP ERR %u GONE", p.gen);
+        return true;
+    }
+    if (sscanf(cmd, "RP WFIND %u", &gen) == 1) {
+        /* stations de l'annuaire dont le nom contient les mots donnés par « RP FQ » */
+        j.web = true;
+        j.gen = (uint8_t)gen;
+        strlcpy(j.url, find_query, sizeof j.url);
+    } else if (sscanf(cmd, "RP WTOP %2s %u", j.station, &gen) == 2) {
+        j.web = j.top = true;    /* les plus écoutées de ce pays */
+        j.gen = (uint8_t)gen;
+    } else if (sscanf(cmd, "RP FIND %31s %u", j.station, &gen) == 2) {
         j.find = true;
         j.gen = (uint8_t)gen;
     } else if (sscanf(cmd, "RP DAY %31s %" SCNd64 " %u %u", j.station, &j.start, &hours, &gen) == 4) {

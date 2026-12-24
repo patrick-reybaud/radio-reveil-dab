@@ -13,7 +13,9 @@
 #define SETTINGS_AMP_CUT_MAX 30
 #define SETTINGS_AMP_CUT_NEVER 255
 
-typedef enum { ALARM_SRC_STATION = 0, ALARM_SRC_TONE = 1 } alarm_source_t;
+/* ALARM_SRC_WEB (radio 0.12.0) : une radio en ligne favorite. Une version antérieure du
+ * micrologiciel, remise par un retour en arrière, ne connaît pas cette valeur : elle sonne. */
+typedef enum { ALARM_SRC_STATION = 0, ALARM_SRC_TONE = 1, ALARM_SRC_WEB = 2 } alarm_source_t;
 /* Ce que fait l'écran quand on éteint la radio : il garde l'heure, ou il s'éteint */
 typedef enum { STANDBY_CLOCK = 0, STANDBY_DEEP = 1 } standby_mode_t;
 
@@ -22,7 +24,7 @@ typedef struct {
     uint8_t hh, mm;
     uint8_t days;           /* bit 0 = lundi ... bit 6 = dimanche ; 0 = une seule fois */
     uint8_t source;         /* alarm_source_t */
-    uint16_t sid;           /* station si source = STATION */
+    uint16_t sid;           /* station si source = STATION ; numéro de la favorite (webradio_fav_find) si source = WEB */
     uint8_t volume;         /* 0..100 */
     uint8_t fade_s;         /* montée progressive 0..120 s */
     uint8_t snooze_min;     /* 1..30 */

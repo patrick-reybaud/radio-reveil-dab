@@ -174,6 +174,9 @@ static int screenshot(const char *name, const char *path)
         replay_fav_add("Le Masque et la Plume", "FRANCE INTER", "https://www.radiofrance.fr/franceinter/podcasts/le-masque-et-la-plume");
         replay_fav_add("Les Pieds sur terre", "FRANCE CULTURE", "https://www.radiofrance.fr/franceculture/podcasts/les-pieds-sur-terre");
     }
+    /* quelques radios en ligne favorites pour les captures (SIM_WEB_FAVS : sur tout écran) */
+    if ((!strcmp(name, "web") || getenv("SIM_WEB_FAVS")) && !webradio_fav_count())
+        replay_sim_web_favs();
     if (!strcmp(name, "scan_running")) {
         radio_scan_start(false);
         run_for(150);

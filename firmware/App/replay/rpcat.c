@@ -622,6 +622,18 @@ void rpcat_invalidate(void)
     seq++;
 }
 
+void rpcat_yield(void)
+{
+    if (!loading)
+        return;
+    /* comme une liste abandonnée pour une autre : ce qui est reçu reste, la suite sera redemandée */
+    loading->count = slice_first;
+    loading->state = REPLAY_LIST_EMPTY;
+    loading = NULL;
+    to_send = false;
+    seq++;
+}
+
 const char *replay_error_text(const char *code)
 {
     static const struct { const char *code, *text; } t[] = {

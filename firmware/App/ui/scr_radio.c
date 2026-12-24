@@ -48,9 +48,20 @@ static lv_obj_t *bt_row, *ico_bt_play;
 /* Émission en replay : déplacement et retour au direct à la place des présélections, position
  * dans l'émission à la place du différé */
 static lv_obj_t *rp_row, *rp_title, *rp_slider, *rp_dur, *btn_replay;
+/* Radio en ligne : elle se commande comme un replay, sans position ni durée. Deux touches de la
+ * rangée changent de nom (« Radios », « Revenir au DAB+ »), et « Favori » s'ajoute au bout de la
+ * ligne du différé. */
+static lv_obj_t *btn_rp_list, *btn_rp_back, *btn_web_fav;
 static int32_t rp_target = -1;     /* curseur tenu : seconde visée, -1 sinon */
 typedef enum { VIEW_RADIO, VIEW_PHONE, VIEW_REPLAY } view_t;
 static view_t shown_view;
+static bool shown_live;
+
+/* Ce qu'on entend est-il une radio en ligne ? */
+static bool web_view(void)
+{
+    return !ui_bt.phone_playing && ui_rp.state != REPLAY_OFF && ui_rp.live;
+}
 
 /* Ce qu'on entend : le téléphone passe devant le replay, qui passe devant la radio */
 static view_t view(void)
@@ -90,13 +101,19 @@ static void preset_long_cb(lv_event_t *e)
     ui_toast(msg);
 }
 
+static void refresh_timeshift(void);
+
 static void live_cb(lv_event_t *e)
 {
     (void)e;
+    if (web_view()) {
+        webradio_shift(INT32_MAX);
+        replay_get(&ui_rp);
+        refresh_timeshift();
+        return;
+    }
     radio_go_live();
 }
-
-static void refresh_timeshift(void);
 
 /* Grande police si chaque mot tient sur la largeur du bouton, sinon petite (« PROVENCE ») */
 static const lv_font_t *preset_font(const char *text, int32_t width)
@@ -167,8 +184,12 @@ static void bt_radio_cb(lv_event_t *e)
 static void rp_jump_cb(lv_event_t *e)
 {
     int d = (int)(intptr_t)lv_event_get_user_data(e);
-    int to = (int)ui_rp.pos_s + d;
-    replay_seek(to > 0 ? (uint32_t)to : 0);
+    if (ui_rp.live) {
+        webradio_shift(d);      /* dans ce qui a été reçu : un direct n'a pas de position */
+    } else {
+        int to = (int)ui_rp.pos_s + d;
+        replay_seek(to > 0 ? (uint32_t)to : 0);
+    }
     replay_get(&ui_rp);
     refresh_timeshift();
 }
@@ -199,9 +220,28 @@ static void rp_slider_cb(lv_event_t *e)
 static void rp_live_cb(lv_event_t *e)
 {
     (void)e;
-    replay_stop();
+    bool web = ui_rp.live;
+    if (web)
+        app_web_stop();         /* et elle ne reprendra pas en rallumant le poste */
+    else
+        replay_stop();
     replay_get(&ui_rp);
-    ui_toast(UI_SYM_TOWER "  Retour au direct");
+    ui_toast(web ? UI_SYM_TOWER "  Retour au DAB+" : UI_SYM_TOWER "  Retour au direct");
+}
+
+/* Autre émission, ou autre radio en ligne */
+static void rp_list_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_show(ui_rp.live ? UI_SCR_WEB : UI_SCR_REPLAY);
+}
+
+static void web_fav_cb(lv_event_t *e)
+{
+    (void)e;
+    if (web_view())
+        ui_web_fav_toggle(&ui_rp.web);
+    refresh_timeshift();
 }
 
 static void nav_cb(lv_event_t *e)
@@ -356,6 +396,12 @@ lv_obj_t *scr_radio_create(void)
     lv_obj_set_size(btn_replay, TS_RIGHT_W, TS_H);
     lv_obj_set_pos(btn_replay, UI_W - UI_PAD - TS_RIGHT_W, TS_Y);
     lv_obj_add_flag(btn_replay, LV_OBJ_FLAG_HIDDEN);
+    /* Radio en ligne : la ranger dans les favorites, ou l'en retirer */
+    btn_web_fav = ui_btn(scr, UI_SYM_STAR "  Favori", &ui_font_20, web_fav_cb, NULL);
+    ui_btn_set_checked_style(btn_web_fav);
+    lv_obj_set_size(btn_web_fav, TS_RIGHT_W, TS_H);
+    lv_obj_set_pos(btn_web_fav, UI_W - UI_PAD - TS_RIGHT_W, TS_Y);
+    lv_obj_add_flag(btn_web_fav, LV_OBJ_FLAG_HIDDEN);
 
     /* Replay : titre sur deux lignes, et position dans l'émission */
     rp_title = ui_label(scr, "", &ui_font_20, UI_COL_TEXT);
@@ -449,10 +495,10 @@ lv_obj_t *scr_radio_create(void)
     jb = ui_btn(rp_row, "10 s  " UI_SYM_FWD10, &ui_font_20, rp_jump_cb, (void *)(intptr_t)UI_JUMP_S);
     lv_obj_set_size(jb, 116, PRESET_H);
     lv_obj_set_pos(jb, 216, 0);
-    jb = ui_btn(rp_row, LV_SYMBOL_LIST "  Émissions", &ui_font_20, nav_cb, (void *)UI_SCR_REPLAY);
+    btn_rp_list = jb = ui_btn(rp_row, LV_SYMBOL_LIST "  Émissions", &ui_font_20, rp_list_cb, NULL);
     lv_obj_set_size(jb, 176, PRESET_H);
     lv_obj_set_pos(jb, 340, 0);
-    jb = ui_btn(rp_row, UI_SYM_TOWER "  Revenir au direct", &ui_font_20, rp_live_cb, NULL);
+    btn_rp_back = jb = ui_btn(rp_row, UI_SYM_TOWER "  Revenir au direct", &ui_font_20, rp_live_cb, NULL);
     lv_obj_set_size(jb, UI_W - 2 * UI_PAD - 524, PRESET_H);
     lv_obj_set_pos(jb, 524, 0);
     lv_obj_set_style_bg_color(jb, UI_COL_RED, 0);
@@ -494,12 +540,14 @@ static void refresh_slide(void)
 {
     const uint16_t *px;
     uint16_t w, h;
-    static view_t shown;
+    static int shown = -1;
     view_t v = view();
-    if (v != shown) {
-        /* son du téléphone ou replay : le cadre montre un symbole, l'image est celle du direct */
-        shown = v;
-        ui_set_text(lbl_slide_ph, v == VIEW_PHONE ? LV_SYMBOL_BLUETOOTH : v == VIEW_REPLAY ? UI_SYM_REWIND : UI_SYM_MUSIC);
+    int kind = (int)v * 2 + (web_view() ? 1 : 0);
+    if (kind != shown) {
+        /* son du téléphone, replay ou radio en ligne : le cadre montre un symbole, l'image est celle du direct */
+        shown = kind;
+        ui_set_text(lbl_slide_ph, v == VIEW_PHONE ? LV_SYMBOL_BLUETOOTH : web_view() ? LV_SYMBOL_WIFI
+                                  : v == VIEW_REPLAY ? UI_SYM_REWIND : UI_SYM_MUSIC);
         shown_slide_seq = UINT32_MAX;
     }
     if (v != VIEW_RADIO) {
@@ -560,6 +608,12 @@ static void refresh_view(void)
 {
     view_t v = view();
     ui_set_text(ico_bt_play, ui_bt.phone_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    bool live = web_view();
+    if (live != shown_live) {
+        shown_live = live;
+        ui_set_text(lv_obj_get_child(btn_rp_list, 0), live ? LV_SYMBOL_LIST "  Radios" : LV_SYMBOL_LIST "  Émissions");
+        ui_set_text(lv_obj_get_child(btn_rp_back, 0), live ? UI_SYM_TOWER "  Revenir au DAB+" : UI_SYM_TOWER "  Revenir au direct");
+    }
     if (v == shown_view)
         return;
     shown_view = v;
@@ -605,6 +659,22 @@ static void refresh_programme(void)
         ui_set_text_color(lbl_artist, UI_COL_ACCENT);
         ui_set_text(lbl_artist, ui_bt.artist);
         ui_set_text(lbl_title, ui_bt.album);
+        ui_set_text(lbl_dls, "");
+        return;
+    }
+    if (web_view()) {
+        /* Radio en ligne : d'où vient le son, le nom de la station en grand, et le titre en cours
+         * quand le flux le donne */
+        char fmt[48];
+        ui_web_station_text(fmt, sizeof fmt, &ui_rp.web);
+        snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI "  Radio en ligne  ·  %s%s%s", fmt,
+                 ui_bt.speaker == BTCTL_SPK_ON ? "  ·  " LV_SYMBOL_BLUETOOTH " " : "",
+                 ui_bt.speaker == BTCTL_SPK_ON ? ui_bt.speaker_name : "");
+        ui_set_text(lbl_sub, buf);
+        ui_set_text(lbl_station, ui_rp.item.show);
+        ui_set_text(rp_title, ui_rp.now);
+        ui_set_text(lbl_artist, "");
+        ui_set_text(lbl_title, "");
         ui_set_text(lbl_dls, "");
         return;
     }
@@ -680,11 +750,26 @@ static void refresh_rp_position(bool on)
 {
     char buf[32];
     /* rien reçu encore : le curseur attend de savoir où il en est */
-    bool ready = on && ui_rp.dur_s && (ui_rp.state != REPLAY_STARTING || ui_rp.pos_s);
+    bool ready = on && !ui_rp.live && ui_rp.dur_s && (ui_rp.state != REPLAY_STARTING || ui_rp.pos_s);
     set_visible(rp_slider, ready);
     set_visible(rp_dur, ready);
     if (!on)
         return;
+    if (ui_rp.live) {
+        /* un direct : on y est, ou on est en retard dessus (pause, retour en arrière) */
+        if (ui_rp.state == REPLAY_PAUSED || ui_rp.delay_s) {
+            snprintf(buf, sizeof buf, "−%02u:%02u", (unsigned)(ui_rp.delay_s / 60), (unsigned)(ui_rp.delay_s % 60));
+            ui_set_text(lbl_ts, buf);
+            ui_set_text_color(lbl_ts, UI_COL_ACCENT);
+        } else if (ui_rp.state == REPLAY_STARTING) {
+            ui_set_text(lbl_ts, "Connexion…");
+            ui_set_text_color(lbl_ts, UI_COL_ACCENT);
+        } else {
+            ui_set_text(lbl_ts, "• EN DIRECT");
+            ui_set_text_color(lbl_ts, UI_COL_GREEN);
+        }
+        return;
+    }
     ui_set_text_color(lbl_ts, UI_COL_ACCENT);
     if (!ready) {
         ui_set_text(lbl_ts, ui_rp.state == REPLAY_STARTING ? "Chargement…" : "");
@@ -737,9 +822,27 @@ static void refresh_timeshift(void)
     bool live_radio = v == VIEW_RADIO && r->state == RADIO_PLAYING;
     bool paused = v == VIEW_REPLAY ? ui_rp.state == REPLAY_PAUSED : v == VIEW_RADIO && r->paused;
     bool late = live_radio && (r->paused || r->delay_s);
+    bool web = web_view();
+    bool web_late = web && (ui_rp.state == REPLAY_PAUSED || ui_rp.delay_s);
     refresh_rp_position(v == VIEW_REPLAY);
     set_visible(btn_replay, live_radio && !late && ui_replay_offered());
-    set_visible(btn_live, late);
+    set_visible(btn_live, late || web_late);
+    /* en radio en ligne, « Favori » tient le bout de la ligne : « DIRECT » se range à sa gauche */
+    static bool live_left;
+    if (web != live_left) {
+        live_left = web;
+        lv_obj_set_x(btn_live, UI_W - UI_PAD - TS_RIGHT_W - (web ? TS_RIGHT_W + 8 : 0));
+    }
+    set_visible(btn_web_fav, web);
+    if (web) {
+        bool fav = webradio_fav_uid(ui_rp.web.url) != 0;
+        if (fav != lv_obj_has_state(btn_web_fav, LV_STATE_CHECKED)) {
+            if (fav)
+                lv_obj_add_state(btn_web_fav, LV_STATE_CHECKED);
+            else
+                lv_obj_remove_state(btn_web_fav, LV_STATE_CHECKED);
+        }
+    }
     set_visible(bar_ts, late);
     /* Les trois touches ne valent que pour la radio ; le replay a les siennes, à la place des stations */
     set_visible(btn_back, live_radio);

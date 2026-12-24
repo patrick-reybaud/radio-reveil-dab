@@ -61,6 +61,9 @@ void link_event(const char *fmt, ...)
         key_ok = true;
 }
 
+/* la file des messages vers la radio n'est jamais pleine ici (titres des radios en ligne, replay.c) */
+bool link_event_room(unsigned n) { return true; }
+
 /* ---------------------------------------------------------------- le reste du module */
 
 static char ip[16];

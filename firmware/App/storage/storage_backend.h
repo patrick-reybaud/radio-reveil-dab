@@ -6,7 +6,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { STORE_SETTINGS = 1, STORE_STATIONS = 2, STORE_FAVS = 3 } store_key_t;
+/* Clés de 1 à 8 (storage_flash.c les recopie toutes quand il change de secteur) */
+typedef enum {
+    STORE_SETTINGS = 1,
+    STORE_STATIONS = 2,
+    STORE_FAVS = 3,         /* émissions favorites du replay */
+    STORE_WEBFAVS = 4,      /* radios en ligne favorites */
+    STORE_WEBLAST = 5,      /* dernière radio en ligne écoutée */
+} store_key_t;
 
 /* Lit le dernier bloc écrit pour la clé. Retourne la taille lue, 0 si absent ou invalide. */
 size_t storage_read(store_key_t key, void *buf, size_t max);

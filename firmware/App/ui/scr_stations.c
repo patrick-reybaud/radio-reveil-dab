@@ -11,7 +11,7 @@
 #define ROW_H 64
 #define MAX_ENS 24
 
-static lv_obj_t *title, *dd_filter, *list;
+static lv_obj_t *title, *dd_filter, *list, *btn_web;
 static uint16_t ens_eid[MAX_ENS];
 static int ens_count;
 static uint16_t filter_eid;     /* 0 = tous */
@@ -118,6 +118,12 @@ static void scan_cb(lv_event_t *e)
     ui_show(UI_SCR_SCAN);
 }
 
+static void web_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_show(UI_SCR_WEB);
+}
+
 lv_obj_t *scr_stations_create(void)
 {
     lv_obj_t *scr = ui_screen_create();
@@ -139,6 +145,11 @@ lv_obj_t *scr_stations_create(void)
     lv_obj_set_size(dd_filter, 250, 48);
     lv_obj_align(dd_filter, LV_ALIGN_RIGHT_MID, -64 - 8, 0);
     lv_obj_add_event_cb(dd_filter, filter_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    /* Radios en ligne, par le Wi-Fi du module : une autre liste, à côté de celle du DAB+ */
+    btn_web = ui_btn(tools, LV_SYMBOL_WIFI "  En ligne", &ui_font_20, web_cb, NULL);
+    lv_obj_set_size(btn_web, 148, 48);
+    lv_obj_align(btn_web, LV_ALIGN_RIGHT_MID, -64 - 8 - 250 - 8, 0);
 
     lv_obj_t *b = ui_btn(tools, UI_SYM_SEARCH, &ui_font_20, scan_cb, NULL);
     lv_obj_set_size(b, 64, 48);
@@ -187,6 +198,8 @@ void scr_stations_enter(void)
     lv_dropdown_set_selected(dd_filter, (uint32_t)sel);
     marked_sid = ui_rs.sid ? ui_rs.sid : settings_get()->last_sid;
     shown_presets = presets_sum();
+    /* sans module, pas de Wi-Fi : la touche n'aurait rien à montrer que les favorites, muettes */
+    ui_set_hidden(btn_web, !ui_bt.modem && !webradio_fav_count());
     build_list();
 }
 

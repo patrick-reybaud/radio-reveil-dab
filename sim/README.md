@@ -26,6 +26,11 @@ la 0.7.0, avec son point d'accès). Mises à jour par GitHub :
 simulé). Wi-Fi : `settings_wifi`, `wifi` (choix du réseau), `clavier`
 (`SIM_WIFI=aucun`, `ancien`, `relie`, `echec` ou `essai` ; `SIM_WIFI_VITE=1` : la liste des réseaux
 est là tout de suite). Recherche du replay : `replay_find` ; émissions favorites : `replay_favs`.
+Radios en ligne : `web` (les favorites), `web_find` (une recherche), `web_top` (les plus écoutées) ;
+`SIM_REPLAY=web`, `web_pause` ou `web_load` : une radio en ligne en écoute sur l'écran `radio`, en
+retard sur le direct, ou en connexion ; `SIM_WEB_FAIL=WIFI` (ou `FILE`, `FORMAT`) : elle ne vient pas ;
+`SIM_WEB_FAVS=1` : quelques favorites sur n'importe quel écran (`alarm_edit`) ; `SIM_WEB_OLD=1` :
+module d'avant la 0.11.0.
 Un doigt qui glisse : `SIM_TAP="300,300>300,120"` (`>` répétable ; `300,300+600` : il y reste
 600 ms ; `SIM_HOLD=1` : il reste posé pour la capture) ; avec `SIM_DEBUG=1`, la capture dit combien de
 sons de touche ont été joués, le volume, et si l'ampli du haut-parleur serait allumé. La molette du
@@ -50,7 +55,7 @@ sont gardés dans `~/.radio-reveil-sim/` (ou `$RADIO_SIM_DIR`).
 |---|---|
 | `radio_sim.c` | API `radio.h` simulée : démarrage, accord, DLS, diaporama, différé, scan ; son de la radio par le moteur d'effets |
 | `bt_sim.c` | API `btctl.h` simulée : `SIM_BT=phone` (téléphone qui joue), `SIM_BT=speaker` (enceinte reliée) ou `SIM_BT=both` (les deux) ; la recherche fait apparaître quatre appareils un à un |
-| `replay_sim.c` | faux modem pour le catalogue du replay (`App/replay/rpcat.c`, le vrai), recherche par mots comprise, et lecteur simulé ; `SIM_REPLAY_FAIL=WIFI` fait échouer les listes |
+| `replay_sim.c` | faux modem pour le catalogue du replay (`App/replay/rpcat.c`, le vrai), recherche par mots comprise, et lecteur simulé ; `SIM_REPLAY_FAIL=WIFI` fait échouer les listes. Il tient aussi l'annuaire des radios en ligne (`App/replay/wrcat.c`, le vrai, face à une vingtaine de stations) et l'écoute d'un direct |
 | `wifi_sim.c` | API `wifictl.h` simulée : six réseaux apparaissent un à un ; une connexion aboutit en 3 s, sauf avec le mot de passe « mauvais123 » (refusé) |
 | `clock_sim.c` | heure du Mac + réglage manuel |
 | `platform_sim.c` | temps, éclairage, journal de la basse consommation et du réveil RTC |

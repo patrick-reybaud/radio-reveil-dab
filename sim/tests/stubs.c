@@ -5,6 +5,7 @@
 #include "app.h"
 #include "clock.h"
 #include "platform.h"
+#include "replay.h"
 #include "storage_backend.h"
 
 int64_t fake_utc;
@@ -50,8 +51,8 @@ uint32_t platform_uptime_ms(void) { return fake_ms; }
 void platform_click(void) {}
 
 /* Stockage en mémoire */
-static uint8_t store[3][32768 + 64];
-static size_t store_len[3];
+static uint8_t store[8][32768 + 64];
+static size_t store_len[8];
 size_t storage_read(store_key_t key, void *buf, size_t max)
 {
     size_t n = store_len[key] < max ? store_len[key] : max;
@@ -76,8 +77,52 @@ void radio_get_status(radio_status_t *st)
     rs.volume = fake_volume;
     *st = rs;
 }
-void radio_play(uint16_t sid) { fake_playing_sid = sid; fake_play_calls++; }
-void radio_stop(void) { fake_playing_sid = 0; }
+/* Lecteur du replay, réduit à l'écoute d'une radio en ligne */
+bool fake_web_supported = true, fake_web_fail;
+int fake_web_plays;
+uint32_t fake_web_delay_ms = 3000;
+static replay_status_t rp;
+static uint32_t web_asked_ms;
+void replay_get(replay_status_t *out)
+{
+    if (rp.state == REPLAY_STARTING && fake_web_delay_ms != UINT32_MAX && fake_ms - web_asked_ms >= fake_web_delay_ms)
+        rp.state = REPLAY_PLAYING;
+    *out = rp;
+}
+bool replay_active(void) { return rp.state != REPLAY_OFF; }
+void replay_stop(void) { rp.state = REPLAY_OFF; }
+void replay_pause(bool pause)
+{
+    if (rp.state != REPLAY_OFF)
+        rp.state = pause ? REPLAY_PAUSED : REPLAY_PLAYING;
+}
+bool fake_web_active(void) { return rp.state != REPLAY_OFF && rp.live; }
+bool webradio_supported(void) { return fake_web_supported; }
+void webradio_play(const webradio_t *w)
+{
+    fake_web_plays++;
+    rp.live = true;
+    rp.web = *w;
+    rp.state = fake_web_fail ? REPLAY_OFF : REPLAY_STARTING;
+    if (fake_web_fail)
+        rp.fail_seq++;
+    web_asked_ms = fake_ms;
+}
+bool fake_web_playing(void)
+{
+    replay_status_t s;
+    replay_get(&s);
+    return s.state == REPLAY_PLAYING && s.live;
+}
+void fake_web_drop(void)
+{
+    rp.state = REPLAY_OFF;
+    rp.fail_seq++;
+}
+
+/* comme la vraie radio : jouer une station DAB+ ou éteindre arrête ce que joue le lecteur */
+void radio_play(uint16_t sid) { fake_playing_sid = sid; fake_play_calls++; replay_stop(); }
+void radio_stop(void) { fake_playing_sid = 0; replay_stop(); }
 void radio_set_volume(uint8_t volume) { fake_volume = volume; }
 void radio_fade_in(uint8_t volume, uint16_t seconds) { (void)seconds; fake_volume = volume; fake_fade_calls++; }
 void radio_mute(bool mute) { fake_muted = mute; }

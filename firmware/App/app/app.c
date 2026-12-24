@@ -13,6 +13,7 @@
 #include "fx.h"
 #include "platform.h"
 #include "radio.h"
+#include "replay.h"
 #include "settings.h"
 #include "stations.h"
 
@@ -27,6 +28,8 @@
 #define PREVIEW_MS 2000                     /* durée d'un aperçu de luminosité après le dernier geste */
 #define ACTIVITY_BOOST_MS 20000             /* éclairage relevé après un toucher en veille */
 #define TIMER_RING_MAX_MS (5u * 60 * 1000)   /* le minuteur sonne au plus 5 min */
+#define WEB_RETRY_MS 5000                   /* radio en ligne qui ne vient pas : nouvelle demande */
+#define WEB_RESUME_MS 30000                 /* reprise à l'allumage : au-delà, on en reste au DAB+ */
 
 static struct {
     app_mode_t mode;
@@ -61,6 +64,13 @@ static struct {
     bool started;               /* le premier passage de app_tick est fait */
     bool clock_was_set;
     uint32_t unset_sync_ms;     /* dernière demande d'heure au DAB, heure inconnue */
+
+    /* Radio en ligne à mettre en route dès que le module le peut : reprise de la dernière écoutée
+     * quand on rallume le poste, ou station d'un réveil (pré-démarrage, puis sonnerie) */
+    bool web_wanted, web_alarm, web_tried;
+    bool ring_web;              /* le réveil qui sonne joue une radio en ligne */
+    uint32_t web_since_ms, web_try_ms;
+    webradio_t web;
 } st;
 
 static void note_activity(uint32_t now_ms)
@@ -116,8 +126,71 @@ static uint16_t alarm_sid(const alarm_t *a)
     return a->source == ALARM_SRC_STATION ? resolve_sid(a->sid) : 0;
 }
 
+/* Radio en ligne d'un réveil : sa favorite, si elle existe encore. Sinon le réveil sonne. */
+static bool alarm_web(const alarm_t *a, webradio_t *w)
+{
+    return a->source == ALARM_SRC_WEB && webradio_fav_find(a->sid, w);
+}
+
+/* Demande cette radio en ligne : tick_web la met en route dès que le module est là, et la redemande
+ * tant qu'elle ne vient pas. `alarm` : pour un réveil, jusqu'à ce que la sonnerie prenne le relais ;
+ * sinon (reprise à l'allumage) pendant WEB_RESUME_MS. */
+static void web_want(const webradio_t *w, bool alarm)
+{
+    st.web = *w;
+    st.web_wanted = true;
+    st.web_alarm = alarm;
+    st.web_tried = false;
+    st.web_since_ms = platform_millis();
+}
+
+static void tick_web(uint32_t now_ms)
+{
+    static replay_status_t rp;      /* hors de la pile */
+    if (!st.web_wanted)
+        return;
+    replay_get(&rp);
+    /* le lecteur a-t-il cette station en main (en cours d'ouverture, en route, en pause) ? */
+    bool ours = rp.state != REPLAY_OFF && rp.live && !strcmp(rp.web.url, st.web.url);
+    if (!st.web_alarm) {
+        /* Reprise à l'allumage : une seule demande. Le DAB+ joue déjà dessous ; tant que le
+         * lecteur tient la radio en ligne, c'est lui qu'on entendrait, ou rien si elle ne vient pas. */
+        if (ours && rp.state == REPLAY_PLAYING) {
+            st.web_wanted = false;  /* on l'entend : c'est fait */
+        } else if (!ours && (st.web_tried || rp.state != REPLAY_OFF)) {
+            st.web_wanted = false;  /* elle a échoué (le lecteur a dit pourquoi), ou l'auditeur écoute autre chose */
+        } else if (now_ms - (st.web_tried ? st.web_try_ms : st.web_since_ms) > WEB_RESUME_MS) {
+            if (ours)
+                replay_stop();      /* elle se connecte sans rien faire entendre : le DAB+ reprend la parole */
+            st.web_wanted = false;
+        } else if (!ours && webradio_supported()) {
+            st.web_tried = true;
+            st.web_try_ms = now_ms;
+            webradio_play(&st.web);
+        }
+        return;
+    }
+    /* Réveil : on la surveille jusqu'au bout, elle peut encore se perdre ; tick_ringing passe à la
+     * sonnerie si rien ne s'entend à temps. */
+    if (ours) {
+        if (rp.state == REPLAY_PAUSED)
+            replay_pause(false);    /* on l'écoutait, en pause, quand l'heure est venue */
+        return;
+    }
+    if (!webradio_supported())
+        return;                     /* le module n'est pas encore là : il redémarre au sortir de la veille */
+    /* cinq secondes au moins entre deux demandes ; perdue après une longue écoute, elle est
+     * redemandée aussitôt */
+    if (st.web_tried && now_ms - st.web_try_ms < WEB_RETRY_MS)
+        return;
+    st.web_tried = true;
+    st.web_try_ms = now_ms;
+    webradio_play(&st.web);
+}
+
 static void start_tone(const alarm_t *a)
 {
+    st.web_wanted = false;
     radio_stop();
     radio_mute(false);
     radio_tone(true, a->tone);
@@ -135,6 +208,7 @@ static void stop_ringing(void)
 
 static void enter_standby(void)
 {
+    st.web_wanted = false;
     radio_stop();
     radio_mute(false);
     st.mode = APP_STANDBY;
@@ -162,6 +236,20 @@ static void fire(int idx)
     st.lp_requested = false;
     note_activity(st.ring_start_ms);
 
+    webradio_t w;
+    st.ring_web = alarm_web(a, &w);
+    if (st.ring_web) {
+        /* Radio en ligne : tick_web la demande, et la redemande si elle ne vient pas ; tick_ringing
+         * passe à la sonnerie si rien ne s'entend à temps (pas de Wi-Fi, station muette). Déjà
+         * demandée par le pré-démarrage : on ne la coupe pas pour la redemander. */
+        st.ring_tone = false;
+        if (!(st.web_wanted && st.web_alarm && !strcmp(st.web.url, w.url)))
+            web_want(&w, true);
+        radio_mute(false);
+        radio_fade_in(a->volume, a->fade_s);
+        return;
+    }
+    st.web_wanted = false;
     uint16_t sid = alarm_sid(a);
     if (!sid) {
         start_tone(a);
@@ -246,7 +334,13 @@ static void tick_alarms(int64_t now)
         && st.preroll_utc != st.armed_utc) {
         st.preroll_utc = st.armed_utc;
         uint16_t sid = alarm_sid(&s->alarms[st.armed_idx]);
-        if (sid) {
+        webradio_t w;
+        if (alarm_web(&s->alarms[st.armed_idx], &w)) {
+            /* le module redémarre, rejoint le Wi-Fi, ouvre le flux : il a PREROLL_S pour cela */
+            radio_mute(true);
+            web_want(&w, true);
+            st.preroll_active = true;
+        } else if (sid) {
             radio_mute(true);
             radio_play(sid);
             st.preroll_active = true;
@@ -254,6 +348,7 @@ static void tick_alarms(int64_t now)
     }
     /* Réveil modifié ou désactivé pendant le pré-démarrage */
     if (st.preroll_active && st.mode == APP_STANDBY && st.preroll_utc != st.armed_utc) {
+        st.web_wanted = false;
         radio_stop();
         radio_mute(false);
         st.preroll_active = false;
@@ -272,9 +367,17 @@ static void tick_ringing(uint32_t now_ms)
         return;
     const alarm_t *a = &settings_get()->alarms[st.ring_idx];
     if (!st.ring_tone) {
-        radio_status_t rs;
-        radio_get_status(&rs);
-        if (rs.state == RADIO_PLAYING) {
+        bool playing;
+        if (st.ring_web) {
+            static replay_status_t rp;      /* hors de la pile */
+            replay_get(&rp);
+            playing = rp.state == REPLAY_PLAYING && rp.live;
+        } else {
+            radio_status_t rs;
+            radio_get_status(&rs);
+            playing = rs.state == RADIO_PLAYING;
+        }
+        if (playing) {
             st.silent_since = 0;
             st.grace_ms = GRACE_WARM_MS;
         } else {
@@ -441,6 +544,7 @@ void app_tick(void)
     int64_t now = clock_utc();
     settings_poll();
     tick_alarms(now);
+    tick_web(now_ms);
     tick_ringing(now_ms);
     tick_kitchen_timer(now_ms);
     tick_backlight(now_ms);
@@ -465,9 +569,15 @@ void app_radio_on(void)
     note_activity(platform_millis());
     radio_mute(false);
     radio_set_volume(s->volume);
+    st.web_wanted = false;
     uint16_t sid = resolve_sid(0);
     if (sid)
         radio_play(sid);
+    /* On écoutait une radio en ligne en éteignant le poste : elle reprend, par-dessus le DAB+, dès
+     * que le module a redémarré. Si elle ne vient pas, le DAB+ est déjà là. */
+    webradio_t w;
+    if (webradio_last(&w))
+        web_want(&w, false);
 }
 
 void app_standby(void)
@@ -530,6 +640,11 @@ void app_alarm_stop(void)
 int app_ringing_alarm(void)
 {
     return st.mode == APP_RINGING ? st.ring_idx : -1;
+}
+
+bool app_ringing_tone(void)
+{
+    return st.mode == APP_RINGING && st.ring_tone;
 }
 
 void app_timer_start(uint32_t seconds)
@@ -608,11 +723,42 @@ void app_play_station(uint16_t sid)
         radio_set_volume(s->volume);
     }
     note_activity(platform_millis());
+    st.web_wanted = false;
+    webradio_set_last(NULL);        /* choisir une station DAB+, c'est quitter la radio en ligne */
     radio_play(sid);
     if (s->last_sid != sid) {
         s->last_sid = sid;
         settings_save();
     }
+}
+
+void app_play_web(const webradio_t *w)
+{
+    settings_t *s = settings_get();
+    if (st.mode == APP_RINGING)
+        stop_ringing();
+    if (st.mode != APP_RADIO) {
+        st.mode = APP_RADIO;
+        st.preroll_active = false;
+        st.deep_off = false;
+        st.dark_now = false;
+        radio_mute(false);
+        radio_set_volume(s->volume);
+        uint16_t sid = resolve_sid(0);
+        if (sid)
+            radio_play(sid);        /* le DAB+ dessous, pour y revenir d'un geste */
+    }
+    note_activity(platform_millis());
+    st.web_wanted = false;
+    webradio_play(w);
+    webradio_set_last(w);
+}
+
+void app_web_stop(void)
+{
+    st.web_wanted = false;
+    webradio_set_last(NULL);
+    replay_stop();
 }
 
 void app_play_preset(int n)

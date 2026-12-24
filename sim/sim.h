@@ -12,5 +12,7 @@ uint8_t sim_backlight(void);
 void radio_sim_fast(bool fast);
 /* Lance une émission en replay selon SIM_REPLAY (captures d'écran) */
 void replay_sim_start(void);
+/* Quelques radios en ligne favorites, pour les captures d'écran */
+void replay_sim_web_favs(void);
 
 #endif

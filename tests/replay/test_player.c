@@ -3,7 +3,14 @@
  * dans un fichier, à un débit et avec des pannes choisis ; la « sortie audio » consomme 48 000
  * trames par seconde de temps simulé.
  *
- *   test_player <fichier.mp3>     sans en-tête ID3, 128 kbit/s
+ *   test_player <fichier.mp3> [fichier.aac…] [--direct <fichier> <M ou A> <durée en secondes>]…
+ *               [--muet <fichier> <durée en secondes>]…
+ *
+ * Le MP3 : sans en-tête ID3, 128 kbit/s. Les « --direct » sont écoutés comme des radios en ligne,
+ * au rythme du son : des fichiers fabriqués (22 et 24 kHz, HE-AAC), ou de vrais flux captés. Les
+ * « --muet » sont des flux que le poste ne sait pas décoder (MPEG couche II), annoncés comme du MP3.
+ * Le lecteur est compilé avec RP_LIVE_START : les compteurs d'un direct y repassent par zéro au bout
+ * de quelques secondes, comme ils le feraient après des jours d'écoute.
  */
 #include <math.h>
 #include <stdio.h>
@@ -20,6 +27,7 @@
 #include "replay.h"
 #include "rpplayer.h"
 #include "storage_backend.h"
+#include "webradio.h"
 
 TickType_t test_ticks = 1000;
 static int fails;
@@ -134,6 +142,22 @@ static bool modem_old;
 static char url_in[160], url_asked[160];     /* adresse reçue par morceaux ; celle de la dernière liste par adresse */
 static int url_drop;                         /* 1 : la suite de l'adresse se perd ; 2 : toute l'adresse */
 
+/* Radio en ligne. Le modem d'essai donne le fichier comme un serveur de direct : une bouffée de
+ * départ, puis le rythme du son. Si l'auditeur prend trop de retard (pause, réseau coupé), le
+ * serveur raccroche ; le flux rouvert reprend au direct, en plein milieu d'une trame. */
+#define LIVE_BURST_MS 4000u
+#define LIVE_QUEUE_MS 20000u
+static struct {
+    bool on;
+    uint32_t t0, start, reconnects;
+} lv;
+static char wurl_in[WEBRADIO_URL_MAX], wurl_asked[WEBRADIO_URL_MAX];
+static int wurl_drop;                        /* nombre de demandes dont la suite de l'adresse se perd */
+static const char *web_err;                  /* le module refuse la station : « FORMAT », « FILE »… */
+static bool web_rate_hidden;                 /* le module ne connaît pas le débit du flux */
+static uint32_t live_from;                   /* où commence le direct dans le fichier */
+static int web_asks;                         /* demandes d'écoute reçues */
+
 /* Vingt épisodes d'une émission, précédés de son adresse comme le fait le module 0.7.1 */
 static void episodes(const char *url, const char *cursor, unsigned gen)
 {
@@ -158,7 +182,69 @@ bool btlink_send(const char *t)
     unsigned gen, h;
     unsigned long id, sec, a;
     char s[32], c[24];
-    if (sscanf(t, "RP PLAY %lu %lu %u", &id, &sec, &gen) == 3) {
+    if (modem_old && !strncmp(t, "RP W", 4)) {
+        /* module d'avant la 0.11.0 : il ne connaît pas les radios en ligne, et ne répond rien */
+    } else if (!strncmp(t, "RP W= ", 6) || !strncmp(t, "RP W+ ", 6)) {
+        if (wurl_drop && t[4] == '+')
+            return true;
+        size_t n = t[4] == '=' ? 0 : strlen(wurl_in);
+        snprintf(wurl_in + n, sizeof wurl_in - n, "%s", t + 6);
+    } else if (sscanf(t, "RP WPLAY %u %u", &h, &gen) == 2) {
+        web_asks++;
+        st.gen = (uint8_t)gen;
+        st.on = lv.on = false;
+        chan_open(BL_CH_AUDIO, st.gen);
+        if (strlen(wurl_in) != h) {
+            snprintf(event, sizeof event, "RP ERR %u GONE", gen);
+            if (wurl_drop)
+                wurl_drop--;
+        } else if (web_err) {
+            snprintf(event, sizeof event, "RP ERR %u %s", gen, web_err);
+        } else {
+            snprintf(wurl_asked, sizeof wurl_asked, "%s", wurl_in);
+            st.on = lv.on = true;
+            st.pos = lv.start = live_from;
+            lv.t0 = test_ticks;
+            if (!info_lost)
+                snprintf(event, sizeof event, "RP INFO %u 0 %lu%s", gen, web_rate_hidden ? 0ul : (unsigned long)media_rate,
+                         media_aac ? " A" : "");
+        }
+        wurl_in[0] = 0;         /* comme le vrai module : l'adresse ne sert qu'une fois */
+    } else if (sscanf(t, "RP WFIND %u", &gen) == 1 || sscanf(t, "RP WTOP %2s %u", s, &gen) == 2) {
+        /* annuaire : quatre-vingts stations, dont une sur dix n'est pas lisible ; « FIP Essai » une sur quatre */
+        bool top = t[4] == 'T';
+        int n = 0, hidden = 0;
+        li.len = 0;
+        for (int i = 0; i < 80 && !api_fail; i++) {
+            char name[48];
+            snprintf(name, sizeof name, "%s %d", i % 4 ? "Radio Essai" : "FIP Essai", i);
+            if (!top && !strstr(name, find_q))
+                continue;
+            if (i % 10 == 9) {
+                hidden++;
+                continue;
+            }
+            if (n++ >= 60)
+                continue;
+            li.len += (uint32_t)sprintf(li.text + li.len, "W\t%c\t%d\t%s\t%s\thttps://flux.example/station-%d\n", i % 2 ? 'A' : 'M',
+                                        64 + i, i % 7 ? "FR" : "BE", name, i);
+        }
+        if (!top && !strcmp(find_q, "longue")) {
+            /* une adresse trop longue pour la radio, puis une station normale : la ligne est jetée entière */
+            li.len += (uint32_t)sprintf(li.text + li.len, "W\tM\t128\tFR\tTrop longue\thttps://flux.example/");
+            for (int i = 0; i < 400; i++)
+                li.text[li.len++] = 'x';
+            li.len += (uint32_t)sprintf(li.text + li.len, "\nW\tM\t128\tFR\tJuste après\thttps://flux.example/apres\n");
+            n++;
+        }
+        if (api_fail)
+            li.len = (uint32_t)sprintf(li.text, "E\t%s\n", api_fail);
+        else
+            li.len += (uint32_t)sprintf(li.text + li.len, "N\t%d\t%s\n", hidden, n > 60 ? "+" : "");
+        li.done = 0, li.due = test_ticks + api_ms, li.gen = (uint8_t)gen;
+        chan_open(BL_CH_LIST, li.gen);
+    } else if (sscanf(t, "RP PLAY %lu %lu %u", &id, &sec, &gen) == 3) {
+        lv.on = false;
         st.gen = (uint8_t)gen;
         st.pos = media_pos((uint32_t)sec);
         st.on = true;
@@ -171,7 +257,7 @@ bool btlink_send(const char *t)
         if (id == 666)
             st.on = false;
     } else if (!strcmp(t, "RP STOP") || !strcmp(t, "RP OFF")) {
-        st.on = false;
+        st.on = lv.on = false;
         chan_close(BL_CH_AUDIO);
     } else if (sscanf(t, "RP DAY %31s %lu %u %u", s, &a, &h, &gen) == 4) {
         /* une diffusion par demi-heure, la moitié sans fichier */
@@ -250,7 +336,24 @@ static void tick(void)
     static bool modem_has;
     static double out_acc;
     test_ticks++;
-    if (st.on && !net_down_) {
+    if (st.on && lv.on && !net_down_) {
+        /* ce que le serveur a produit pour nous depuis la connexion, bouffée de départ comprise */
+        uint64_t edge = lv.start + (uint64_t)(test_ticks - lv.t0 + LIVE_BURST_MS) * media_rate / 1000;
+        if (edge - st.pos > (uint64_t)LIVE_QUEUE_MS * media_rate / 1000) {
+            lv.reconnects++;
+            lv.start = st.pos = (uint32_t)edge - LIVE_BURST_MS * media_rate / 1000 + 211;
+            lv.t0 = test_ticks;
+        } else {
+            /* un direct ne finit pas : arrivé au bout du fichier d'essai, il repart de son début */
+            uint32_t off = st.pos % mp3_len;
+            uint32_t n = (uint32_t)edge - st.pos < net_bytes_ms ? (uint32_t)edge - st.pos : net_bytes_ms;
+            if (n > mp3_len - off)
+                n = mp3_len - off;
+            int w = n ? chan_write(BL_CH_AUDIO, st.gen, mp3 + off, n) : 0;
+            if (w > 0)
+                st.pos += (uint32_t)w;
+        }
+    } else if (st.on && !lv.on && !net_down_) {
         uint32_t n = net_bytes_ms < mp3_len - st.pos ? net_bytes_ms : mp3_len - st.pos;
         int w = chan_write(BL_CH_AUDIO, st.gen, mp3 + st.pos, n);
         if (w > 0)
@@ -883,6 +986,579 @@ static void test_favs(void)
     modem_old = false;
 }
 
+/* ------------------------------------------------ radios en ligne */
+
+static const webradio_t inter = {.name = "France Inter", .country = "FR", .codec = 'M', .kbps = 128,
+                                 .url = "https://icecast.radiofrance.fr/franceinter-midfi.mp3?source=annuaire&essai=0123456789abcdef"};
+
+/* Adresse reconstituée d'après les messages « RP W= », « RP W+ » envoyés depuis le rang `from` ;
+ * retourne le rang du « RP WPLAY » qui les suit, -1 s'il n'y en a pas */
+static int sent_url(int from, char *url, size_t size, unsigned *len, unsigned *gen)
+{
+    url[0] = 0;
+    for (int i = from; i < n_sent; i++) {
+        const char *t = sent[i % 64];
+        if (!strncmp(t, "RP W= ", 6))
+            snprintf(url, size, "%s", t + 6);
+        else if (!strncmp(t, "RP W+ ", 6))
+            snprintf(url + strlen(url), size - strlen(url), "%s", t + 6);
+        else if (sscanf(t, "RP WPLAY %u %u", len, gen) == 2)
+            return i;
+    }
+    return -1;
+}
+
+/* Écoute d'un direct : mise en route, pause, retour en arrière, retour au direct, longue pause */
+static void test_live(void)
+{
+    char url[WEBRADIO_URL_MAX];
+    unsigned len = 0, gen = 0;
+    printf("radio en ligne en %s, %u octets/s\n", media_aac ? "AAC" : "MP3", (unsigned)media_rate);
+    replay_link_up(false);
+    replay_link_up(true);
+    CHECK(!webradio_supported());               /* tant que le module ne s'est pas présenté */
+    replay_link_event("HELLO bt_modem 0.11.0 cablage A");
+    CHECK(webradio_supported());
+    GET();
+    uint32_t under0 = k.underruns, bad0 = k.bad_frames, f0 = s.fail_seq, e0 = s.end_seq;
+    int n0 = n_sent;
+    live_from = 300007;                         /* le direct est pris en route, en pleine trame */
+    lv.reconnects = 0;
+    webradio_play(&inter);
+    int at = sent_url(n0, url, sizeof url, &len, &gen);
+    CHECK(at == n_sent - 1 && !strcmp(url, inter.url) && len == strlen(inter.url) && n_sent - n0 >= 4);
+    CHECK(!strcmp(wurl_asked, inter.url));
+    GET();
+    CHECK(s.state == REPLAY_STARTING && s.live && !strcmp(s.item.show, "France Inter") && s.dur_s == 0 && s.delay_s == 0);
+    run(2500);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.live && !strcmp(s.web.url, inter.url) && s.web.kbps == 128 && k.aac == media_aac);
+    silence_ms = 0;
+    uint32_t w0 = written, t0 = test_ticks;
+    double en0 = energy;
+    run(30000);
+    GET();
+    CHECK(silence_ms == 0 && k.underruns == under0 && k.bad_frames <= bad0 + 2);
+    CHECK(abs((int)(written - w0) - (int)(test_ticks - t0) * 48) < 3000);
+    CHECK(sqrt((energy - en0) / (written - w0)) > 1000);
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s == 0 && s.pos_s == 0 && s.dur_s == 0);
+    CHECK(s.ahead_s >= 2 && s.ahead_s <= 6 && s.back_s >= 25 && lv.reconnects == 0);
+    printf("   en direct : avance %u s, %u s à reculer, trames sautées %u\n", s.ahead_s, s.back_s, k.bad_frames - bad0);
+
+    /* pause avant d'avoir rien entendu, pendant la connexion : à la reprise on est en direct, sans
+     * retard affiché, et « DIRECT » ne coupe rien */
+    replay_stop();
+    run(300);
+    webradio_play(&inter);
+    run(200);
+    GET();
+    CHECK(s.state == REPLAY_STARTING);
+    replay_pause(true);
+    run(300);
+    replay_pause(false);
+    run(4000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s == 0);
+    silence_ms = 0;
+    webradio_shift(INT32_MAX);
+    run(3000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s == 0 && silence_ms == 0);
+    run(3000);
+
+    /* un direct n'a pas de position : replay_seek ne fait rien */
+    int cmds = n_sent;
+    replay_seek(5);
+    run(300);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && n_sent == cmds && s.delay_s == 0);
+
+    /* pause de dix secondes : on est dix secondes en retard, et on le reste */
+    replay_pause(true);
+    run(10000);
+    GET();
+    CHECK(s.state == REPLAY_PAUSED && s.delay_s >= 9 && s.delay_s <= 11);
+    replay_pause(false);
+    silence_ms = 0;
+    run(5000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s >= 9 && s.delay_s <= 11 && silence_ms < 200);
+    /* reculer, avancer, revenir au direct : dans ce qui a été reçu, sans rien redemander */
+    webradio_shift(-10);
+    run(800);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s >= 19 && s.delay_s <= 21);
+    webradio_shift(10);
+    run(800);
+    GET();
+    CHECK(s.delay_s >= 9 && s.delay_s <= 11);
+    webradio_shift(INT32_MAX);
+    run(2500);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s == 0 && s.ahead_s >= 2 && s.ahead_s <= 6);
+    webradio_shift(10);                         /* rien devant le direct */
+    run(800);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s == 0 && s.ahead_s >= 2);
+    uint32_t could = s.back_s;
+    CHECK(could >= 20);
+    webradio_shift(-10000);                     /* plus loin que ce qui est gardé : au plus ancien */
+    run(800);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s + 3 >= could && s.delay_s <= could + 3 && s.back_s <= 2);
+    webradio_shift(INT32_MAX);
+    run(2500);
+    GET();
+    CHECK(s.delay_s == 0 && n_sent == cmds && lv.reconnects == 0 && k.underruns == under0);
+
+    /* longue pause : la radio garde un mégaoctet (65 s à 128 kbit/s, 43 s à 192), puis le serveur
+     * raccroche. À la reprise on entend ce qui a été gardé, puis le flux rouvert, qui a repris plus
+     * loin ; on reste en retard jusqu'à « DIRECT ». */
+    uint32_t bad1 = k.bad_frames, kept = 1024u * 1024u / media_rate;
+    replay_pause(true);
+    run(150000);
+    GET();
+    CHECK(s.state == REPLAY_PAUSED && s.delay_s + 12 >= kept && s.delay_s <= kept + 8 && lv.reconnects > 0);
+    replay_pause(false);
+    silence_ms = 0;
+    w0 = written, t0 = test_ticks;
+    run(100000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s + 12 >= kept && s.delay_s <= kept + 8 && s.fail_seq == f0);
+    CHECK(silence_ms < 300 && abs((int)(written - w0) - (int)(test_ticks - t0) * 48) < 20000);
+    CHECK(k.bad_frames - bad1 <= 6);            /* la jonction des deux flux, rien de plus */
+    printf("   après une longue pause : retard %u s, trames sautées %u, attentes %u\n", s.delay_s, k.bad_frames - bad1,
+           k.underruns - under0);
+    webradio_shift(INT32_MAX);
+    run(3000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.delay_s == 0);
+
+    /* le titre en cours, donné par morceaux ; un morceau perdu, un autre flux : l'ancien reste */
+    char m[48];
+    snprintf(m, sizeof m, "RP T= %u Miles Davis - So", st.gen);
+    CHECK(replay_link_event(m));
+    snprintf(m, sizeof m, "RP T+ %u  What (remasterisé)", st.gen);
+    CHECK(replay_link_event(m));
+    GET();
+    CHECK(!s.now[0]);
+    snprintf(m, sizeof m, "RP T. %u 36", st.gen);
+    CHECK(replay_link_event(m));
+    GET();
+    CHECK(!strcmp(s.now, "Miles Davis - So What (remasterisé)"));
+    snprintf(m, sizeof m, "RP T= %u Nina Simone", st.gen);
+    replay_link_event(m);
+    snprintf(m, sizeof m, "RP T. %u 22", st.gen);            /* la suite, « - Sinnerman », s'est perdue */
+    replay_link_event(m);
+    snprintf(m, sizeof m, "RP T= %u Autre flux", st.gen + 1);
+    replay_link_event(m);
+    snprintf(m, sizeof m, "RP T. %u 10", st.gen + 1);
+    replay_link_event(m);
+    GET();
+    CHECK(!strcmp(s.now, "Miles Davis - So What (remasterisé)"));
+    snprintf(m, sizeof m, "RP T= %u", st.gen);               /* plus de titre */
+    replay_link_event(m);
+    snprintf(m, sizeof m, "RP T. %u 0", st.gen);
+    replay_link_event(m);
+    GET();
+    CHECK(!s.now[0] && s.state == REPLAY_PLAYING);
+
+    /* le module redémarre en pleine écoute : la station lui est redemandée, d'elle-même */
+    int asks = web_asks;
+    cmds = n_sent;
+    replay_link_event("HELLO bt_modem 0.11.0 cablage A");
+    CHECK(web_asks == asks + 1 && sent_url(cmds, url, sizeof url, &len, &gen) >= 0 && !strcmp(url, inter.url));
+    run(4000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.live && s.fail_seq == f0);
+
+    /* revenir au DAB+ : le module est prévenu, rien n'est « terminé » */
+    replay_stop();
+    GET();
+    CHECK(s.state == REPLAY_OFF && !replay_active() && !st.on && s.end_seq == e0 && s.fail_seq == f0);
+    run(500);
+
+    /* un morceau de l'adresse se perd : le module refuse, la radio la redonne d'elle-même */
+    asks = web_asks;
+    wurl_drop = 1;
+    webradio_play(&inter);
+    run(3000);
+    GET();
+    CHECK(web_asks == asks + 2 && s.state == REPLAY_PLAYING && s.fail_seq == f0 && !strcmp(wurl_asked, inter.url));
+    /* elle se perd à chaque fois : trois demandes, puis on renonce */
+    asks = web_asks;
+    wurl_drop = 99;
+    webradio_play(&inter);
+    run(3000);
+    GET();
+    CHECK(web_asks == asks + 3 && s.state == REPLAY_OFF && s.fail_seq == f0 + 1 && strstr(s.error, "module"));
+    wurl_drop = 0;
+
+    /* ce que le module répond d'une station illisible ou muette : dit avec les mots d'une radio */
+    web_err = "FORMAT";
+    webradio_play(&inter);
+    run(500);
+    GET();
+    CHECK(s.state == REPLAY_OFF && s.fail_seq == f0 + 2 && strstr(s.error, "format"));
+    web_err = "FILE";
+    webradio_play(&inter);
+    run(500);
+    GET();
+    CHECK(s.state == REPLAY_OFF && s.fail_seq == f0 + 3 && !strcmp(s.error, "Cette radio ne répond pas"));
+    web_err = "NOWIFI";
+    webradio_play(&inter);
+    run(500);
+    GET();
+    CHECK(s.fail_seq == f0 + 4 && strstr(s.error, "Wi-Fi"));
+    web_err = NULL;
+
+    /* le module ne dit pas le débit, ou son annonce se perd : la radio mesure, et reconnaît le genre */
+    web_rate_hidden = true;
+    webradio_play(&inter);
+    run(4000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && k.aac == media_aac && k.rate > media_rate * 3 / 4 && k.rate < media_rate * 5 / 4);
+    web_rate_hidden = false;
+    replay_stop();
+    run(300);
+    info_lost = true;
+    live_from = 500123;
+    silence_ms = 0;
+    webradio_play(&inter);
+    run(6000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && k.aac == media_aac && silence_ms < 2600);
+    info_lost = false;
+
+    /* le Wi-Fi disparaît pour de bon : une minute de silence, puis l'abandon */
+    net_down_ = true;
+    run(15000);
+    GET();
+    CHECK(s.state == REPLAY_STARTING && s.live);
+    run(60000);
+    GET();
+    CHECK(s.state == REPLAY_OFF && s.fail_seq == f0 + 5 && !strcmp(s.error, "Réseau Wi-Fi injoignable"));
+    net_down_ = false;
+
+    /* une émission en replay prend la place d'une radio en ligne, et inversement */
+    webradio_play(&inter);
+    run(3000);
+    replay_item_t it = {.id = 3, .start = 1, .dur_s = 100, .title = "essai"};
+    replay_play(&it, "FRANCE INTER");
+    run(3000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && !s.live && s.dur_s > 0 && !lv.on);
+    webradio_play(&inter);
+    run(3000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.live && s.dur_s == 0 && lv.on);
+    replay_stop();
+    run(300);
+
+    /* module absent, puis module d'avant la 0.11.0 : dit tout de suite, rien n'est envoyé dans le vide */
+    modem_absent = true;
+    webradio_play(&inter);
+    GET();
+    CHECK(s.state == REPLAY_OFF && s.fail_seq == f0 + 6 && strstr(s.error, "module"));
+    modem_absent = false;
+    modem_old = true;
+    replay_link_event("HELLO bt_modem 0.10.0 cablage A");
+    CHECK(!webradio_supported());
+    cmds = n_sent;
+    webradio_play(&inter);
+    GET();
+    CHECK(s.state == REPLAY_OFF && s.fail_seq == f0 + 7 && strstr(s.error, "mettre à jour") && sent_url(cmds, url, sizeof url, &len, &gen) < 0);
+    modem_old = false;
+    replay_link_event("HELLO bt_modem 0.11.0 cablage A");
+    replay_audio_release();
+}
+
+/* Un flux écouté comme une radio en ligne, du début du fichier : il doit s'entendre sans trou, à la
+ * bonne vitesse (ce qui dit que sa fréquence est bien convertie), tout le temps que dure le fichier */
+static void test_direct(const char *path, char kind, uint32_t duration)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        printf("fichier absent : %s\n", path);
+        fails++;
+        return;
+    }
+    free(mp3);
+    free(aac_at);
+    aac_at = NULL;
+    fseek(f, 0, SEEK_END);
+    mp3_len = (uint32_t)ftell(f);
+    rewind(f);
+    mp3 = malloc(mp3_len);
+    mp3_len = (uint32_t)fread(mp3, 1, mp3_len, f);
+    fclose(f);
+    media_aac = kind == 'A';
+    /* le débit vrai du fichier : c'est à ce rythme qu'un serveur le donnerait */
+    media_rate = mp3_len / (duration ? duration : 1);
+    uint32_t secs = duration;
+    replay_stop();
+    run(500);
+    replay_link_event("HELLO bt_modem 0.11.0 cablage A");
+    GET();
+    uint32_t under0 = k.underruns, bad0 = k.bad_frames, f0 = s.fail_seq;
+    live_from = 0;
+    webradio_t w = {.name = "Essai", .url = "https://flux.example/essai", .codec = kind};
+    webradio_play(&w);
+    run(3000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && k.aac == media_aac);
+    silence_ms = 0;
+    uint32_t w0 = written, t0 = test_ticks, listen = (secs > 46 ? 40 : secs > 12 ? secs - 6 : 4) * 1000;
+    double en0 = energy;
+    run(listen);
+    GET();
+    double rms = sqrt((energy - en0) / (written - w0 ? written - w0 : 1));
+    printf("%s : %s, %u s écoutées, niveau %.0f, trames sautées %u, attentes %u, avance %u s\n", path, k.aac ? "AAC" : "MP3",
+           listen / 1000, rms, k.bad_frames - bad0, k.underruns - under0, s.ahead_s);
+    CHECK(s.state == REPLAY_PLAYING && s.fail_seq == f0 && silence_ms == 0 && k.underruns == under0);
+    CHECK(k.bad_frames - bad0 <= 3);
+    CHECK(abs((int)(written - w0) - (int)(test_ticks - t0) * 48) < 4000);
+    CHECK(rms > 100);
+    CHECK(s.delay_s == 0 && s.ahead_s >= 1 && s.ahead_s <= 8);
+    replay_stop();
+    run(500);
+    replay_audio_release();
+}
+
+/* Un flux que le module a laissé passer mais que le poste ne sait pas décoder (du MPEG couche II
+ * annoncé comme du MP3) : il n'est jamais dit « en écoute », et le lecteur renonce en le disant,
+ * au lieu d'afficher « Connexion… » sans fin ou de faire attendre un réveil. */
+static void test_mute(const char *path, uint32_t duration)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        printf("fichier absent : %s\n", path);
+        fails++;
+        return;
+    }
+    free(mp3);
+    free(aac_at);
+    aac_at = NULL;
+    fseek(f, 0, SEEK_END);
+    mp3_len = (uint32_t)ftell(f);
+    rewind(f);
+    mp3 = malloc(mp3_len);
+    mp3_len = (uint32_t)fread(mp3, 1, mp3_len, f);
+    fclose(f);
+    media_aac = false;
+    media_rate = mp3_len / (duration ? duration : 1);
+    replay_stop();
+    run(500);
+    replay_link_event("HELLO bt_modem 0.11.0 cablage A");
+    GET();
+    uint32_t f0 = s.fail_seq, w0 = written;
+    live_from = 0;
+    webradio_t w = {.name = "Essai", .url = "https://flux.example/couche2", .codec = 'M'};
+    webradio_play(&w);
+    bool playing = false;
+    uint32_t t0 = test_ticks, gave_up = 0;
+    for (int i = 0; i < 40000 && !gave_up; i++) {
+        run(1);
+        GET();
+        playing = playing || s.state == REPLAY_PLAYING;
+        if (s.state == REPLAY_OFF)
+            gave_up = test_ticks - t0;
+    }
+    printf("%s : flux muet, abandon après %u ms\n", path, gave_up);
+    CHECK(!playing && written == w0);
+    CHECK(gave_up > 2000 && gave_up < 20000 && s.fail_seq == f0 + 1 && strstr(s.error, "format") && !st.on);
+    run(500);
+    replay_audio_release();
+}
+
+/* L'annuaire, vu de la radio : recherche par nom, plus écoutées, échecs, et le partage du canal des
+ * listes avec le catalogue du replay */
+static void test_web_lists(void)
+{
+    webradio_list_t l;
+    webradio_t a;
+    replay_list_t rl;
+    replay_link_event("HELLO bt_modem 0.11.0 cablage A");
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_EMPTY && l.count == 0 && !webradio_item(0, &a));
+    n_sent = 0;
+    webradio_open_find("FIP");
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_LOADING && !l.top && !strcmp(l.query, "FIP") && l.count == 0);
+    /* (précédés de « RP CAP 1 », dit une fois à un module qui vient de se présenter) */
+    CHECK(n_sent >= 2 && !strcmp(sent[n_sent - 2], "RP FQ FIP") && !strncmp(sent[n_sent - 1], "RP WFIND ", 9));
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_READY && l.count == 20 && l.hidden == 0 && !l.truncated);
+    CHECK(webradio_item(0, &a) && !strcmp(a.name, "FIP Essai 0") && a.codec == 'M' && a.kbps == 64 && !strcmp(a.country, "BE") &&
+          !strcmp(a.url, "https://flux.example/station-0"));
+    CHECK(webradio_item(19, &a) && !strcmp(a.name, "FIP Essai 76") && !webradio_item(20, &a) && !webradio_item(-1, &a));
+    /* la même recherche ressert sans rien redemander ; une autre remplace la liste */
+    n_sent = 0;
+    uint32_t number = l.list;
+    webradio_open_find("FIP");
+    webradio_list(&l);
+    CHECK(n_sent == 0 && l.state == WEBRADIO_LIST_READY && l.count == 20 && l.list == number);
+    webradio_open_find("Essai");
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_LOADING && l.count == 0 && l.list != number);
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_READY && l.count == 60 && l.hidden == 8 && l.truncated);
+    CHECK(webradio_item(1, &a) && a.codec == 'A' && !strcmp(a.country, "FR"));
+    /* les plus écoutées */
+    n_sent = 0;
+    webradio_open_top();
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.top && l.state == WEBRADIO_LIST_READY && l.count == 60 && l.truncated && n_sent == 1 && !strncmp(sent[0], "RP WTOP FR ", 11));
+    /* rien de ce nom */
+    webradio_open_find("zzz");
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_READY && l.count == 0 && l.hidden == 0 && !l.truncated);
+    /* une ligne dont l'adresse ne tient pas est jetée entière, la suivante est lue */
+    webradio_open_find("longue");
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_READY && l.count == 1 && webradio_item(0, &a) && !strcmp(a.name, "Juste après"));
+    /* l'annuaire ne répond pas, puis répond */
+    api_fail = "DIR";
+    webradio_open_find("FIP");
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_FAILED && l.count == 0 && l.error && strstr(l.error, "annuaire"));
+    api_fail = "NOWIFI";
+    webradio_retry();
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_FAILED && strstr(l.error, "Wi-Fi"));
+    api_fail = NULL;
+    webradio_retry();
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_READY && l.count == 20);
+    /* module muet : l'attente a une fin */
+    modem_absent = true;
+    webradio_open_find("Radio");
+    run(6000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_FAILED && strstr(l.error, "module"));
+    modem_absent = false;
+    webradio_retry();
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_READY && l.count == 52 && l.hidden == 8 && !l.truncated);
+    /* le canal des listes est partagé : une journée du replay demandée pendant que l'annuaire répond
+     * lui prend le canal ; l'annuaire le dit, et se redemande quand on y revient */
+    api_ms = 3000;
+    webradio_open_top();
+    run(500);
+    replay_open_day(0xF201, "FRANCE INTER", 0);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_FAILED);
+    run(40000);
+    replay_list(&rl);
+    CHECK(rl.state == REPLAY_LIST_READY && rl.count > 0);
+    webradio_open_top();
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_READY && l.count == 60);
+    /* et l'inverse : l'annuaire demandé pendant qu'une journée se charge ; elle reprend ensuite */
+    replay_open_day(0xF201, "FRANCE INTER", 2);
+    run(4000);
+    replay_list(&rl);
+    CHECK(rl.state == REPLAY_LIST_LOADING);
+    uint16_t part = rl.count;
+    webradio_open_find("FIP");
+    run(4000);
+    webradio_list(&l);
+    replay_list(&rl);
+    CHECK(l.state == WEBRADIO_LIST_READY && l.count == 20 && rl.state == REPLAY_LIST_EMPTY && rl.count == part);
+    replay_open_day(0xF201, "FRANCE INTER", 2);
+    run(40000);
+    replay_list(&rl);
+    CHECK(rl.state == REPLAY_LIST_READY && rl.count >= part);
+    /* le module redémarre pendant une demande à l'annuaire */
+    webradio_open_find("Radio Essai 1");
+    run(500);
+    CHECK(!replay_link_event("HELLO bt_modem 0.11.0 cablage A"));
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_FAILED);
+    webradio_retry();
+    run(4000);
+    webradio_list(&l);
+    CHECK(l.state == WEBRADIO_LIST_READY && l.count == 8 && l.hidden == 1);
+}
+
+/* Les favorites, leur numéro qui ne change pas, et la dernière station écoutée */
+static void test_web_favs(void)
+{
+    webradio_t a = inter, b = {.name = "FIP Jazz", .url = "https://icecast.radiofrance.fr/fipjazz-hifi.aac", .country = "FR", .codec = 'A', .kbps = 192}, g;
+    uint16_t ua, ub, u;
+    CHECK(webradio_fav_count() == 0 && !webradio_fav_get(0, &g, &u) && !webradio_fav_uid(a.url) && !webradio_fav_uid(""));
+    CHECK(!webradio_fav_find(0, &g) && !webradio_fav_find(1, &g));
+    store_writes = 0;
+    CHECK(webradio_fav_add(&a) && webradio_fav_add(&b) && webradio_fav_count() == 2 && store_writes == 2);
+    ua = webradio_fav_uid(a.url), ub = webradio_fav_uid(b.url);
+    CHECK(ua && ub && ua != ub);
+    CHECK(stored_len[STORE_WEBFAVS] == 16 + 4 + 2 * (4 + sizeof a));       /* deux stations écrites, pas la table entière */
+    CHECK(webradio_fav_get(1, &g, &u) && u == ub && !strcmp(g.name, "FIP Jazz") && g.codec == 'A' && g.kbps == 192 && !strcmp(g.country, "FR"));
+    CHECK(webradio_fav_find(ua, &g) && !strcmp(g.url, a.url));
+    /* la même adresse sous un autre nom : mise à jour, même numéro */
+    snprintf(a.name, sizeof a.name, "Inter");
+    CHECK(webradio_fav_add(&a) && webradio_fav_count() == 2 && webradio_fav_uid(a.url) == ua && webradio_fav_find(ua, &g) && !strcmp(g.name, "Inter"));
+    /* refusées : sans nom, sans adresse */
+    g = a;
+    g.name[0] = 0;
+    CHECK(!webradio_fav_add(&g));
+    g = a;
+    g.url[0] = 0;
+    CHECK(!webradio_fav_add(&g) && webradio_fav_count() == 2);
+    /* en retirer une ne change pas le numéro de l'autre ; remise, elle en reçoit un nouveau */
+    webradio_fav_remove(a.url);
+    CHECK(webradio_fav_count() == 1 && !webradio_fav_uid(a.url) && webradio_fav_uid(b.url) == ub && !webradio_fav_find(ua, &g));
+    CHECK(webradio_fav_get(0, &g, &u) && u == ub);
+    CHECK(webradio_fav_add(&a) && webradio_fav_uid(a.url) && webradio_fav_uid(a.url) != ua && webradio_fav_uid(a.url) != ub);
+    webradio_fav_remove("https://pas.dans.la/liste");
+    CHECK(webradio_fav_count() == 2);
+    /* la liste pleine */
+    for (int i = 0; webradio_fav_count() < WEBRADIO_FAVS_MAX; i++) {
+        g = b;
+        snprintf(g.url, sizeof g.url, "https://flux.example/station-%d", i);
+        CHECK(webradio_fav_add(&g));
+    }
+    g = b;
+    snprintf(g.url, sizeof g.url, "https://flux.example/de-trop");
+    CHECK(!webradio_fav_add(&g) && webradio_fav_count() == WEBRADIO_FAVS_MAX);
+    CHECK(stored_len[STORE_WEBFAVS] == 16 + 4 + WEBRADIO_FAVS_MAX * (4 + sizeof a) && stored_len[STORE_WEBFAVS] < sizeof stored[0]);
+    /* tous les numéros sont différents */
+    for (int i = 0; i < WEBRADIO_FAVS_MAX; i++)
+        for (int j = i + 1; j < WEBRADIO_FAVS_MAX; j++) {
+            uint16_t x, y;
+            webradio_fav_get(i, &g, &x);
+            webradio_fav_get(j, &g, &y);
+            CHECK(x && x != y);
+        }
+    while (webradio_fav_count() > 1) {
+        webradio_fav_get(1, &g, &u);
+        webradio_fav_remove(g.url);
+    }
+    /* dernière station écoutée : écrite quand elle change, pas quand on réécoute la même */
+    store_writes = 0;
+    CHECK(!webradio_last(&g));
+    webradio_set_last(&b);
+    CHECK(webradio_last(&g) && !strcmp(g.url, b.url) && !strcmp(g.name, "FIP Jazz") && store_writes == 1);
+    webradio_set_last(&b);
+    CHECK(store_writes == 1);
+    webradio_set_last(&inter);
+    CHECK(webradio_last(&g) && !strcmp(g.url, inter.url) && store_writes == 2);
+    webradio_set_last(NULL);
+    CHECK(!webradio_last(&g) && store_writes == 3);
+    webradio_set_last(NULL);
+    CHECK(store_writes == 3);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -905,15 +1581,33 @@ int main(int argc, char **argv)
     test_lists();
     test_find();
     test_favs();
+    test_web_lists();
+    test_web_favs();
+    test_live();
     /* Les mêmes gestes sur une émission en AAC, puis ce qui lui est propre ; à 48 kHz comme celles
-     * de Radio France, puis à 44,1 kHz */
-    for (int i = 2; i < argc; i++) {
+     * de Radio France, puis à 44,1 kHz. Et la même chose en radio en ligne. */
+    int i = 2;
+    for (; i < argc && strcmp(argv[i], "--direct"); i++) {
         run(3000);
         free(mp3);
         free(aac_at);
         use_aac(argv[i]);
         test_play();
-        test_aac();
+        test_live();
+        test_aac();             /* en dernier : il abîme le flux pour voir ce qu'en fait le décodeur */
+    }
+    /* Des flux écoutés en direct : fréquences des radios à bas débit, HE-AAC, vrais flux captés */
+    for (; i < argc; ) {
+        if (i + 3 < argc && !strcmp(argv[i], "--direct")) {
+            test_direct(argv[i + 1], argv[i + 2][0], (uint32_t)atoi(argv[i + 3]));
+            i += 4;
+        } else if (i + 2 < argc && !strcmp(argv[i], "--muet")) {
+            test_mute(argv[i + 1], (uint32_t)atoi(argv[i + 2]));
+            i += 3;
+        } else {
+            printf("argument inattendu : %s\n", argv[i]);
+            return 2;
+        }
     }
     printf(fails ? "%d échecs\n" : "replay : tout passe\n", fails);
     return fails != 0;

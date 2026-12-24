@@ -39,7 +39,8 @@ set(APP_INC ${APP}/audio ${APP}/radio ${APP}/storage ${APP}/clock ${APP}/app ${A
 set(WARN -Wall -Wextra -Wshadow -Wno-unused-parameter)
 
 add_executable(radio_sim
-  main.c radio_sim.c bt_sim.c wifi_sim.c maj_sim.c replay_sim.c ${APP}/replay/rpcat.c ${APP}/replay/rpfav.c clock_sim.c storage_file.c
+  main.c radio_sim.c bt_sim.c wifi_sim.c maj_sim.c replay_sim.c ${APP}/replay/rpcat.c ${APP}/replay/rpfav.c
+  ${APP}/replay/wrcat.c ${APP}/replay/wrfav.c clock_sim.c storage_file.c
   platform_sim.c ${APP}/bt/majauto.c
   ${UI_SRC} ${FONT_SRC} ${LOGIC_SRC})
 target_include_directories(radio_sim PRIVATE ${APP_INC} ${CMAKE_CURRENT_SOURCE_DIR}/stubs)
@@ -62,7 +63,7 @@ target_compile_options(test_clock PRIVATE ${WARN})
 add_test(NAME clock_vs_zoneinfo
   COMMAND sh -c "python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_tz_vectors.py | $<TARGET_FILE:test_clock>")
 
-add_executable(test_app tests/test_app.c tests/stubs.c ${LOGIC_SRC})
+add_executable(test_app tests/test_app.c tests/stubs.c ${APP}/replay/wrfav.c ${LOGIC_SRC})
 target_include_directories(test_app PRIVATE ${APP_INC})
 target_compile_options(test_app PRIVATE ${WARN})
 add_test(NAME app_alarms COMMAND test_app)

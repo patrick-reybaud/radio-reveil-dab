@@ -60,6 +60,8 @@ typedef enum {
     UI_SCR_REPLAY_SHOW,     /* épisodes d'une émission */
     UI_SCR_REPLAY_FIND,     /* émissions trouvées par une recherche */
     UI_SCR_REPLAY_FAVS,     /* émissions favorites */
+    UI_SCR_WEB,             /* radios en ligne favorites */
+    UI_SCR_WEB_FIND,        /* radios en ligne trouvées dans l'annuaire */
     UI_SCR_COUNT
 } ui_scr_t;
 #define UI_SCR_PREVIOUS UI_SCR_COUNT    /* cible de la croix : l'écran d'où l'on vient */
@@ -253,6 +255,21 @@ void ui_replay_tick(void);
 bool ui_replay_offered(void);
 /* « aujourd'hui », « hier », « mardi 15 déc. » */
 void ui_replay_day_text(char *buf, size_t n, uint32_t utc, bool with_time);
+/* Radios en ligne (scr_web.c) : les favorites, et les stations de l'annuaire (recherche par nom, ou
+ * les plus écoutées) */
+lv_obj_t *scr_web_create(void);
+lv_obj_t *scr_web_find_create(void);
+void scr_web_enter(void);
+void scr_web_find_enter(void);
+void scr_web_refresh(void);
+/* Affiche directement les stations trouvées pour ce nom, ou les plus écoutées */
+void ui_web_find_show(const char *query);
+void ui_web_top_show(void);
+/* Range la station dans les favorites, ou l'en retire (un réveil qui la jouait passe à sa sonnerie) ;
+ * dit ce qui a été fait, et retourne true si elle y est maintenant */
+bool ui_web_fav_toggle(const webradio_t *st);
+/* « FR · MP3 · 128 kbit/s » */
+void ui_web_station_text(char *buf, size_t n, const webradio_t *st);
 lv_obj_t *scr_scan_create(void);
 void scr_scan_enter(void);
 void scr_scan_refresh(void);

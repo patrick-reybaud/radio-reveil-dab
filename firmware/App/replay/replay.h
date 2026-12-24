@@ -18,6 +18,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "webradio.h"
+
 #define REPLAY_SHOW_MAX 64
 #define REPLAY_TITLE_MAX 160
 #define REPLAY_LIST_MAX 160
@@ -123,6 +125,13 @@ typedef struct {
     uint32_t end_seq;             /* change quand une émission est finie */
     uint32_t fail_seq;            /* change quand une lecture a échoué */
     const char *error;            /* raison du dernier échec */
+    /* Radio en ligne (webradio.h) : un flux sans fin, donc ni position ni durée. `item.show` porte
+     * le nom de la station. */
+    bool live;
+    webradio_t web;               /* la station écoutée */
+    uint32_t delay_s;             /* retard sur le direct, après une pause ou un retour en arrière */
+    uint32_t back_s;              /* ce qu'on peut encore reculer */
+    char now[WEBRADIO_TITLE_MAX]; /* titre en cours, si le flux le donne */
 } replay_status_t;
 
 void replay_get(replay_status_t *st);

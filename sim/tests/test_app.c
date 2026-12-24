@@ -5,6 +5,7 @@
 #include "app.h"
 #include "fx.h"
 #include "platform.h"
+#include "replay.h"
 #include "settings.h"
 #include "stations.h"
 #include "stubs.h"
@@ -25,6 +26,17 @@ static void setup(int64_t utc)
     fake_clock_set = true;
     fake_dab_sync = 0;
     fake_sync_calls = 0;
+    fake_web_supported = true;
+    fake_web_fail = false;
+    fake_web_plays = 0;
+    fake_web_delay_ms = 3000;
+    radio_stop();
+    while (webradio_fav_count()) {
+        webradio_t w;
+        webradio_fav_get(0, &w, NULL);
+        webradio_fav_remove(w.url);
+    }
+    webradio_set_last(NULL);
     app_init();
     station_t st = { .sid = 0xF204, .eid = 0xF001, .khz = 176640, .ascty = 63, .bitrate = 88 };
     strcpy(st.label, "FIP");
@@ -564,8 +576,282 @@ static void test_volume(void)
     app_standby();
 }
 
+/* ------------------------------------------------ radios en ligne */
+
+static const webradio_t fip_jazz = {.name = "FIP Jazz", .url = "https://icecast.radiofrance.fr/fipjazz-hifi.aac",
+                                    .country = "FR", .codec = 'A', .kbps = 192};
+
+/* Réveil sur une radio en ligne favorite : elle est demandée pendant le pré-démarrage, dès que le
+ * module a redémarré, et s'entend à l'heure dite */
+static void test_web_alarm(void)
+{
+    setup(1793079900 - 300);        /* mardi 27/10/2026 06:40 */
+    settings_t *s = settings_get();
+    CHECK(webradio_fav_add(&fip_jazz));
+    uint16_t uid = webradio_fav_uid(fip_jazz.url);
+    CHECK(uid != 0);
+    s->alarms[0] = (alarm_t){ true, 6, 45, 0x7F, ALARM_SRC_WEB, uid, 40, 30, 9, TONE_BELL };
+    fake_web_supported = false;     /* en veille, le module est éteint */
+    fake_advance(205);              /* T-95 s */
+    CHECK(fake_web_plays == 0 && !fake_muted);
+    fake_advance(10);               /* T-85 s : pré-démarrage, le module n'est pas encore là */
+    CHECK(fake_muted && fake_web_plays == 0 && app_mode() == APP_STANDBY && fake_playing_sid == 0);
+    CHECK(!app_low_power_wanted());
+    fake_web_supported = true;      /* il s'est présenté */
+    fake_advance(1);
+    CHECK(fake_web_plays == 1 && !fake_web_playing());
+    fake_advance(5);
+    CHECK(fake_web_playing() && fake_muted && fake_web_plays == 1);
+    fake_advance(80);               /* l'heure */
+    CHECK(app_mode() == APP_RINGING && app_ringing_alarm() == 0);
+    CHECK(!fake_muted && fake_fade_calls == 1 && fake_volume == 40);
+    CHECK(fake_web_plays == 1);     /* pas redemandée : elle jouait déjà */
+    fake_advance(300);
+    CHECK(!fake_tone && !app_ringing_tone() && fake_web_playing() && fake_web_plays == 1);
+    CHECK(fake_playing_sid == 0);   /* le DAB+ n'a pas été allumé pour autant */
+    /* le flux se perd en pleine sonnerie : redemandé, il revient avant que la sonnerie ne parte */
+    fake_web_drop();
+    fake_advance(2);
+    CHECK(fake_web_plays == 2 && !fake_tone);
+    fake_advance(10);
+    CHECK(fake_web_playing() && !fake_tone);
+    /* rappel : tout s'arrête, puis la radio en ligne revient */
+    app_snooze();
+    CHECK(app_mode() == APP_STANDBY && !fake_web_playing());
+    fake_advance(60);
+    CHECK(fake_web_plays == 2);     /* rien n'est demandé entre-temps */
+    fake_advance(8 * 60 + 1);
+    CHECK(app_mode() == APP_RINGING && fake_web_plays == 3);
+    fake_advance(10);
+    CHECK(fake_web_playing() && !fake_tone);
+    app_alarm_stop();
+    CHECK(app_mode() == APP_STANDBY && !fake_web_playing());
+    fake_advance(3600);
+    CHECK(app_mode() == APP_STANDBY && fake_web_plays == 3);
+
+    /* on écoutait justement cette station, en pause, quand l'heure arrive : elle repart, sans être
+     * redemandée, et la sonnerie n'a pas à s'en mêler */
+    setup(1793079900 - 600);
+    s = settings_get();
+    CHECK(webradio_fav_add(&fip_jazz));
+    s->alarms[0] = (alarm_t){ true, 6, 45, 0x7F, ALARM_SRC_WEB, webradio_fav_uid(fip_jazz.url), 40, 30, 9, TONE_BELL };
+    app_radio_on();
+    app_play_web(&fip_jazz);
+    fake_advance(10);
+    CHECK(fake_web_playing() && fake_web_plays == 1);
+    replay_pause(true);
+    CHECK(!fake_web_playing() && fake_web_active());
+    fake_advance(590);
+    CHECK(app_mode() == APP_RINGING);
+    fake_advance(2);
+    CHECK(fake_web_playing() && fake_web_plays == 1 && !fake_tone);
+    fake_advance(120);
+    CHECK(fake_web_playing() && !fake_tone);
+    app_alarm_stop();
+}
+
+/* Pas de Wi-Fi, station muette, module absent, favorite retirée : la sonnerie prend le relais */
+static void test_web_alarm_fallback(void)
+{
+    /* la demande échoue aussitôt (aucun réseau Wi-Fi) : redemandée toutes les 5 s, puis la sonnerie
+     * 20 s après l'heure */
+    setup(1793079900 - 300);
+    settings_t *s = settings_get();
+    CHECK(webradio_fav_add(&fip_jazz));
+    uint16_t uid = webradio_fav_uid(fip_jazz.url);
+    s->alarms[0] = (alarm_t){ true, 6, 45, 0x7F, ALARM_SRC_WEB, uid, 40, 30, 9, TONE_SYNTH };
+    fake_web_fail = true;
+    fake_advance(300);
+    CHECK(app_mode() == APP_RINGING && !fake_tone);
+    CHECK(fake_web_plays >= 15 && fake_web_plays <= 19);    /* 85 s de pré-démarrage, une demande par 5 s */
+    fake_advance(15);
+    CHECK(!fake_tone && !app_ringing_tone());
+    fake_advance(7);
+    CHECK(fake_tone && fake_tone_id == TONE_SYNTH && app_ringing_tone() && !fake_muted);
+    int plays = fake_web_plays;
+    fake_advance(120);
+    CHECK(fake_web_plays == plays);         /* la sonnerie joue : on ne redemande plus rien */
+    app_alarm_stop();
+    CHECK(!fake_tone && app_mode() == APP_STANDBY);
+
+    /* elle se connecte sans jamais rien faire entendre */
+    setup(1793079900 - 300);
+    s = settings_get();
+    CHECK(webradio_fav_add(&fip_jazz));
+    s->alarms[0] = (alarm_t){ true, 6, 45, 0x7F, ALARM_SRC_WEB, webradio_fav_uid(fip_jazz.url), 40, 30, 9, TONE_BELL };
+    fake_web_delay_ms = UINT32_MAX;
+    fake_advance(300);
+    CHECK(app_mode() == APP_RINGING && !fake_tone && fake_web_plays == 1);
+    fake_advance(22);
+    CHECK(fake_tone && fake_tone_id == TONE_BELL && !fake_web_playing());
+    app_alarm_stop();
+
+    /* réveil qui tombe radio allumée, donc sans pré-démarrage : une minute lui est laissée. Ici le
+     * module ne répond pas du tout. */
+    setup(1793079900 - 30);
+    s = settings_get();
+    CHECK(webradio_fav_add(&fip_jazz));
+    s->alarms[0] = (alarm_t){ true, 6, 45, 0, ALARM_SRC_WEB, webradio_fav_uid(fip_jazz.url), 40, 30, 9, TONE_BELL };
+    app_radio_on();
+    fake_web_supported = false;
+    fake_advance(31);
+    CHECK(app_mode() == APP_RINGING && !fake_tone && fake_playing_sid == 0xF204);
+    fake_advance(55);
+    CHECK(!fake_tone && fake_web_plays == 0);
+    fake_advance(8);
+    CHECK(fake_tone && fake_playing_sid == 0);
+    app_alarm_stop();
+
+    /* la favorite a été retirée : le réveil sonne à l'heure, sans rien attendre */
+    setup(1793079900 - 300);
+    s = settings_get();
+    s->alarms[0] = (alarm_t){ true, 6, 45, 0x7F, ALARM_SRC_WEB, 77, 40, 30, 9, TONE_DIGITAL };
+    fake_advance(250);
+    CHECK(!fake_muted && fake_web_plays == 0 && fake_playing_sid == 0);    /* pas de pré-démarrage */
+    fake_advance(51);
+    CHECK(app_mode() == APP_RINGING && fake_tone && fake_tone_id == TONE_DIGITAL && fake_web_plays == 0);
+    app_alarm_stop();
+
+    /* elle jouait, le Wi-Fi tombe pour de bon : sonnerie 20 s plus tard */
+    setup(1793079900 - 300);
+    s = settings_get();
+    CHECK(webradio_fav_add(&fip_jazz));
+    s->alarms[0] = (alarm_t){ true, 6, 45, 0x7F, ALARM_SRC_WEB, webradio_fav_uid(fip_jazz.url), 40, 30, 9, TONE_BELL };
+    fake_advance(400);
+    CHECK(app_mode() == APP_RINGING && fake_web_playing() && !fake_tone);
+    fake_web_fail = true;
+    fake_web_drop();
+    fake_advance(18);
+    CHECK(!fake_tone);
+    fake_advance(5);
+    CHECK(fake_tone);
+    app_alarm_stop();
+
+    /* réveil désactivé pendant le pré-démarrage : la radio en ligne s'arrête */
+    setup(1793079900 - 300);
+    s = settings_get();
+    CHECK(webradio_fav_add(&fip_jazz));
+    s->alarms[0] = (alarm_t){ true, 6, 45, 0x7F, ALARM_SRC_WEB, webradio_fav_uid(fip_jazz.url), 40, 30, 9, TONE_BELL };
+    fake_advance(240);
+    CHECK(fake_web_playing() && fake_muted);
+    s->alarms[0].on = false;
+    fake_advance(2);
+    CHECK(!fake_web_playing() && !fake_muted);
+    int n = fake_web_plays;
+    fake_advance(120);
+    CHECK(app_mode() == APP_STANDBY && fake_web_plays == n && !fake_tone);
+}
+
+/* La radio en ligne qu'on écoutait reprend quand on rallume le poste ; pas si l'on était revenu au DAB+ */
+static void test_web_resume(void)
+{
+    webradio_t w;
+    setup(1793079900 - 7200);
+    app_radio_on();
+    CHECK(fake_playing_sid == 0xF204 && fake_web_plays == 0);
+    app_play_web(&fip_jazz);
+    CHECK(fake_web_plays == 1 && webradio_last(&w) && !strcmp(w.url, fip_jazz.url) && app_mode() == APP_RADIO);
+    CHECK(fake_playing_sid == 0xF204);      /* le DAB+ reste accordé dessous */
+    fake_advance(60);
+    CHECK(fake_web_playing() && fake_web_plays == 1);
+    app_standby();
+    CHECK(!fake_web_playing() && fake_playing_sid == 0);
+    fake_advance(600);
+    CHECK(fake_web_plays == 1);
+    /* rallumé : le DAB+ tout de suite, la radio en ligne dès que le module s'est présenté */
+    fake_web_supported = false;
+    app_radio_on();
+    CHECK(fake_playing_sid == 0xF204);
+    fake_advance(3);
+    CHECK(fake_web_plays == 1);
+    fake_web_supported = true;
+    fake_advance(1);
+    CHECK(fake_web_plays == 2);
+    fake_advance(10);
+    CHECK(fake_web_playing() && fake_playing_sid == 0xF204);
+    fake_advance(120);
+    CHECK(fake_web_plays == 2);             /* une fois qu'on l'entend, plus rien n'est redemandé */
+    /* elle se perd plus tard : on reste au DAB+, sans la redemander dans le dos de l'auditeur */
+    fake_web_drop();
+    fake_advance(60);
+    CHECK(fake_web_plays == 2 && !fake_web_playing());
+    /* éteint, rallumé : nouvel essai. Elle échoue (le lecteur dit pourquoi, une fois) : on en reste
+     * au DAB+, sans insister */
+    app_standby();
+    fake_web_fail = true;
+    app_radio_on();
+    fake_advance(60);
+    int n = fake_web_plays;
+    CHECK(n == 3 && fake_playing_sid == 0xF204 && !fake_web_active());
+    fake_advance(120);
+    CHECK(fake_web_plays == n);
+    fake_web_fail = false;
+    /* elle se connecte sans jamais rien faire entendre : au bout de trente secondes on la lâche, pour
+     * que le DAB+, accordé dessous, s'entende */
+    app_standby();
+    fake_web_delay_ms = UINT32_MAX;
+    app_radio_on();
+    fake_advance(25);
+    CHECK(fake_web_plays == n + 1 && fake_web_active() && !fake_web_playing());
+    fake_advance(10);
+    CHECK(!fake_web_active() && fake_playing_sid == 0xF204);
+    fake_advance(120);
+    CHECK(fake_web_plays == n + 1 && !fake_web_active());
+    fake_web_delay_ms = 3000;
+    n = fake_web_plays;
+    /* le module tarde à se présenter : la demande part quand il est là, même vingt secondes après,
+     * et elle a ses trente secondes à elle */
+    app_standby();
+    fake_web_supported = false;
+    app_radio_on();
+    fake_advance(20);
+    CHECK(fake_web_plays == n);
+    fake_web_supported = true;
+    fake_advance(2);
+    CHECK(fake_web_plays == n + 1);
+    fake_advance(10);
+    CHECK(fake_web_playing());
+    n = fake_web_plays;
+    /* il ne vient pas du tout : au bout de trente secondes on n'attend plus */
+    app_standby();
+    fake_web_supported = false;
+    app_radio_on();
+    fake_advance(40);
+    fake_web_supported = true;
+    fake_advance(20);
+    CHECK(fake_web_plays == n && !fake_web_active());
+    /* l'auditeur choisit une station DAB+ pendant que la reprise se prépare : elle est abandonnée */
+    app_standby();
+    fake_web_supported = false;
+    app_radio_on();
+    app_play_station(0xF204);
+    fake_web_supported = true;
+    fake_advance(20);
+    CHECK(fake_web_plays == n && !webradio_last(&w));
+    app_standby();
+    app_radio_on();
+    fake_advance(20);
+    CHECK(fake_web_plays == n);             /* et le poste ne la reprend plus en se rallumant */
+    /* « Revenir au DAB+ » l'oublie aussi */
+    app_play_web(&fip_jazz);
+    fake_advance(5);
+    CHECK(fake_web_playing() && webradio_last(&w));
+    app_web_stop();
+    CHECK(!fake_web_playing() && !webradio_last(&w) && fake_playing_sid == 0xF204);
+    /* un réveil DAB+ qui sonne pendant l'écoute d'une radio en ligne l'arrête */
+    app_play_web(&fip_jazz);
+    fake_advance(5);
+    settings_get()->alarms[0] = (alarm_t){ true, 6, 45, 0, ALARM_SRC_STATION, 0, 40, 30, 9, TONE_BELL };
+    app_ring_now(0);
+    CHECK(app_mode() == APP_RINGING && !fake_web_playing() && fake_playing_sid == 0xF204);
+    app_alarm_stop();
+}
+
 int main(void)
 {
+    test_web_alarm();
+    test_web_alarm_fallback();
+    test_web_resume();
     test_volume();
     test_restart_unwelcome();
     test_reboot_around_alarm();

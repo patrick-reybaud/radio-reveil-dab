@@ -594,6 +594,8 @@ void ui_show(ui_scr_t scr)
     case UI_SCR_REPLAY_SHOW: scr_replay_show_enter(); break;
     case UI_SCR_REPLAY_FIND: scr_replay_find_enter(); break;
     case UI_SCR_REPLAY_FAVS: scr_replay_favs_enter(); break;
+    case UI_SCR_WEB: scr_web_enter(); break;
+    case UI_SCR_WEB_FIND: scr_web_find_enter(); break;
     default: break;
     }
     lv_screen_load(screens[scr]);
@@ -805,6 +807,8 @@ void ui_init(void)
     screens[UI_SCR_REPLAY_SHOW] = scr_replay_show_create();
     screens[UI_SCR_REPLAY_FIND] = scr_replay_find_create();
     screens[UI_SCR_REPLAY_FAVS] = scr_replay_favs_create();
+    screens[UI_SCR_WEB] = scr_web_create();
+    screens[UI_SCR_WEB_FIND] = scr_web_find_create();
     radio_get_status(&ui_rs);
     last_mode = app_mode();
     ui_home();
@@ -878,6 +882,8 @@ void ui_tick(void)
     case UI_SCR_REPLAY:
     case UI_SCR_REPLAY_SHOW:
     case UI_SCR_REPLAY_FIND: scr_replay_refresh(); break;
+    case UI_SCR_WEB:
+    case UI_SCR_WEB_FIND: scr_web_refresh(); break;
     default: break;
     }
 }
@@ -910,7 +916,9 @@ void ui_key(int key)
     case UI_KEY_RIGHT: {
         /* pendant un replay, le joystick recule ou avance du même pas que les touches */
         bool fwd = key == UI_KEY_RIGHT;
-        if (replay_active())
+        if (replay_active() && ui_rp.live)
+            webradio_shift(fwd ? UI_JUMP_S : -UI_JUMP_S);     /* radio en ligne : dans ce qui a été reçu */
+        else if (replay_active())
             replay_seek(fwd ? ui_rp.pos_s + UI_JUMP_S : ui_rp.pos_s > UI_JUMP_S ? ui_rp.pos_s - UI_JUMP_S : 0);
         else
             app_preset_step(fwd ? 1 : -1);
@@ -1002,6 +1010,20 @@ bool ui_show_by_name(const char *name)
     if (!strcmp(name, "replay_find")) {    /* recherche d'émissions par mots */
         ui_show(UI_SCR_REPLAY);
         ui_replay_find_show("histoire");
+        return true;
+    }
+    if (!strcmp(name, "web")) {            /* radios en ligne favorites */
+        ui_show(UI_SCR_STATIONS);
+        ui_show(UI_SCR_WEB);
+        return true;
+    }
+    if (!strcmp(name, "web_find") || !strcmp(name, "web_top")) {   /* stations de l'annuaire */
+        ui_show(UI_SCR_STATIONS);
+        ui_show(UI_SCR_WEB);
+        if (name[4] == 't')
+            ui_web_top_show();
+        else
+            ui_web_find_show("fip");
         return true;
     }
     if (!strcmp(name, "replay_favs")) {    /* émissions favorites */

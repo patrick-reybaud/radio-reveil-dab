@@ -1,5 +1,7 @@
-# Essais du replay sur le poste : canaux de données, lecture de l'Open API, lecteur et catalogue.
-#   make -C tests/replay            (ffmpeg fabrique le MP3 d'essai)
+# Essais du replay et des radios en ligne sur le poste : canaux de données, lecture de l'Open API et de
+# l'annuaire radio-browser.info, lecteur et catalogues.
+#   make -C tests/replay            (ffmpeg fabrique les sons d'essai)
+#   make -C tests/replay web        (face aux vrais serveurs : annuaire et flux captés à l'instant)
 ROOT := ../..
 B := build
 REPLAY := $(ROOT)/firmware/App/replay
@@ -16,11 +18,35 @@ M4A := essai essai_fin essai_mono essai_44 essai_morcele
 M4A_FILES := $(foreach f,$(M4A),$(B)/$(f).m4a $(B)/$(f).aac)
 SON := aevalsrc='0.2*sin(2*PI*220*t)+0.15*sin(2*PI*(660+60*sin(t/3))*t)|0.2*sin(2*PI*331*t):s=48000:d=200'
 
-all: $(B)/test_chan $(B)/test_api $(B)/test_m4a $(B)/test_player $(B)/essai.mp3 $(M4A_FILES)
+# Radios en ligne à bas débit, écoutées comme des directs : MP3 à 22,05, 24 et 32 kHz, AAC à 32 kHz,
+# et, sur un Mac (afconvert), du HE-AAC v2 comme en donnent les flux « lofi ». Chaque fichier dure 200 s.
+DIRECT_MP3 := essai_22 essai_24 essai_32
+DIRECT_AAC := essai_32
+ifneq ($(shell command -v afconvert),)
+DIRECT_AAC += essai_he
+endif
+DIRECT_FILES := $(foreach f,$(DIRECT_MP3),$(B)/$(f).mp3) $(foreach f,$(DIRECT_AAC),$(B)/$(f).aac)
+DIRECT := $(foreach f,$(DIRECT_MP3),--direct $(B)/$(f).mp3 M 200) $(foreach f,$(DIRECT_AAC),--direct $(B)/$(f).aac A 200)
+# Du MPEG couche II, à 48 et à 22,05 kHz : servi sous le même type que le MP3, le poste ne le décode pas.
+# Le module doit le refuser ; s'il passait quand même, le lecteur doit renoncer en le disant.
+MUET := essai_c2 essai_c2_22
+MUET_FILES := $(foreach f,$(MUET),$(B)/$(f).mp2)
+
+all: $(B)/test_chan $(B)/test_api $(B)/test_m4a $(B)/test_wradio $(B)/test_player $(B)/essai.mp3 $(M4A_FILES) $(DIRECT_FILES) $(MUET_FILES)
 	$(B)/test_chan | tail -1
 	$(B)/test_api
 	$(B)/test_m4a $(foreach f,$(M4A),$(B)/$(f).m4a $(B)/$(f).aac)
-	$(B)/test_player $(B)/essai.mp3 $(B)/essai.aac $(B)/essai_44.aac
+	$(B)/test_wradio annuaire_essai.json $(B)/essai.mp3 $(B)/essai.aac $(B)/essai_44.aac \
+	  $(foreach f,$(MUET),--flux $(B)/$(f).mp2 O) $(foreach f,$(DIRECT_MP3),--flux $(B)/$(f).mp3 M) $(foreach f,$(DIRECT_AAC),--flux $(B)/$(f).aac A)
+	$(B)/test_player $(B)/essai.mp3 $(B)/essai.aac $(B)/essai_44.aac $(DIRECT) $(foreach f,$(MUET),--muet $(B)/$(f).mp2 200)
+
+# Face aux vrais serveurs : réponses de l'annuaire (comptées aussi par compte_annuaire.py, un autre
+# programme) et flux de quelques stations, captés à l'instant puis écoutés par le lecteur de la radio
+web: $(B)/test_wradio $(B)/test_player $(B)/essai.mp3 $(B)/essai.aac $(B)/essai_44.aac
+	sh web.sh $(B)
+
+$(B)/test_wradio: test_wradio.c $(MODEM)/wradio.c $(MODEM)/wradio.h | $(B)
+	$(CC) $(CFLAGS) test_wradio.c $(MODEM)/wradio.c -o $@
 
 $(B)/test_chan: test_chan.c $(MODEM)/chan.c $(REPLAY)/rpchan.c | $(B)
 	$(CC) $(CFLAGS) $^ -o $@
@@ -46,11 +72,12 @@ $(B)/%.aac: $(B)/%.m4a
 	ffmpeg -v error -i $< -vn -codec copy -f adts -y $@
 
 $(B)/test_player: test_player.c $(REPLAY)/rpplayer.c $(REPLAY)/rpcat.c $(REPLAY)/rpfav.c $(REPLAY)/rpchan.c $(MODEM)/chan.c \
+                  $(REPLAY)/wrcat.c $(REPLAY)/wrfav.c $(REPLAY)/webradio.h $(REPLAY)/replay.h \
                   $(ROOT)/firmware/App/bt/resample.c $(ROOT)/firmware/App/clock/tz_europe.c \
                   $(ROOT)/firmware/App/storage/blob.c $(B)/libfaad.a | $(B)
-	$(CC) $(CFLAGS) -Istubs -DRP_BIG= -I$(ROOT)/firmware/App/clock -I$(ROOT)/firmware/App/app -I$(ROOT)/firmware/App/storage \
+	$(CC) $(CFLAGS) -Istubs -DRP_BIG= -DRP_LIVE_START=0xFFFC0000u -I$(ROOT)/firmware/App/clock -I$(ROOT)/firmware/App/app -I$(ROOT)/firmware/App/storage \
 	  -I$(ROOT)/firmware/App/radio -I$(FAAD)/include \
-	  -I$(ROOT)/firmware/Middlewares/Third_Party/minimp3 $^ -lm -o $@
+	  -I$(ROOT)/firmware/Middlewares/Third_Party/minimp3 $(filter %.c %.a,$^) -lm -o $@
 
 # Le décodeur AAC de la radio (FAAD2), avec les options de la carte (firmware/CMakeLists.txt) : c'est
 # lui qui lit les émissions en AAC. Sa mémoire passe par les fonctions de l'essai, qui la comptent.
@@ -68,10 +95,29 @@ $(B)/essai.mp3: | $(B)
 	ffmpeg -v error -f lavfi -i "aevalsrc='0.2*sin(2*PI*220*t)+0.15*sin(2*PI*(660+60*sin(t/3))*t)|0.2*sin(2*PI*331*t):s=44100:d=200'" \
 	  -codec:a libmp3lame -b:a 128k -joint_stereo 1 -write_xing 0 -id3v2_version 0 -y $@
 
+# Le même accord, aux fréquences et débits des radios en ligne à bas débit
+$(B)/essai_22.mp3: | $(B)
+	ffmpeg -v error -f lavfi -i "$(SON)" -codec:a libmp3lame -b:a 64k -ar 22050 -write_xing 0 -id3v2_version 0 -y $@
+$(B)/essai_24.mp3: | $(B)
+	ffmpeg -v error -f lavfi -i "$(SON)" -codec:a libmp3lame -b:a 56k -ar 24000 -write_xing 0 -id3v2_version 0 -y $@
+$(B)/essai_32.mp3: | $(B)
+	ffmpeg -v error -f lavfi -i "$(SON)" -codec:a libmp3lame -b:a 96k -ar 32000 -write_xing 0 -id3v2_version 0 -y $@
+$(B)/essai_32.aac: | $(B)
+	ffmpeg -v error -f lavfi -i "$(SON)" -codec:a aac -b:a 96k -ar 32000 -f adts -y $@
+$(B)/essai_c2.mp2: | $(B)
+	ffmpeg -v error -f lavfi -i "$(SON)" -codec:a mp2 -b:a 192k -y $@
+$(B)/essai_c2_22.mp2: | $(B)
+	ffmpeg -v error -f lavfi -i "$(SON)" -codec:a mp2 -b:a 64k -ar 22050 -y $@
+# HE-AAC v2 (AAC, SBR et stéréo paramétrique), signalé dans le flux et non dans l'en-tête des trames
+$(B)/essai_he.aac: | $(B)
+	ffmpeg -v error -f lavfi -i "$(SON)" -y $(B)/essai.wav
+	afconvert -f adts -d aacp -b 32000 $(B)/essai.wav $@
+	rm -f $(B)/essai.wav
+
 $(B):
 	mkdir -p $@
 
 clean:
 	rm -rf $(B)
 
-.PHONY: all clean
+.PHONY: all clean web

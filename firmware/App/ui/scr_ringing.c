@@ -69,7 +69,12 @@ void scr_ringing_refresh(void)
         return;
     const alarm_t *a = &settings_get()->alarms[idx];
     const char *src;
-    if (ui_rs.state == RADIO_PLAYING && ui_rs.sid)
+    if (a->source == ALARM_SRC_WEB && !app_ringing_tone() && ui_rp.live && ui_rp.state != REPLAY_OFF)
+        /* radio en ligne : son nom dès qu'on l'entend ; avant, elle se connecte */
+        src = ui_rp.state == REPLAY_PLAYING ? ui_rp.item.show : "connexion à la radio en ligne…";
+    else if (a->source == ALARM_SRC_WEB)
+        src = app_ringing_tone() ? tone_name(a->tone) : "connexion à la radio en ligne…";
+    else if (ui_rs.state == RADIO_PLAYING && ui_rs.sid)
         src = ui_rs.label;
     else if (a->source == ALARM_SRC_TONE || ui_rs.state == RADIO_OFF)
         src = tone_name(a->tone);

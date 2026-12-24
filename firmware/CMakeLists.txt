@@ -150,6 +150,8 @@ set(APP_SRC
   ${APP}/replay/rpcat.c
   ${APP}/replay/rpfav.c
   ${APP}/replay/rpplayer.c
+  ${APP}/replay/wrcat.c
+  ${APP}/replay/wrfav.c
   ${APP}/app/app.c
   ${UI_SRC}
 )
@@ -158,7 +160,7 @@ add_executable(radio_reveil ${APP_SRC})
 target_include_directories(radio_reveil PRIVATE ${APP}/radio ${APP}/audio ${APP}/dab ${APP}/storage ${APP}/clock
   ${APP}/app ${APP}/ui ${APP}/power ${APP}/bt ${APP}/replay ${MW}/Third_Party/minimp3)
 # Grandes zones du replay en SDRAM
-set_source_files_properties(${APP}/replay/rpcat.c ${APP}/replay/rpfav.c PROPERTIES
+set_source_files_properties(${APP}/replay/rpcat.c ${APP}/replay/rpfav.c ${APP}/replay/wrcat.c ${APP}/replay/wrfav.c PROPERTIES
   COMPILE_DEFINITIONS "RP_BIG=__attribute__((section(\".sdram\")))")
 # Bande des effets (4 Mio) et lignes de la réverbération en SDRAM
 set_source_files_properties(${APP}/audio/fx.c PROPERTIES COMPILE_DEFINITIONS FX_SDRAM)

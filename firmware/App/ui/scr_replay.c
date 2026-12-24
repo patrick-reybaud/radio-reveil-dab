@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "app.h"
 #include "clock.h"
 #include "stations.h"
 #include "ui_priv.h"
@@ -592,7 +593,10 @@ void ui_replay_tick(void)
     replay_get(&ui_rp);
     if (ui_rp.fail_seq != fail_seq) {
         fail_seq = ui_rp.fail_seq;
-        ui_toast(ui_rp.error);
+        /* Radio allumée seulement : un réveil qui prépare ou joue une radio en ligne la redemande
+         * de lui-même, puis sonne ; l'écran n'a pas à s'allumer en pleine nuit pour le dire. */
+        if (app_mode() == APP_RADIO)
+            ui_toast(ui_rp.error);
     } else if (ui_rp.end_seq != end_seq) {
         end_seq = ui_rp.end_seq;
         ui_toast("Émission terminée, retour au direct");

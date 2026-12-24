@@ -23,6 +23,15 @@ extern bool fake_clock_set;
 extern int64_t fake_dab_sync;
 extern int fake_sync_calls;
 
+/* Radio en ligne : le module est-il là, combien de fois une station a été demandée, le temps qu'elle
+ * met à s'entendre (UINT32_MAX : elle se connecte sans fin), et si la demande échoue aussitôt */
+extern bool fake_web_supported, fake_web_fail;
+extern int fake_web_plays;
+extern uint32_t fake_web_delay_ms;
+bool fake_web_playing(void);                /* une radio en ligne s'entend */
+bool fake_web_active(void);                 /* le lecteur a une radio en ligne en main, entendue ou non */
+void fake_web_drop(void);                   /* le flux se perd en pleine écoute */
+
 void fake_advance(uint32_t seconds);        /* avance le temps seconde par seconde avec app_tick */
 
 #endif

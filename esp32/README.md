@@ -56,6 +56,8 @@ components/btstack_config   configuration de BTstack (btstack_config.h)
 main/net.c     Wi-Fi : réseau de la maison, allumage à la demande, priorité au son Bluetooth
 main/replay.c  replay : demandes à l'API, téléchargement des émissions ; rpapi.c en lit les réponses
                et la page d'une diffusion ; m4a.c lit les fichiers M4A (trames AAC envoyées en ADTS)
+main/wradio.c  radios en ligne : demande à l'annuaire radio-browser.info et lecture de sa réponse, genre d'un
+               flux en direct, titres glissés dans le flux (code portable ; l'écoute elle-même est dans replay.c)
 main/chan.c    canaux de données sans perte vers la radio (listes, MP3)
 main/update.c  mode mise à jour : Wi-Fi, serveur web, écriture de la nouvelle version, relais vers la radio
 main/majnet.c  mise à jour depuis GitHub : lit la dernière version publiée et en télécharge les fichiers
@@ -112,6 +114,9 @@ affiché par la radio précédé de « ← ».
 | `WJOIN` | `WJOIN OK <adresse>` ou `WJOIN FAIL <PASS, ABSENT, AUTRE ou AUCUN>` | essaie le réseau enregistré (30 s au plus) |
 | `RP FQ <mots>` puis `RP FIND <station> <flux>` | liste (voir plus bas) | émissions de la station dont le titre contient ces mots. L'API n'a pas de recherche : le modem lit la liste des émissions (cent par demande) et la garde tant qu'il reste allumé |
 | `RP U= <morceau>`, `RP U+ <morceau>`…, puis `RP SHOWU <longueur> <suite ou -> <flux>` | liste | épisodes de l'émission désignée par l'adresse de sa page (émission favorite, gardée par la radio). L'adresse part par morceaux de 40 caractères ; si sa longueur n'est pas celle annoncée, la liste répond `E GONE` |
+| `RP FQ <mots>` puis `RP WFIND <flux>` | liste de stations (voir plus bas) | radios en ligne de l'annuaire radio-browser.info dont le nom contient ces mots, les plus écoutées d'abord ; depuis la version 0.11.0 |
+| `RP WTOP <pays> <flux>` | liste de stations | les radios en ligne les plus écoutées d'un pays (deux lettres : `FR`) |
+| `RP W= <morceau>`, `RP W+ <morceau>`…, puis `RP WPLAY <longueur> <flux>` | `RP INFO <flux> 0 <octets/s> [A]`, puis le son ; `RP T= <flux> <début>`, `RP T+ <flux> <suite>`…, `RP T. <flux> <longueur>` à chaque nouveau titre ; ou `RP ERR <flux> <code>` | écoute le flux en direct de cette adresse (200 caractères au plus, donnés par morceaux de 40). `0` octet : le flux n'a pas de fin. `<octets/s>` vaut 0 quand le débit n'est pas connu. Sans `A` : du MP3 ; avec `A` : de l'AAC en trames ADTS, tel que le serveur l'envoie. Si la longueur de l'adresse n'est pas celle annoncée : `RP ERR <flux> GONE`, et la radio la redonne |
 
 Les listes du replay passent par le canal de données n° 1, en texte, une ligne par diffusion,
 champs séparés par des tabulations : `I n° début durée épisodes? émission titre`, puis
@@ -122,6 +127,28 @@ Codes d'erreur : `NOKEY`, `KEY` (refusée),
 `QUOTA`, `NOWIFI` (aucun réseau enregistré), `WIFI` (injoignable), `API`, `GONE` (numéro oublié),
 `FILE`, `MEM` (pas de mémoire externe), `NOAUDIO` (la page de la diffusion n'a pas de fichier audio),
 `FORMAT` (fichier M4A illisible, ou d'un autre codec que l'AAC LC).
+
+**Radios en ligne** (version 0.11.0). Une liste de stations passe par le même canal n° 1 : `W codec débit pays nom
+adresse` par station (codec `M` pour le MP3, `A` pour l'AAC ; débit en kbit/s, 0 s'il est inconnu), puis
+`N <stations écartées> <+ s'il y en avait plus de 60>` ou `E <code>`. L'annuaire rend 200 stations par
+demande (250 Ko de JSON) : la réponse est lue au fil de son arrivée (`wradio_parse_feed`), jamais
+gardée. Sont écartées et comptées les stations que le poste ne sait pas lire : flux HLS, Ogg, codec
+inconnu, adresse de 200 caractères ou plus ; une même adresse n'est rendue qu'une fois. Trois serveurs de
+rechange sont essayés si le premier ne répond pas ; code d'erreur `DIR` quand aucun ne répond.
+
+À l'écoute, le module demande le flux avec `Icy-MetaData: 1`, suit les redirections, regarde le type
+annoncé puis les quatre premiers kilo-octets (trois trames qui s'enchaînent : c'est le début du flux
+qui fait foi, les serveurs annonçant parfois un type faux), et envoie le son tel quel, débarrassé des
+titres que le serveur y glisse. Le flux n'a ni taille ni fin : c'est la radio qui règle le débit en
+demandant chaque paquet. Quand elle n'en demande plus (pause), le serveur finit par raccrocher ; le
+module rouvre alors le flux, qui reprend au direct. Six connexions de suite sans rien recevoir, ou une
+réponse 4xx : `RP ERR <flux> FILE`. Liste de lecture, HLS, Ogg, page web, MPEG couche II (servi sous
+le même type que le MP3, mais que la radio ne décode pas) : `RP ERR <flux> FORMAT`. Le Wi-Fi est
+redemandé à chaque reprise, au cas où il aurait renoncé pendant une coupure. Un
+serveur qui répond « ICY 200 OK » à la place de « HTTP/1.x 200 OK » (vieux SHOUTcast) n'est pas compris
+par le client HTTP d'ESP-IDF : `FILE` aussi. Essais : `tests/replay` (`test_wradio`, et `make web` face
+aux vrais serveurs) et `tests/wrqemu` (ce code sur un ESP32 émulé, face à l'annuaire et à de vraies
+stations).
 
 **Épisodes d'une émission : deux sources.** Pour une radio qui lit l'AAC (`RP CAP 1`), la liste des
 épisodes vient du site de Radio France, complétée par l'Open API. Le site sert cette liste en données
