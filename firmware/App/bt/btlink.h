@@ -12,6 +12,7 @@
 #define BTLINK_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 void btlink_init(void);
@@ -28,6 +29,9 @@ bool btlink_send(const char *text);
  * Toutes deux s'appellent depuis la tâche principale. */
 bool btlink_suspend(void);
 void btlink_resume(void);
+
+/* Compteurs de la liaison en clair, pour l'état rendu à la page : « 123456 paquets, 2 erreurs » */
+void btlink_stats_text(char *buf, size_t size);
 
 /* Commande « bt » de la console : sous-commande et ses arguments */
 void btlink_shell(const char *sub, const char *arg1, const char *rest);

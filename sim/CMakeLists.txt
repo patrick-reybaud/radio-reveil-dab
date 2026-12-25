@@ -66,7 +66,7 @@ add_test(NAME clock_vs_zoneinfo
   COMMAND sh -c "python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_tz_vectors.py | $<TARGET_FILE:test_clock>")
 
 add_executable(test_app tests/test_app.c tests/stubs.c ${APP}/replay/wrfav.c ${LOGIC_SRC})
-target_include_directories(test_app PRIVATE ${APP_INC})
+target_include_directories(test_app PRIVATE ${APP_INC} ${CMAKE_CURRENT_SOURCE_DIR}/stubs ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(test_app PRIVATE ${WARN})
 add_test(NAME app_alarms COMMAND test_app)
 add_test(NAME toucher COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_touch.py $<TARGET_FILE:radio_sim>)

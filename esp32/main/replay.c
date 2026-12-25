@@ -1646,6 +1646,13 @@ void replay_net_used(void)
     last_use = xTaskGetTickCount();
 }
 
+uint32_t replay_net_hold_left(void)
+{
+    TickType_t hold = hold_until;
+    int32_t left = (int32_t)(hold - xTaskGetTickCount());
+    return hold && left > 0 ? (uint32_t)pdTICKS_TO_MS((TickType_t)left) : 0;
+}
+
 void replay_net_hold(uint32_t ms)
 {
     TickType_t t = xTaskGetTickCount() + pdMS_TO_TICKS(ms);

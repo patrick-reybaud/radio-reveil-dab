@@ -10,6 +10,7 @@
 #include "btlink_proto.h"
 #include "extflash.h"
 #include "fw_stage.h"
+#include "journal.h"
 #include "log.h"
 #include "stm32h7xx_hal.h"
 #include "task.h"
@@ -128,9 +129,9 @@ void fwupdate_mode(bool on)
     char cmd[BL_MSG_MAX];
     snprintf(cmd, sizeof cmd, "UPDATE ON %s", key);
     btlink_send(cmd);
-    LOG("maj", "mode mise à jour : clé %s. Le modem annonce ci-dessous son point d'accès Wi-Fi (mot de passe : la "
-               "clé) et l'adresse de sa page",
-        key);
+    /* La clé reste sur le port série : le journal se lit par la page sans elle, il ne doit pas la donner */
+    LOG("maj", "mode mise à jour lancé : le modem annonce ci-dessous l'adresse de sa page");
+    LOGD("maj", "clé de la session : %s", key);
 }
 
 const char *fwupdate_key(void)
@@ -161,8 +162,11 @@ void fwupdate_ui_alive(void)
      * version bloque, un redémarrage compte pour un essai. */
     TickType_t now = xTaskGetTickCount();
     if (up.trial && up.can_revert && now > pdMS_TO_TICKS(TRIAL_STUCK_MS) &&
-        now - up.last_poll > pdMS_TO_TICKS(TRIAL_SILENT_MS))
+        now - up.last_poll > pdMS_TO_TICKS(TRIAL_SILENT_MS)) {
+        LOGE("maj", "version à l'essai : la tâche de liaison ne tourne plus, redémarrage");
+        journal_sync(800);
         NVIC_SystemReset();
+    }
 }
 
 void fwupdate_defer(bool defer)
@@ -206,7 +210,7 @@ void fwupdate_link_up(void)
     /* Liaison rétablie : le modem a redémarré, un transfert en cours est perdu */
     if (up.active) {
         up.active = false;
-        LOG("maj", "transfert abandonné : le modem a redémarré, à %lu octets", (unsigned long)up.got);
+        LOGW("maj", "transfert abandonné : le modem a redémarré, à %lu octets", (unsigned long)up.got);
         SET(last, "abandonné (modem redémarré)");
         SET(error, "transfert interrompu");
     }
@@ -392,7 +396,7 @@ static void adopt(void)
         return;
     if (!state_write(offsetof(fwstage_hdr_t, confirmed), FWSTAGE_CONFIRMED)) {
         /* flash externe en panne : un essai par démarrage, sans retenir la radio éveillée */
-        LOG("maj", "confirmation impossible : écriture en flash externe refusée");
+        LOGE("maj", "confirmation impossible : écriture en flash externe refusée");
         up.trial = false;
         return;
     }
@@ -424,7 +428,7 @@ void fwupdate_init(void)
         if (announce) {
             up.news++;
             state_write(offsetof(fwstage_hdr_t, confirmed), FWSTAGE_CONFIRMED);
-            LOG("maj", "la version %s a été refusée : version précédente remise", up.result_version);
+            LOGW("maj", "la version %s a été refusée : version précédente remise", up.result_version);
         }
     } else if (fwstage_on_trial(&h)) {
         up.can_revert = boot_can_revert() && header_read(FWBACKUP_HDR_ADDR, &b);
@@ -457,6 +461,7 @@ static void trial_poll(bool link_up)
         LOG("maj", "pas de liaison avec le modem : retour à la version précédente");
         state_write(offsetof(fwstage_hdr_t, revert), FWREVERT_REQUESTED);
         vTaskDelay(pdMS_TO_TICKS(50));
+        journal_sync(800);      /* la raison est dans le journal avant de repartir */
         NVIC_SystemReset();
     }
 }
@@ -562,7 +567,7 @@ bool fwupdate_message(const char *msg)
         end((uint32_t)strtoul(msg + 9, NULL, 16));
     } else if (!strcmp(msg, "FILE ABORT")) {
         if (up.active)
-            LOG("maj", "transfert abandonné par le modem à %lu octets", (unsigned long)up.got);
+            LOGW("maj", "transfert abandonné par le modem à %lu octets", (unsigned long)up.got);
         if (up.active)
             SET(error, "envoi interrompu");
         up.active = false;
@@ -617,7 +622,7 @@ void fwupdate_poll(bool link_up)
      * installé. */
     if (up.active && now - up.last_data > pdMS_TO_TICKS(STALL_MS)) {
         up.active = false;
-        LOG("maj", "transfert abandonné : plus rien reçu depuis %d s, à %lu octets", STALL_MS / 1000,
+        LOGW("maj", "transfert abandonné : plus rien reçu depuis %d s, à %lu octets", STALL_MS / 1000,
             (unsigned long)up.got);
         SET(last, "abandonné (délai)");
         SET(error, "transfert interrompu");
@@ -631,6 +636,7 @@ void fwupdate_poll(bool link_up)
     if (up.reboot_at && !up.defer && (int32_t)(now - up.reboot_at) >= 0) {
         LOG("maj", "redémarrage");
         vTaskDelay(pdMS_TO_TICKS(50));
+        journal_sync(800);
         NVIC_SystemReset();
     }
 }

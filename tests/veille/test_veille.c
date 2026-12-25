@@ -41,6 +41,7 @@ static uint32_t tick;                /* tick FreeRTOS : figé en Stop */
 static int64_t utc = 1793000000;     /* horloge RTC : elle, continue */
 static uint32_t since_kick;          /* secondes réelles depuis le dernier rechargement du chien de garde */
 static int stops;                    /* passages en Stop */
+static int journal_syncs;            /* rangements du journal demandés (storage/journal.c) */
 static int stops_total, load_resyncs;   /* depuis le début : chaque Stop doit faire oublier la mesure de charge en cours */
 void cpuclk_slept(void) { load_resyncs++; }
 static bool wut_ok = true, button, apb4_cut;
@@ -90,6 +91,7 @@ void RTC_Alarm_IRQHandler(void);
 void HAL_PWREx_EnterSTOPMode(uint32_t r, uint32_t e, uint32_t d)
 {
     stops++;
+    CHECK(journal_syncs == stops_total + 1);   /* le journal est rangé en flash avant chaque sommeil */
     CHECK(load_resyncs == stops_total);   /* le Stop précédent a bien été signalé à la mesure de la charge */
     stops_total++;
     CHECK(!audio);                   /* on ne dort pas codec allumé : sa PLL s'arrête */
@@ -172,6 +174,8 @@ void display_resume(void) {}
 void display_off(void) { screen = false; }
 void display_on(void) { screen = true; }
 bool fwupdate_busy(void) { return upd_busy; }
+/* journal (storage/journal.c) : ce qui attend est rangé en flash avant chaque sommeil */
+void journal_sync(uint32_t ms) { journal_syncs++; }
 /* un son de l'utilisateur arrive par la page de configuration (audio/sons.c) */
 bool sons_rx_active(void) { return son_rx; }
 bool fwupdate_hold(void) { return upd_busy || upd_key[0]; }

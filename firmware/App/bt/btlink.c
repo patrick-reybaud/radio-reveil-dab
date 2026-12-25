@@ -12,6 +12,7 @@
 #include "btspk.h"
 #include "btlink_proto.h"
 #include "fwupdate.h"
+#include "jrnlink.h"
 #include "log.h"
 #include "main.h"
 #include "majauto.h"
@@ -99,6 +100,7 @@ static struct {
     uint16_t div;
     uint8_t tx_seq, rx_seq;
     bool have_prev;           /* un échange précédent permet de contrôler l'acquittement */
+    uint8_t peer_ack;         /* acquittement lu dans le paquet précédent du modem */
     bool audio_hot;           /* un flux arrive : échanges sans pause, même si un paquet est vide */
     TickType_t audio_until;   /* fin du mode « flux », prolongée à chaque paquet qui porte du son */
     bool last_empty;          /* le dernier paquet du flux ne portait pas de son */
@@ -419,7 +421,12 @@ static bool wait_flag(const volatile bool *flag, const volatile bool *flag2, uin
 
 static void on_event(const char *msg)
 {
-    LOG("bt", "← %s", msg);
+    /* Les demandes de la page au sujet du journal ne s'y écrivent pas : elle le lit par morceaux,
+     * et chaque lecture y ajouterait une ligne */
+    if (jrnlink_message(msg))
+        return;
+    /* « ERR … » : le modem refuse une demande, ou signale un défaut chez lui */
+    log_write(!strncmp(msg, "ERR", 3) ? LOG_WARN : LOG_INFO, "bt", "← %s", msg);
     if (!strcmp(msg, "BT OFF"))
         bt_off_seen = true;
     if (sons_message(msg))       /* avant la mise à jour, qui prend tous les messages « FILE … » */
@@ -446,6 +453,7 @@ static void link_down(void)
     st.audio_hot = st.data_hot = false;
     st.peer_bad_valid = false;
     st.peer_spk = false;
+    jrnlink_link(false);
     btctl_link(false);
     replay_link_up(false);
     wifictl_link(false);
@@ -454,16 +462,26 @@ static void link_down(void)
 
 static void link_failed(void)
 {
+    jrnlink_lost();     /* le sort du dernier paquet ne sera pas connu */
     st.have_prev = false;
     st.audio_hot = st.data_hot = false;
     if (++st.fails == LOST_AFTER && st.up) {
-        LOG("bt", "liaison perdue");
+        LOGW("bt", "liaison perdue");
         link_down();
     }
     /* Liaison absente : essayer l'autre attribution de MISO et de PRÊT, une dizaine d'échecs
      * plus tard (une seconde au repos). Pas pendant un essai de débit, qui fige la configuration. */
     if (!st.up && !test.on && st.fails % 10 == 0)
         set_roles(roles == MISO_ON_D12 ? MISO_ON_D3 : MISO_ON_D12);
+}
+
+/* La page du modem lit le journal pendant que l'enceinte joue : un paquet sur deux lui est laissé,
+ * tant que le modem garde 70 ms de son d'avance. Sans enceinte, la zone PCM est libre. */
+static bool log_last;
+
+static bool spk_yields(void)
+{
+    return jrnlink_active() && !log_last && (uint32_t)st.spk_fill + st.spk_sent >= 3072u;
 }
 
 /* Un échange de paquets. Retourne true si le paquet de l'ESP32 est correct. */
@@ -483,7 +501,7 @@ static bool exchange(void)
          * du fichier */
         h->flags = BL_FLAG_FILE;
         bl_set_offset(h, fwupdate_active() ? fwupdate_offset() : sons_rx_offset());
-    } else if (st.peer_spk && btctl_speaker_on()) {
+    } else if (st.peer_spk && btctl_speaker_on() && !spk_yields()) {
         /* Son de la radio pour l'enceinte : de quoi garder ~93 ms d'avance chez le modem. Son
          * dernier relevé ne compte pas encore ce qu'on lui a mis dans le paquet précédent. */
         uint32_t have = (uint32_t)st.spk_fill + st.spk_sent, want = 0;
@@ -497,6 +515,10 @@ static bool exchange(void)
         h->rate = BL_RATE_44100;
         h->frames = (uint8_t)btspk_produce((int16_t *)(tx_buf + BL_PCM_OFFSET), want);
     }
+    /* Morceau du journal demandé par la page du modem : dans un paquet dont la zone PCM est libre */
+    log_last = !h->flags && st.up && jrnlink_fill(tx_buf + BL_PCM_OFFSET, h->seq);
+    if (log_last)
+        h->flags = BL_FLAG_LOG;
     st.spk_sent = h->flags & BL_FLAG_SPK ? h->frames : 0;
     /* Replay : demande de données, dans les champs fill et space, libres dans ce sens */
     uint32_t grant;
@@ -530,7 +552,7 @@ static bool exchange(void)
             char hex[16 * 3 + 1];
             for (int i = 0; i < 16; i++)
                 sprintf(hex + 3 * i, "%02x ", rx_buf[i]);
-            LOG("bt", "paquet refusé, début : %s", hex);
+            LOGW("bt", "paquet refusé, début : %s", hex);
         }
         if (st.up || test.on)
             st.miso_bad++;
@@ -548,13 +570,20 @@ static bool exchange(void)
         btctl_link(true);
         replay_link_up(true);
         fwupdate_link_up();
+        jrnlink_link(true);
         wifictl_link(true);
         majauto_link(true);
     }
     st.rx_seq = r->seq;
     /* L'ESP32 a-t-il bien reçu notre paquet précédent ? */
-    if (st.have_prev && r->ack != (uint8_t)(h->seq - 1))
+    bool acked = st.have_prev && r->ack == (uint8_t)(h->seq - 1);
+    if (st.have_prev && !acked)
         st.mosi_miss++;
+    /* Pour le journal, la preuve doit être sûre : un modem qui ne reçoit plus rien renvoie toujours le
+     * même numéro, et nos numéros, sur 8 bits, repassent par lui tous les 256 échanges. Un paquet
+     * arrivé fait avancer son acquittement. */
+    jrnlink_fate((uint8_t)(h->seq - 1), acked && r->ack != st.peer_ack);
+    st.peer_ack = r->ack;
     st.have_prev = true;
     if (st.peer_bad_valid)
         st.peer_bad += (uint16_t)(r->rx_bad - st.peer_bad_last);
@@ -571,6 +600,9 @@ static bool exchange(void)
         fwupdate_data(bl_get_offset(r), rx_buf + BL_PCM_OFFSET, r->frames * 4u);
         sons_rx_data(bl_get_offset(r), rx_buf + BL_PCM_OFFSET, r->frames * 4u);
     }
+    /* Traces du modem, pour le journal */
+    if ((r->flags & BL_FLAG_LOG) && !r->frames && !(r->flags & (BL_FLAG_TEST | BL_FLAG_FILE | BL_FLAG_DATA)))
+        jrnlink_rx(rx_buf + BL_PCM_OFFSET);
     /* Données du replay : listes et MP3 */
     st.data_hot = (r->flags & BL_FLAG_DATA) && replay_link_receive(rx_buf + BL_PCM_OFFSET);
     /* Son du téléphone : la zone PCM du paquet (alignée sur 16 bits) */
@@ -713,7 +745,7 @@ static void modem_sleep(void)
             vTaskDelay(pdMS_TO_TICKS(BT_OFF_POLL_MS));
         }
         if (want_sleep && !bt_off_seen)
-            LOG("bt", "le modem n'a pas confirmé l'arrêt du Bluetooth");
+            LOGW("bt", "le modem n'a pas confirmé l'arrêt du Bluetooth");
     }
     modem_rst(true);
     link_down();
@@ -799,16 +831,17 @@ static void link_task(void *arg)
         if (!st.up && !test.on && stuck_resets < MODEM_STUCK_TRIES &&
             xTaskGetTickCount() - down_since > pdMS_TO_TICKS(MODEM_STUCK_MS)) {
             stuck_resets++;
-            LOG("bt", "modem muet depuis %d s : relance %u sur %u", MODEM_STUCK_MS / 1000, stuck_resets, MODEM_STUCK_TRIES);
+            LOGW("bt", "modem muet depuis %d s : relance %u sur %u", MODEM_STUCK_MS / 1000, stuck_resets, MODEM_STUCK_TRIES);
             reset_modem();
             down_since = xTaskGetTickCount();
         }
         fwupdate_poll(st.up);
         sons_poll();
+        jrnlink_poll();
         btctl_tick();
         replay_link_poll();
         wifictl_poll();
-        if (!test.on && !st.audio_hot && !st.data_hot && !fwupdate_active() && !sons_rx_active()) {
+        if (!test.on && !st.audio_hot && !st.data_hot && !fwupdate_active() && !sons_rx_active() && !jrnlink_active()) {
             /* Au repos : un échange par période, ou dès qu'une commande attend */
             TickType_t now = xTaskGetTickCount();
             if ((int32_t)(next_poll - now) > 0 && !uxQueueMessagesWaiting(out_q)) {
@@ -876,6 +909,12 @@ void btlink_resume(void)
         return;
     want_sleep = false;
     xTaskNotifyGive(task);
+}
+
+void btlink_stats_text(char *buf, size_t size)
+{
+    unsigned long errors = st.miso_bad + st.mosi_miss + st.xfer_errors;
+    snprintf(buf, size, "%lu paquets, %lu erreur%s", (unsigned long)st.packets, errors, errors > 1 ? "s" : "");
 }
 
 void btlink_shell(const char *sub, const char *arg1, const char *rest)

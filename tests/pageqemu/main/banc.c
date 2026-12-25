@@ -26,7 +26,11 @@
 #include "majnet.h"
 #include "net.h"
 #include "nvs_flash.h"
+#include "btlink_flux.h"
 #include "replay.h"
+#include "soc/soc.h"
+#include "soc/timer_group_reg.h"
+#include "traces.h"
 #include "update.h"
 
 #define SLOTS 8
@@ -49,6 +53,33 @@ static int rx_slot = -1;
 static bool rx_mp3;
 static uint8_t head[4];
 static bool radio_old;                  /* radio d'avant la version 0.14.0 : elle ne répond pas */
+static bool radio_mute;                 /* demandé par l'essai (clé « radio-muette-1 ») */
+
+/* Journal de la radio simulée : trois blocs, numéros 7 à 9, le dernier rempli à 40 000 octets. Des
+ * lignes de 64 octets, et deux octets de flash effacée (0xFF) tous les 4 096 : lancer.sh refait le
+ * même calcul pour comparer. */
+#define J_FIRST 7u
+#define J_LAST 9u
+#define J_FILL 40000u
+#define J_CAP 131056u
+#define J_PIECE 16384u
+
+static uint8_t journal_byte(uint32_t seq, uint32_t pos)
+{
+    static char line[72];
+    static uint32_t have_seq, have_line = UINT32_MAX;
+    if (pos % 4096u == 100u || pos % 4096u == 101u)
+        return 0xFF;
+    if (seq != have_seq || pos / 64u != have_line) {
+        have_seq = seq;
+        have_line = pos / 64u;
+        int n = snprintf(line, sizeof line, "2026-12-25 14:00:00.000 %c %c banc: bloc %lu ligne %05lu ", have_line % 3 ? 'R' : 'M',
+                         "IWE"[have_line % 7 % 3], (unsigned long)seq, (unsigned long)have_line);
+        memset(line + n, '.', 63 - n);
+        line[63] = '\n';
+    }
+    return (uint8_t)line[pos % 64u];
+}
 
 static void answer(const char *fmt, ...)
 {
@@ -58,15 +89,54 @@ static void answer(const char *fmt, ...)
     vsnprintf(m, sizeof m, fmt, ap);
     va_end(ap);
     printf("   radio → %s\n", m);
-    update_sons_command(m);
+    if (!traces_command(m))              /* comme la boucle des commandes du module (main.c) */
+        update_sons_command(m);
 }
+
+/* « JRN GET <n> <bloc> <position> » : l'annonce, puis les octets par le flux de la liaison, en
+ * paquets de 944 octets. Le premier paquet part deux fois et le troisième arrive avant le deuxième :
+ * le vrai receveur du module doit s'en accommoder. */
+static void journal_get(const char *args)
+{
+    static uint8_t zone[BL_PCM_BYTES];
+    unsigned id = 0;
+    unsigned long seq = 0, off = 0;
+    sscanf(args, "%u %lu %lu", &id, &seq, &off);
+    if (seq < J_FIRST || seq > J_LAST) {
+        answer("JRN ERR %u absent %u %u", id, J_FIRST, J_LAST);
+        return;
+    }
+    uint32_t len = seq == J_LAST ? J_FILL : J_CAP;
+    uint32_t total = off >= len ? 0 : len - off < J_PIECE ? len - off : J_PIECE;
+    answer("JRN GO %u %lu %lu %u %u", id, (unsigned long)total, (unsigned long)len, J_FIRST, J_LAST);
+    /* Morceaux dans l'ordre 0, 0, 2, 1, 2, 3… */
+    uint32_t chunks = (total + (uint32_t)BL_LOG_MAX - 1u) / (uint32_t)BL_LOG_MAX;
+    for (uint32_t step = 0;; step++) {
+        uint32_t chunk = step < 2 ? 0 : step == 2 ? 2 : step == 3 ? 1 : step - 2;
+        if (chunk >= chunks) {
+            if (step >= 4)
+                break;
+            continue;
+        }
+        uint32_t at = chunk * (uint32_t)BL_LOG_MAX;
+        uint32_t n = total - at < (uint32_t)BL_LOG_MAX ? total - at : (uint32_t)BL_LOG_MAX;
+        /* `base` : ce que la radio tient pour remis ; rien encore quand le morceau 2 part trop tôt */
+        bl_log_t h = {.session = (uint16_t)id, .len = (uint16_t)n, .offset = at, .base = step == 2 ? 0 : at};
+        memcpy(zone, &h, sizeof h);
+        for (uint32_t i = 0; i < n; i++)
+            zone[sizeof h + i] = journal_byte((uint32_t)seq, (uint32_t)off + at + i);
+        traces_rx(zone);
+        vTaskDelay(pdMS_TO_TICKS(4));       /* un échange de la liaison quand elle va vite */
+    }
+}
+
 
 static void radio_task(void *arg)
 {
     char m[BL_MSG_MAX];
     for (;;) {
         xQueueReceive(to_radio, m, portMAX_DELAY);
-        if (radio_old)
+        if (radio_old || radio_mute)
             continue;
         vTaskDelay(pdMS_TO_TICKS(30));          /* un échange de la liaison */
         if (!strncmp(m, "SON NOM ", 8)) {
@@ -80,6 +150,22 @@ static void radio_task(void *arg)
                     n++;
                 }
             answer("SON FIN %d %d %lu", n, SLOTS, (unsigned long)MAX_BYTES);
+        } else if (!strcmp(m, "JRN ?")) {
+            answer("JRN = %u %u %u %u", J_FIRST, J_LAST, J_FILL, J_CAP);
+        } else if (!strncmp(m, "JRN GET ", 8)) {
+            journal_get(m + 8);
+        } else if (!strcmp(m, "ETAT ?")) {
+            static const char *etat[] = {"version 0.15.0", "compile Dec 25 2026 12:00:00", "heure 2026-12-25 14:03:22",
+                                         "marche 86400", "reset mise sous tension", "source DAB+", "ecoute FRANCE INTER",
+                                         "volume 12", "tuner présent (version 10)", "telephone aucun",
+                                         "enceinte Enceinte \"du salon\"", "tas 61234", "tas_min 40210", "sons 3/8",
+                                         "liaison 123456 paquets, 2 erreurs", "mem_ext présente", "traces 812 lignes, 0 perdues"};
+            for (unsigned i = 0; i < sizeof etat / sizeof etat[0]; i++) {
+                answer("ETAT = %s", etat[i]);
+                if (i % 8 == 7)
+                    vTaskDelay(pdMS_TO_TICKS(100));     /* la file de la radio : huit messages par échange lent */
+            }
+            answer("ETAT FIN %u", (unsigned)(sizeof etat / sizeof etat[0]));
         } else if (!strncmp(m, "SON DEL ", 8)) {
             int i = atoi(m + 8);
             if (i >= 0 && i < SLOTS) {
@@ -179,6 +265,8 @@ static char ip[16], rf_key[64];
 static SemaphoreHandle_t have_ip;
 static int holds;
 bool bt_started(void) { return true; }
+bool bt_is_on(void) { return true; }
+uint32_t replay_net_hold_left(void) { return 14u * 60000u; }
 const char *board_codec_state(void) { return ""; }
 const char *net_ip(void) { return ip; }
 const char *net_ssid(void) { return "QEMU"; }
@@ -190,7 +278,27 @@ void net_announce_old(void) {}
 void replay_net_watch(void) {}
 void replay_net_used(void) {}
 void replay_net_hold(uint32_t ms) { holds++; }
-bool replay_key_set(const char *k) { strlcpy(rf_key, k, sizeof rf_key); return true; }
+bool replay_key_set(const char *k)
+{
+    /* Trois clés qui commandent le banc. La dernière arrête le module sur une erreur, dans la tâche du
+     * serveur : au démarrage suivant, ses traces doivent dire où et pourquoi. */
+    if (!strcmp(k, "radio-muette-1"))
+        radio_mute = true;
+    else if (!strcmp(k, "radio-revient-1"))
+        radio_mute = false;
+    else if (!strcmp(k, "plantage-du-banc")) {
+        ESP_LOGW("banc", "plantage demandé par l'essai");
+        /* QEMU ne remet pas à zéro le temporisateur d'esp_timer au redémarrage qui suit un arrêt sur
+         * erreur : son interruption, restée levée, arrêterait le démarrage suivant avant app_main. La
+         * vraie puce le remet à zéro. On le coupe donc ici, juste avant l'arrêt. */
+        REG_WRITE(TIMG_LACTCONFIG_REG(0), 0);
+        REG_WRITE(TIMG_INT_ENA_TIMERS_REG(0), 0);
+        REG_WRITE(TIMG_INT_CLR_TIMERS_REG(0), 0xF);
+        *(volatile int *)4 = 1;
+    }
+    strlcpy(rf_key, k, sizeof rf_key);
+    return true;
+}
 void replay_key_check(void) {}
 const char *replay_key_text(void) { return rf_key[0] ? "enregistrée" : "absente"; }
 void majnet_prove(void) {}
@@ -224,6 +332,8 @@ static void network(void)
 
 void app_main(void)
 {
+    traces_init();
+    ESP_LOGI("banc", "banc de la page de configuration : traces du module");
     have_ip = xSemaphoreCreateBinary();
     to_radio = xQueueCreate(16, BL_MSG_MAX);
     nvs_flash_init();

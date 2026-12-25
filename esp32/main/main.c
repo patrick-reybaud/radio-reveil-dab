@@ -31,6 +31,7 @@
 #include "net.h"
 #include "nvs_flash.h"
 #include "replay.h"
+#include "traces.h"
 #include "update.h"
 #include "wifi.h"
 #include "sdkconfig.h"
@@ -132,6 +133,7 @@ static bool nvs_start(void)
 
 void app_main(void)
 {
+    traces_init();              /* avant la première trace : elles vont toutes au journal du poste */
     ESP_LOGI(TAG, "modem Bluetooth du radio-réveil, version %s", esp_app_get_description()->version);
     board_codec_sleep();        /* le codec audio de la carte ne sert pas : éteint tout de suite */
     bool nvs = nvs_start();
@@ -162,6 +164,10 @@ void app_main(void)
     char cmd[BL_MSG_MAX + 1];
     for (;;) {
         link_wait_command(cmd);
+        /* Réponses de la radio à la page au sujet du journal : elles ne s'y écrivent pas, chaque
+         * lecture y ajouterait des lignes */
+        if (traces_command(cmd))
+            continue;
         /* un mot de passe ou une clé ne sont pas écrits dans les traces */
         ESP_LOGI(TAG, "commande : %s", !strncmp(cmd, "WSET ", 5) ? "WSET ..." : !strncmp(cmd, "RP KEY ", 7) ? "RP KEY ..."
                                        : !strncmp(cmd, "UPDATE ON ", 10) ? "UPDATE ON ..." : cmd);

@@ -1,6 +1,7 @@
 /* Gestionnaires d'exceptions et d'interruptions */
 #include <stdio.h>
 
+#include "log.h"
 #include "main.h"
 
 
@@ -11,15 +12,17 @@ void NMI_Handler(void)
     storage_fault();    /* ne revient pas si la faute vient de la lecture des réglages */
 }
 
-/* Affiche le contexte de la faute sur la console puis s'arrête (LED rouge). */
+/* Note le contexte de la faute, sur la console et dans le journal, puis redémarre (Error_Handler).
+ * `pc` est l'adresse de l'instruction fautive, `lr` celle d'où venait l'appel : à chercher dans le
+ * fichier .map ou .elf de cette version. */
 void hard_fault_report(uint32_t *sp)
 {
     /* Mot de flash à moitié écrit dans le journal des réglages : noté, puis redémarrage. À faire
      * avant tout le reste, sans quoi la carte redémarrerait sans fin sur la même lecture. */
     storage_fault();
-    printf("\nHARDFAULT pc=%08lx lr=%08lx psr=%08lx cfsr=%08lx hfsr=%08lx mmfar=%08lx bfar=%08lx\n",
-           (unsigned long)sp[6], (unsigned long)sp[5], (unsigned long)sp[7], (unsigned long)SCB->CFSR,
-           (unsigned long)SCB->HFSR, (unsigned long)SCB->MMFAR, (unsigned long)SCB->BFAR);
+    LOGE("faute", "arrêt sur faute : pc=%08lx lr=%08lx psr=%08lx cfsr=%08lx hfsr=%08lx mmfar=%08lx bfar=%08lx",
+         (unsigned long)sp[6], (unsigned long)sp[5], (unsigned long)sp[7], (unsigned long)SCB->CFSR,
+         (unsigned long)SCB->HFSR, (unsigned long)SCB->MMFAR, (unsigned long)SCB->BFAR);
     Error_Handler();
 }
 

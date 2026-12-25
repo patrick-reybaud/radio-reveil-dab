@@ -121,7 +121,7 @@ bool slide_get(const uint16_t **px, uint16_t *w, uint16_t *h)
         if (ok)
             have_img = true;
         else
-            LOG("slide", "image %s illisible (%u octets)", raw_png ? "PNG" : "JPEG", (unsigned)raw_len);
+            LOGW("slide", "image %s illisible (%u octets)", raw_png ? "PNG" : "JPEG", (unsigned)raw_len);
     }
     if (!have_img)
         return false;

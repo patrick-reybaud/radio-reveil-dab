@@ -225,7 +225,7 @@ static void init_once(void)
     uint32_t mark = HAL_RTCEx_BKUPRead(&hrtc, GUARD_REG);
     if (mark % WORD == 0 && (in_sector(mark, sector_base(SECTOR_A)) || in_sector(mark, sector_base(SECTOR_B)))) {
         bad_addr = mark;
-        LOG("store", "journal illisible à partir de %08lx (écriture coupée) : il sera recopié", (unsigned long)mark);
+        LOGW("store", "journal illisible à partir de %08lx (écriture coupée) : il sera recopié", (unsigned long)mark);
     }
     uint32_t ga, gb;
     uint32_t oa = scan_sector(sector_base(SECTOR_A), &ga);
@@ -294,7 +294,7 @@ bool storage_write(store_key_t key, const void *buf, size_t len)
     if (!ok) {
         uint32_t old = active_base;
         ok = compact((uint16_t)key) && append(active_base, &write_off, key, buf, (uint16_t)len, generation);
-        LOG("store", "compactage %s", ok ? "ok" : "ERREUR");
+        log_write(ok ? LOG_INFO : LOG_ERROR, "store", "compactage %s", ok ? "ok" : "ERREUR");
         /* L'ancien secteur garde un mot illisible : l'effacer maintenant que tout est recopié,
          * sinon sa relecture lèverait de nouveau la faute après une coupure de courant */
         if (ok && bad_addr && in_sector(bad_addr, old))

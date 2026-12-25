@@ -50,7 +50,7 @@ static int xfer(const uint8_t *cmd, uint16_t len, uint16_t reply_len, uint32_t t
         /* Réponse tardive d'une commande précédente : on relit une fois */
         n = c100_xfer(cmd, len, reply, size, timeout);
         if (n < 1 || reply[0] != (cmd[0] | 0x80)) {
-            LOG("c100", "réponse invalide à 0x%02x : %02x %02x %02x %02x", cmd[0], reply[0], reply[1], reply[2],
+            LOGW("c100", "réponse invalide à 0x%02x : %02x %02x %02x %02x", cmd[0], reply[0], reply[1], reply[2],
                 reply[3]);
             return -1;
         }

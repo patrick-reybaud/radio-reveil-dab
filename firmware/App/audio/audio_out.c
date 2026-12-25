@@ -378,7 +378,7 @@ bool audio_out_init(void)
     i2c_bus_lock();
     bool ok = start();
     i2c_bus_unlock();
-    LOG("audio", "WM8994 %s, %lu Hz", ok ? "ok" : "ERREUR", (unsigned long)rate);
+    log_write(ok ? LOG_INFO : LOG_ERROR, "audio", "WM8994 %s, %lu Hz", ok ? "ok" : "ERREUR", (unsigned long)rate);
     return ok;
 }
 

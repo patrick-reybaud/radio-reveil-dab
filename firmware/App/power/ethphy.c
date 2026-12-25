@@ -135,7 +135,7 @@ bool ethphy_sleep(void)
             phy = a;
     bool asleep = false;
     if (phy < 0) {
-        LOG("eth", "circuit Ethernet muet : ponts SB8 et SB21 d'origine ? laissé tel quel");
+        LOGW("eth", "circuit Ethernet muet : ponts SB8 et SB21 d'origine ? laissé tel quel");
     } else {
         read_reg((uint8_t)phy, REG_ID2, &id2);
         write_reg((uint8_t)phy, REG_CONTROL, CONTROL_POWER_DOWN);

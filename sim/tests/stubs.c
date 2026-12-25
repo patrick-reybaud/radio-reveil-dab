@@ -142,3 +142,6 @@ uint8_t sons_take_deleted(void) { uint8_t d = fake_sons_deleted; fake_sons_delet
 void radio_overlay(uint8_t tone, uint32_t ms, uint8_t volume) { (void)tone; (void)volume; fake_overlay = ms != 0; }
 void radio_sync_time(void) { fake_sync_calls++; }
 bool radio_get_slide(const uint16_t **p, uint16_t *w, uint16_t *h) { (void)p; (void)w; (void)h; return false; }
+
+/* traces des fichiers de logique (stubs/log.h) : muettes dans les essais */
+bool sim_verbose;

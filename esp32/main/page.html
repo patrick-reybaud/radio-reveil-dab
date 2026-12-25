@@ -1,88 +1,307 @@
 <!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light"><link rel="icon" href="data:,">
 <title>Tuner 1975 · configuration</title>
 <style>
-body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:0 auto;padding:20px;background:#111;color:#eee}
-h1{font-size:1.4rem}h2{font-size:1.05rem;margin:1.6rem 0 .4rem;border-top:1px solid #444;padding-top:1rem}
-input,button{font:inherit;padding:.45rem .6rem;border-radius:8px;border:1px solid #666;background:#222;color:#eee}
-input[type=text],input[type=password]{width:100%;box-sizing:border-box;margin:.2rem 0 .6rem}
-button{cursor:pointer;background:#2a5;border-color:#2a5;color:#fff}button:disabled{background:#444;border-color:#444;cursor:default}
-button.r{background:#633;border-color:#633}button.p{padding:.25rem .6rem;font-size:.9rem}
-progress{width:100%;height:1rem}.s{color:#aaa;font-size:.9rem}#etat{white-space:pre-line}
-#zone{display:block;border:2px dashed #666;border-radius:12px;padding:1.4rem 1rem;text-align:center;margin:.6rem 0;cursor:pointer}
-#zone.d{border-color:#fb2;background:#221c0c}#zone input{display:none}
-#liste{list-style:none;padding:0;margin:.6rem 0}#liste li{display:flex;align-items:center;gap:.6rem;padding:.45rem 0;border-bottom:1px solid #2a2a2a}
-#liste .n{flex:1;overflow-wrap:anywhere}#liste .t{color:#aaa;font-size:.9rem;white-space:nowrap}
+:root{--fond:#101216;--carte:#181b22;--creux:#0b0d11;--trait:#2c313c;--texte:#e7e9ee;--doux:#9ca4b3;--accent:#f0a732;--sur:#1c1300;--voile:rgba(240,167,50,.13);
+--ok:#4cc26a;--al:#e3b341;--er:#ff6f66;--inf:#6cb0ff;--mod:#c79bff;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+@media (prefers-color-scheme:light){:root{--fond:#f2f3f6;--carte:#fff;--creux:#f8f9fb;--trait:#d3d8e0;--texte:#1a1d24;--doux:#596271;--accent:#955600;--sur:#fff;--voile:rgba(149,86,0,.1);
+--ok:#1a7f37;--al:#7d5800;--er:#c62828;--inf:#0b5cad;--mod:#6a3fbf}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--fond);color:var(--texte)}
+a{color:var(--accent)}code{font-family:var(--mono);font-size:.92em}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.app{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+aside{background:var(--carte);border-right:1px solid var(--trait);padding:22px 14px 16px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:18px}
+.marque{padding:0 10px;display:flex;flex-direction:column}.marque b{font-size:1.25rem;letter-spacing:.02em}.marque span{color:var(--doux);font-size:.85rem}
+nav{display:flex;flex-direction:column;gap:2px}
+nav a{display:flex;align-items:center;gap:11px;min-height:42px;padding:0 12px;border-radius:8px;color:var(--doux);text-decoration:none;white-space:nowrap}
+nav a:hover{color:var(--texte);background:var(--voile)}
+nav a[aria-current]{color:var(--texte);background:var(--voile);box-shadow:inset 3px 0 0 var(--accent);font-weight:600}
+nav svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.pied{margin-top:auto;padding:0 10px;color:var(--doux);font-size:.85rem;display:flex;flex-direction:column;gap:6px}
+main{padding:26px 30px 56px;max-width:1240px;min-width:0}
+h1{font-size:1.5rem;margin:0 0 4px}h2{font-size:1.02rem;margin:0 0 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}h3{font-size:.95rem;margin:0 0 4px}
+.chapo{color:var(--doux);margin:0 0 18px;max-width:70ch}
+.carte{background:var(--carte);border:1px solid var(--trait);border-radius:10px;padding:16px 18px;margin:0 0 16px}
+.grille{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin:0 0 16px}.grille .carte{margin:0}
+.colonnes{columns:3 320px;column-gap:16px}.colonnes .carte{break-inside:avoid}
+.note{color:var(--doux);font-size:.9rem;margin:8px 0}.carte>:last-child{margin-bottom:0}
+dl.kv{display:grid;grid-template-columns:minmax(118px,42%) 1fr;gap:7px 14px;margin:0}dl.kv dt{color:var(--doux)}dl.kv dd{margin:0;overflow-wrap:anywhere}
+.pastilles{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 18px}
+.p{display:inline-flex;align-items:center;gap:8px;padding:4px 11px;border:1px solid var(--trait);border-radius:16px;font-size:.88rem;font-weight:400;background:var(--carte);color:var(--texte)}
+.p i{width:8px;height:8px;border-radius:50%;background:var(--doux);flex:none}.p.ok i{background:var(--ok)}.p.al i{background:var(--al)}.p.er i{background:var(--er)}
+.p.al{border-color:var(--al)}.p.er{border-color:var(--er)}
+.bandeau{border:1px solid var(--er);border-left-width:4px;border-radius:8px;padding:10px 14px;margin:0 0 16px;background:var(--carte);white-space:pre-line}
+.bandeau.al{border-color:var(--al)}
+label{display:block;font-size:.9rem;color:var(--doux);margin:10px 0 4px}
+input[type=text],input[type=password],input[type=search]{font:inherit;width:100%;min-height:42px;padding:0 12px;border-radius:8px;border:1px solid var(--trait);background:var(--creux);color:var(--texte)}
+input[type=file]{font:inherit;max-width:100%;color:var(--doux);margin:6px 0}
+button,.b{font:inherit;display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 16px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--sur);font-weight:600;cursor:pointer;text-decoration:none}
+.b2{background:transparent;color:var(--texte);border-color:var(--trait);font-weight:400}.b2:hover{border-color:var(--accent)}
+.br{background:transparent;color:var(--er);border-color:var(--er);font-weight:400}
+.pt{min-height:36px;padding:0 12px;font-size:.9rem}
+button:disabled{opacity:.45;cursor:default}
+.rang{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.rang .pousse{flex:1 1 220px;min-width:0}
+progress{width:100%;height:8px;accent-color:var(--accent);margin:10px 0 0}
+.msg{margin:10px 0 0;white-space:pre-line}.msg:empty{margin:0}
 .off{opacity:.5}
+.zone{display:block;border:2px dashed var(--trait);border-radius:10px;padding:28px 16px;text-align:center;cursor:pointer;color:var(--texte);font-size:1rem;margin:0}
+.zone small{display:block;color:var(--doux);margin-top:4px}.zone.d{border-color:var(--accent);background:var(--voile)}.zone input{display:none}
+.liste{list-style:none;padding:0;margin:0}.liste li{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--trait)}.liste li:first-child{border-top:0}
+.liste .n{flex:1;overflow-wrap:anywhere}.liste .t{color:var(--doux);font-size:.9rem;white-space:nowrap}
+.compte{color:var(--doux);font-weight:400;font-size:.9rem}
+.deux{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px;margin-top:14px}
+.sig{display:inline-flex;align-items:flex-end;gap:2px;height:13px;margin-right:8px;vertical-align:-1px}.sig i{width:4px;background:var(--trait);border-radius:1px}
+.sig i:nth-child(1){height:4px}.sig i:nth-child(2){height:7px}.sig i:nth-child(3){height:10px}.sig i:nth-child(4){height:13px}.sig i.a{background:var(--ok)}
+/* journal */
+.seg{display:inline-flex;border:1px solid var(--trait);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:transparent;color:var(--doux);font-weight:400;min-height:40px}.seg button[aria-pressed=true]{background:var(--voile);color:var(--texte);font-weight:600}
+.bascule{display:inline-flex;align-items:center;gap:10px;min-height:40px;margin:0;color:var(--texte);cursor:pointer;font-size:1rem}
+.bascule input{appearance:none;-webkit-appearance:none;width:42px;height:24px;border-radius:12px;background:var(--trait);position:relative;margin:0;cursor:pointer;flex:none}
+.bascule input::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--texte)}
+.bascule input:checked{background:var(--accent)}.bascule input:checked::after{left:21px;background:var(--sur)}
+.etq{color:var(--doux);font-size:.9rem;margin-right:2px}.etq:not(:first-child){margin-left:10px}
+.puce{display:inline-flex;align-items:center;gap:7px;min-height:40px;padding:0 13px;border:1px solid var(--trait);border-radius:20px;cursor:pointer;color:var(--doux);margin:0;font-size:.92rem;user-select:none;-webkit-user-select:none}
+.puce input{position:absolute;opacity:0;width:1px;height:1px}.puce i{width:8px;height:8px;border-radius:50%;background:currentColor;opacity:.5}
+.puce.on{color:var(--texte);border-color:var(--accent);background:var(--voile)}.puce.on i{opacity:1}.puce:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.puce.on.fR i{background:var(--inf)}.puce.on.fM i{background:var(--mod)}.puce.on.fE i{background:var(--er)}.puce.on.fW i{background:var(--al)}.puce.on.fI i{background:var(--doux)}
+/* sur un écran large, la visionneuse prend toute la hauteur qui reste */
+#s-journal{display:flex;flex-direction:column;height:calc(100vh - 82px);min-height:640px}#s-journal .carte,#s-journal .bandeau{margin-bottom:12px}
+.cadre{position:relative;flex:1;min-height:0;display:flex}
+.jr{flex:1;font:12.5px/1.5 var(--mono);background:var(--creux);border:1px solid var(--trait);border-radius:10px;overflow:auto;padding:6px 0;overscroll-behavior:contain}
+.l{display:flex;gap:9px;padding:0 12px;border-left:3px solid transparent}.l:hover{background:var(--voile)}
+.l .h{color:var(--doux);white-space:nowrap}.l .s,.l .n{flex:none;width:1ch;font-weight:700}.l .s.R{color:var(--inf)}.l .s.M{color:var(--mod)}.l .n{color:var(--doux)}
+.l .t{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}.l .g{color:var(--doux)}
+.l.E{border-left-color:var(--er)}.l.E .t,.l.E .n{color:var(--er)}.l.W{border-left-color:var(--al)}.l.W .t,.l.W .n{color:var(--al)}
+.l.E .g,.l.W .g{color:inherit;opacity:.75}.l.X{color:var(--doux);font-style:italic}
+.jour{padding:8px 15px 2px;color:var(--doux);font:600 12px/1.4 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.05em}
+.rien{padding:26px 16px;color:var(--doux);font:15px/1.5 system-ui,sans-serif;text-align:center}
+.jr .plus{display:flex;margin:6px auto 8px;font:14px/1.3 system-ui,sans-serif}
+mark{background:var(--accent);color:var(--sur);border-radius:2px}
+.bas{position:absolute;right:16px;bottom:14px;min-height:38px;box-shadow:0 2px 10px rgba(0,0,0,.4)}
+@media(max-width:899px){.app{display:block}
+aside{position:sticky;top:0;z-index:5;height:auto;padding:10px 12px 0;gap:6px;border-right:0;border-bottom:1px solid var(--trait)}
+.marque{flex-direction:row;align-items:baseline;gap:10px;padding:0 4px}.marque b{font-size:1.1rem}
+nav{flex-direction:row;overflow-x:auto;gap:2px;scrollbar-width:none}nav::-webkit-scrollbar{display:none}
+nav a{border-radius:8px 8px 0 0;padding:0 12px;gap:7px;flex:none}nav a[aria-current]{box-shadow:inset 0 -3px 0 var(--accent)}
+.pied{position:absolute;top:10px;right:12px;margin:0;padding:0}.pied div{display:none}.pied .p{border:0;background:none;padding:2px 0}
+main{padding:18px 14px 48px}h1{font-size:1.3rem}
+nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{display:block}.jr{height:72vh;font-size:11.5px}.l{gap:6px;padding:0 8px}.l .ms{display:none}.rang input.pousse{flex-basis:100%}.etq{display:none}.carte{padding:14px}button,.b{padding:0 12px}}
 </style></head><body>
-<h1>Tuner 1975 · configuration</h1>
-<p class="s" id="etat">Lecture de l'état…</p>
+<div class="app">
+<aside>
+ <div class="marque"><b>Tuner 1975</b><span>Configuration</span></div>
+ <nav aria-label="Sections">
+  <a id="n-etat" href="#etat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg>État</a>
+  <a id="n-sonneries" href="#sonneries"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0112 0v5l2 2H4zM10 21h4"/></svg>Sonneries</a>
+  <a id="n-radio-france" href="#radio-france"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/></svg>Radio France</a>
+  <a id="n-journal" href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Journal</a>
+  <a id="n-mise-a-jour" href="#mise-a-jour"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Mise à jour</a>
+ </nav>
+ <div class="pied"><span class="p" id="p-page"><i></i><span>Connexion…</span></span><div id="pied-v"></div><div id="pied-ip"></div></div>
+</aside>
+<main>
+<div id="bandeau" class="bandeau" role="alert" hidden></div>
+<div id="activite" class="carte" hidden><h2>Fichier en cours de réception</h2><div id="act-t"></div><progress id="act-b" value="0" max="1"></progress></div>
 
-<h2>Musiques du réveil et du minuteur</h2>
-<p class="s" id="regle">Des fichiers MP3, à faire sonner à la place des sonneries du poste.</p>
-<label id="zone">Déposez ici vos fichiers MP3, ou touchez pour les choisir<input type="file" id="f-son" accept=".mp3,audio/mpeg" multiple></label>
-<p><progress id="barre-son" value="0" max="1"></progress></p>
-<p id="msg-son"></p>
-<ul id="liste"></ul>
-<p class="s">Sur le poste : Réveils, un réveil, « Sonnerie » ; pour le minuteur, Réglages, onglet Son. Le fichier reprend au début quand il finit. Pendant un envoi, le poste doit rester allumé ; une écoute par le Wi-Fi ou depuis un téléphone peut se couper un moment, le DAB+ continue.</p>
+<section id="s-etat" aria-labelledby="t-etat">
+ <h1 id="t-etat">État</h1>
+ <p class="chapo">Le poste, son module sans fil et leur réseau, en un coup d'œil.</p>
+ <div class="pastilles" id="pastilles"><span class="p"><i></i>Lecture de l'état…</span></div>
+ <div class="colonnes">
+  <div class="carte"><h2>Poste</h2><dl class="kv" id="kv-poste"></dl><p class="note" id="note-poste" hidden></p></div>
+  <div class="carte"><h2>Module</h2><dl class="kv" id="kv-module"></dl><p class="note" id="note-module" hidden></p></div>
+  <div class="carte"><h2>Réseau</h2><dl class="kv" id="kv-reseau"></dl><p class="note" id="note-reseau" hidden></p></div>
+  <div class="carte"><h2>Journal</h2><dl class="kv" id="kv-journal"></dl><p class="note" id="note-journal" hidden></p><p><a class="b b2" href="#journal">Ouvrir le journal</a></p></div>
+ </div>
+</section>
 
-<h2>Clé Radio France, pour le replay</h2>
-<p class="s">Clé de l'Open API de Radio France (developers.radiofrance.fr), à coller ici. Elle est gardée dans le module et n'est jamais réaffichée. État : <span id="rf">…</span>.</p>
-<label>Clé<input type="password" id="rfcle" autocomplete="off" spellcheck="false"></label>
-<button onclick="rpkey(false)">Enregistrer la clé</button> <button class="r" onclick="rpkey(true)">Effacer la clé</button>
-<p id="msg2"></p>
+<section id="s-sonneries" aria-labelledby="t-sonneries" hidden>
+ <h1 id="t-sonneries">Sonneries</h1>
+ <p class="chapo" id="regle">Des fichiers MP3, à faire sonner pour le réveil ou le minuteur à la place des sonneries du poste.</p>
+ <div class="carte">
+  <label id="zone" class="zone">Déposez ici vos fichiers MP3, ou touchez pour les choisir<small id="zone-s">MP3 seulement</small><input type="file" id="f-son" accept=".mp3,audio/mpeg" multiple></label>
+  <progress id="barre-son" value="0" max="1" hidden></progress>
+  <p id="msg-son" class="msg" role="status" aria-live="polite"></p>
+ </div>
+ <div class="carte"><h2>Dans le poste <span class="compte" id="places"></span></h2>
+  <ul id="liste" class="liste"></ul><p class="note" id="vide" hidden>Aucune musique dans le poste pour l'instant.</p></div>
+ <p class="note">Sur le poste : Réveils, un réveil, « Sonnerie » ; pour le minuteur, Réglages, onglet Son. Le fichier reprend au début quand il finit. Pendant un envoi, le poste doit rester allumé ; une écoute par le Wi-Fi ou depuis un téléphone peut se couper un moment, le DAB+ continue.</p>
+</section>
 
-<h2>Mise à jour du poste, en secours</h2>
-<p class="s">Le poste se met à jour tout seul depuis GitHub : Réglages, onglet Infos. Envoyer un fichier d'ici reste possible, une fois la « mise à jour sans fil » lancée sur le poste, au même onglet : son écran affiche alors la clé à donner ci-dessous.</p>
-<div id="maj">
-<label>Clé de la session, affichée sur l'écran de la radio<input type="text" id="cle" inputmode="numeric" autocomplete="off"></label>
-<p class="s">Radio : fichier <code>radio_reveil.bin</code>. Elle le vérifie, redémarre et l'installe en une vingtaine de secondes, écran éteint.</p>
-<input type="file" id="f-radio" accept=".bin"> <button onclick="envoyer('radio')">Envoyer à la radio</button>
-<p class="s">Module (ESP32) : fichier <code>bt_modem.bin</code>. Il redémarre sur la nouvelle version, à l'essai : il la confirme en retrouvant GitHub, ou cette page en le retrouvant, si elle reste ouverte. Sans l'un ni l'autre, l'ancienne version revient.</p>
-<input type="file" id="f-esp32" accept=".bin"> <button onclick="envoyer('esp32')">Envoyer au module</button>
-<p><progress id="barre" value="0" max="1"></progress></p>
-<p id="msg"></p>
-</div>
+<section id="s-radio-france" aria-labelledby="t-rf" hidden>
+ <h1 id="t-rf">Radio France</h1>
+ <p class="chapo">Le replay des émissions de Radio France passe par son Open API, qui demande une clé personnelle.</p>
+ <div class="carte"><h2>Clé de l'Open API <span class="p" id="p-rf"><i></i><span>…</span></span></h2>
+  <p class="note">La clé s'obtient sur developers.radiofrance.fr. Collée ici, elle est gardée dans le module et n'est jamais réaffichée.</p>
+  <label for="rfcle">Clé</label><input type="password" id="rfcle" autocomplete="off" spellcheck="false">
+  <div class="rang"><button class="v" id="b-rf">Enregistrer la clé</button><button class="br v" id="b-rf-x">Effacer la clé</button></div>
+  <p id="msg-rf" class="msg" role="status" aria-live="polite"></p></div>
+</section>
 
-<p class="s">Le réseau Wi-Fi se choisit sur l'écran de la radio : Réglages, onglet Wi-Fi. L'adresse de cette page y est affichée.</p>
+<section id="s-journal" aria-labelledby="t-journal" hidden>
+ <h1 id="t-journal">Journal</h1>
+ <p class="chapo">Les traces de la radio (R) et du module (M), gardées dans la mémoire du poste. Quand elle est pleine, les plus anciennes s'effacent.</p>
+ <div class="carte">
+  <div class="rang"><div class="seg" role="group" aria-label="Vue"><button id="v-poste" aria-pressed="true">Journal du poste</button><button id="v-module" aria-pressed="false">Direct du module</button></div>
+   <span class="pousse"></span><label class="bascule"><input type="checkbox" id="j-suivi" checked>Suivi en direct</label></div>
+  <div class="rang"><span class="etq">Source</span><label class="puce fR"><input type="checkbox" data-f="R" checked><i></i>Radio</label><label class="puce fM"><input type="checkbox" data-f="M" checked><i></i>Module</label>
+   <span class="etq">Niveau</span><label class="puce fE"><input type="checkbox" data-f="E" checked><i></i>Erreurs</label><label class="puce fW"><input type="checkbox" data-f="W" checked><i></i>Avertissements</label><label class="puce fI"><input type="checkbox" data-f="I" checked><i></i>Infos</label></div>
+  <div class="rang"><input class="pousse" type="search" id="j-q" placeholder="Rechercher dans le journal" aria-label="Rechercher dans le journal" autocomplete="off" spellcheck="false">
+   <button class="b2 w" id="j-ancien">Charger plus ancien</button><button class="b2" id="j-copier">Copier</button><button class="w" id="j-tele">Télécharger</button></div>
+  <progress id="j-barre" value="0" max="1" hidden></progress>
+  <p id="j-msg" class="msg note" role="status" aria-live="polite"></p>
+ </div>
+ <p id="j-note" class="bandeau al" hidden></p>
+ <div class="cadre"><div id="jr" class="jr" tabindex="0" role="region" aria-label="Lignes du journal"><div class="rien">Lecture du journal…</div></div>
+  <button id="j-bas" class="bas pt" hidden>Dernières lignes</button></div>
+ <p id="j-compte" class="note"></p>
+</section>
+
+<section id="s-mise-a-jour" aria-labelledby="t-maj" hidden>
+ <h1 id="t-maj">Mise à jour</h1>
+ <p class="chapo">Les micrologiciels en place, et de quoi en envoyer un à la main si la mise à jour automatique ne suffit pas.</p>
+ <div class="grille">
+  <div class="carte"><h2>Versions en place</h2><dl class="kv" id="kv-versions"></dl></div>
+  <div class="carte"><h2>Mise à jour automatique</h2><p>Le poste cherche lui-même ses mises à jour sur GitHub, en veille, vérifie leur signature et les installe. Pour chercher tout de suite : sur le poste, Réglages, onglet Infos.</p></div>
+ </div>
+ <div class="carte"><h2>Envoi manuel, en secours <span class="p" id="p-maj"><i></i><span>…</span></span></h2>
+  <p class="note" id="note-maj">Envoyer un fichier d'ici demande de lancer d'abord la « mise à jour sans fil » sur le poste : Réglages, onglet Infos. Son écran affiche alors la clé à saisir ci-dessous.</p>
+  <label for="cle">Clé de la session, affichée sur l'écran de la radio</label><input type="text" id="cle" inputmode="numeric" autocomplete="off">
+  <div id="maj" class="deux">
+   <div><h3>Radio</h3><p class="note">Fichier <code>radio_reveil.bin</code>. Elle le vérifie, redémarre et l'installe en une vingtaine de secondes, écran éteint.</p>
+    <input type="file" id="f-radio" accept=".bin" aria-label="Fichier pour la radio"><div class="rang"><button class="m" id="b-radio">Envoyer à la radio</button></div></div>
+   <div><h3>Module</h3><p class="note">Fichier <code>bt_modem.bin</code>. Il redémarre sur la nouvelle version, à l'essai : il la confirme en retrouvant GitHub, ou cette page en le retrouvant, si elle reste ouverte. Sinon l'ancienne version revient.</p>
+    <input type="file" id="f-esp32" accept=".bin" aria-label="Fichier pour le module"><div class="rang"><button class="m" id="b-esp32">Envoyer au module</button></div></div>
+  </div>
+  <progress id="barre" value="0" max="1" hidden></progress>
+  <p id="msg" class="msg" role="status" aria-live="polite"></p></div>
+ <p class="note">Le réseau Wi-Fi se choisit sur l'écran de la radio : Réglages, onglet Wi-Fi. L'adresse de cette page y est affichée.</p>
+</section>
+</main></div>
 <script>
 const $=i=>document.getElementById(i);
+const creer=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
 const cle=()=>$('cle').value.trim();
-// Sons et clé Radio France : sans clé de session. Cet en-tête dit au module que la demande vient de sa page.
+// Hors micrologiciels, tout se fait sans clé de session. Cet en-tête dit au module que la demande vient de sa page.
 const H={'X-Tuner':'1'};
-function dire(t){$('msg').textContent=t}
-function dire2(t){$('msg2').textContent=t}
-function dire3(t){$('msg-son').textContent=t}
-let envoi=false,maj=false,sons=null,confirme=-1;
-function boutons(){document.querySelectorAll('button').forEach(b=>b.disabled=envoi||(b.closest('#maj')&&!maj));
- $('maj').className=maj?'':'off';$('zone').className=envoi||!sons||!sons.ok?'off':''}
-// La page envoie la clé avec chaque lecture de l'état : c'est ce qui confirme une version du module
-// à l'essai. Le serveur ne traite qu'une requête à la fois : pas de lecture pendant un envoi.
-async function etat(){if(envoi)return;try{
- const r=await fetch('/status',cle()?{headers:{'X-Update-Key':cle()}}:{});const s=await r.json();
- let t='Module '+s.modem+' · radio '+(s.lien?'reliée':'non reliée')+(s.ip?' · réseau '+s.ssid+' : '+s.ip:'')+
-  (s.total&&s.fait<s.total?'\n'+s.quoi+' : '+Math.round(100*s.fait/s.total)+' %':'')+(s.msg?'\n'+s.msg:'');
- if(s.essai)t+=s.cle?'\nNouvelle version du module confirmée : elle est gardée.'
-  :'\nNouvelle version du module à l\'essai : entrez la clé de la session, plus bas, pour la confirmer, sinon l\'ancienne revient.';
- $('etat').textContent=t;$('rf').textContent=s.rf||'inconnu (module ancien)';maj=!!s.maj;boutons();
-}catch(e){$('etat').textContent='Module injoignable. S\'il redémarre, patientez quelques secondes ; '+
- 'sinon vérifiez que cet appareil est sur le même réseau Wi-Fi que la radio, que la radio est allumée, et l\'adresse affichée sur son écran.'}}
-setInterval(etat,3000);etat();
+const SECT={etat:'État',sonneries:'Sonneries','radio-france':'Radio France',journal:'Journal','mise-a-jour':'Mise à jour'};
+let section='etat',envoi=false,enTic=false,st=null,et=null,joignable=null,refus='',sons=null,confirme=-1;
+const du={status:0,etat:0,sons:0,jr:0};
 
-// ---- Sons
+// ---- Une requête à la fois : le serveur du module n'en traite qu'une. Tout passe par cette file,
+// et la réponse est lue en entier avant que la suivante parte.
+let file=Promise.resolve();
+function seul(f){const p=file.then(f,f);file=p.then(()=>{},()=>{});return p}
+function appel(url,o,genre,delai){return seul(async()=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),delai||8000);
+ try{const r=await fetch(url,{cache:'no-store',...o,signal:c.signal});
+  const corps=genre=='octets'?new Uint8Array(await r.arrayBuffer()):genre=='json'&&r.ok?await r.json():await r.text();
+  return{ok:r.ok,code:r.status,h:r.headers,corps}}
+ finally{clearTimeout(t)}})}
+
+// ---- Mise en forme
 const mo=n=>n<1048576?Math.max(1,Math.round(n/1024))+' Ko':(n/1048576).toFixed(1).replace('.',',')+' Mo';
-async function lister(){if(envoi)return;try{const r=await fetch('/sons',{headers:H});sons=await r.json()}catch(e){sons=null}afficher()}
-function afficher(){const l=$('liste');l.textContent='';boutons();
- if(!sons||!sons.ok){$('regle').textContent='Le poste ne répond pas pour les sons : il faut la version 0.14.0 de la radio, et qu\'elle soit allumée.';return}
- if(!sons.places){$('regle').textContent='La mémoire du poste ne répond pas : pas de sons.';return}
- $('regle').textContent='Des fichiers MP3, à faire sonner à la place des sonneries du poste : '+mo(sons.max).replace(',0','')+
-  ' au plus par fichier, '+sons.sons.length+' emplacement'+(sons.sons.length>1?'s':'')+' pris sur '+sons.places+'.';
- for(const s of sons.sons){const li=document.createElement('li'),n=document.createElement('span'),t=document.createElement('span'),b=document.createElement('button');
-  n.className='n';n.textContent='♪ '+s.nom;t.className='t';t.textContent=mo(s.octets);
-  b.className='r p';b.textContent=confirme==s.i?'Confirmer':'Supprimer';b.disabled=envoi;b.onclick=()=>supprimer(s.i);
-  li.append(n,t,b);l.append(li)}}
+const octets=n=>n<1024?n+' octets':mo(n);
+const deux=n=>String(n).padStart(2,'0');
+function duree(s){s=Math.max(0,Math.round(s));const j=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
+ return j?j+' j '+h+' h':h?h+' h '+deux(m)+' min':m?m+' min':s+' s'}
+const jour=d=>d.getFullYear()+'-'+deux(d.getMonth()+1)+'-'+deux(d.getDate());
+const heure=d=>deux(d.getHours())+':'+deux(d.getMinutes())+':'+deux(d.getSeconds())+'.'+String(d.getMilliseconds()).padStart(3,'0');
+function enClair(j,long){const m=/^(\d{4})-(\d\d)-(\d\d)$/.exec(j);if(!m)return j;
+ return new Date(+m[1],m[2]-1,+m[3]).toLocaleDateString('fr-FR',long?{weekday:'long',day:'numeric',month:'long',year:'numeric'}:{day:'numeric',month:'long',year:'numeric'})}
+function kv(id,rangs){const d=$(id);d.textContent='';for(const[k,v]of rangs){if(v==null||v==='')continue;const dd=creer('dd');
+ if(v instanceof Node)dd.append(v);else dd.textContent=v;d.append(creer('dt','',k),dd)}}
+function pastille(el,genre,texte){el.className='p'+(genre?' '+genre:'');el.lastChild.textContent=texte}
+function note(id,t){$(id).textContent=t||'';$(id).hidden=!t}
+
+// ---- Sections
+function aller(){let s=decodeURIComponent(location.hash.slice(1));if(!SECT[s])s='etat';section=s;
+ for(const n in SECT){$('s-'+n).hidden=n!=s;const a=$('n-'+n);if(n==s){a.setAttribute('aria-current','page');a.scrollIntoView({block:'nearest',inline:'nearest'})}else a.removeAttribute('aria-current')}
+ document.title=SECT[s]+' · Tuner 1975';du.etat=du.sons=du.jr=0;window.scrollTo(0,0)}
+window.addEventListener('hashchange',aller);
+
+// ---- État commun : /status, lu toutes les 3 s. La page y joint la clé de session dès qu'elle la connaît :
+// c'est cette lecture qui confirme une version du module à l'essai.
+async function lireStatus(){try{const k=cle(),r=await appel('/status',k?{headers:{'X-Update-Key':k}}:{},'json');
+  if(!r.ok)throw 0;st=r.corps;joignable=true}catch(e){joignable=false}peindre()}
+async function lireEtat(){try{const r=await appel('/etat',{headers:H},'json');
+  if(r.ok){et=r.corps;refus=''}else if(r.code==403)refus=r.corps;joignable=true}catch(e){joignable=false}peindre()}
+const QUOI={modem:'pour le module',radio:'pour la radio',son:'une sonnerie'};
+function peindre(){
+ // bandeau : ce qui empêche la page de servir
+ let b='',al=false;
+ if(joignable===false)b='Module injoignable. S\'il redémarre, patientez quelques secondes ; sinon vérifiez que cet appareil est sur le même réseau Wi-Fi que la radio, que la radio est allumée, et l\'adresse affichée sur son écran (Réglages, onglet Wi-Fi).';
+ else if(refus)b=refus;
+ else if(st&&st.essai&&!st.cle){al=true;b='Nouvelle version du module à l\'essai : saisissez la clé de la session (section Mise à jour) pour la confirmer, sinon l\'ancienne version reviendra.'}
+ $('bandeau').textContent=b;$('bandeau').hidden=!b;$('bandeau').className='bandeau'+(al?' al':'');
+ pastille($('p-page'),joignable===false?'er':joignable?'ok':'',joignable===false?'Injoignable':joignable?'En ligne':'Connexion…');
+ if(!st)return;
+ const m=et&&et.module,p=et&&et.poste,maj=!!st.maj;
+ $('pied-v').textContent='Radio '+(p&&p.version||'—')+' · Module '+st.modem;$('pied-ip').textContent=st.ip||'';
+ // fichier en cours de réception, par cette page ou par une autre
+ const act=st.total>0&&st.fait<st.total;$('activite').hidden=!act||envoi;
+ if(act){$('act-t').textContent='Fichier '+(QUOI[st.quoi]||st.quoi)+' : '+Math.round(100*st.fait/st.total)+' % de '+mo(st.total);$('act-b').max=st.total;$('act-b').value=st.fait}
+ // clé Radio France
+ const rf=st.rf||'inconnu';pastille($('p-rf'),/accept/i.test(rf)?'ok':/refus/i.test(rf)?'er':/absente|inconnu/i.test(rf)?'':'al',rf);
+ // mise à jour
+ pastille($('p-maj'),maj?'ok':'',maj?'Mode mise à jour lancé':'Mode mise à jour arrêté');
+ note('note-maj',maj?(st.essai?(st.cle?'Nouvelle version du module confirmée : elle est gardée.':'Nouvelle version du module à l\'essai : saisissez la clé de la session pour la confirmer.'):'Le poste est en mode mise à jour : saisissez la clé affichée sur son écran, puis choisissez le fichier.')
+  :'Envoyer un fichier d\'ici demande de lancer d\'abord la « mise à jour sans fil » sur le poste : Réglages, onglet Infos. Son écran affiche alors la clé à saisir ci-dessous.');
+ kv('kv-versions',[['Radio',p?p.version+(p.compile?' (compilée le '+p.compile+')':''):st.lien?'inconnue : elle ne répond pas':'inconnue : radio non reliée'],
+  ['Module',st.modem+(st.essai?(st.cle?', confirmée':', à l\'essai'):'')],['Mode mise à jour',maj?'lancé':'arrêté']]);
+ verrou();
+ if(section!='etat')return;
+ // pastilles
+ const ps=$('pastilles');ps.textContent='';
+ const pa=(g,t)=>{const e=creer('span','p'+(g?' '+g:''));e.append(creer('i'),t);ps.append(e)};
+ pa(m&&m.rssi<=-78?'al':'ok',(m&&m.rssi<=-78?'Wi-Fi faible : ':'Wi-Fi : ')+(st.ssid||'relié'));
+ pa(st.lien?'ok':'er',st.lien?'Radio reliée au module':'Radio non reliée au module');
+ if(m)pa(m.bt?'ok':'',m.bt?'Bluetooth allumé':'Bluetooth éteint');
+ pa(/accept/i.test(rf)?'ok':/refus/i.test(rf)?'er':'','Clé Radio France : '+rf);
+ pa(maj?'al':'',maj?'Mode mise à jour lancé':'Mise à jour : au repos');
+ if(st.essai)pa(st.cle?'ok':'al',st.cle?'Nouvelle version du module confirmée':'Module à l\'essai');
+ // poste : les clés que rend la radio, dans son ordre ; une clé inconnue s'affiche telle quelle
+ const LIB={version:'Version',compile:'Compilée le',heure:'Heure du poste',marche:'En marche depuis',reset:'Dernier démarrage',source:'Source',ecoute:'Écoute',volume:'Volume',
+  tuner:'Tuner DAB+',telephone:'Téléphone',enceinte:'Enceinte',tas:'Mémoire libre',tas_min:'Mémoire libre, au plus bas',sons:'Sonneries déposées',liaison:'Liaison avec le module',mem_ext:'Mémoire externe',traces:'Traces depuis le démarrage'};
+ const FMT={marche:v=>duree(+v),tas:v=>octets(+v),tas_min:v=>octets(+v),sons:v=>v.replace('/',' sur ')};
+ kv('kv-poste',p?Object.keys(p).map(k=>[LIB[k]||k,FMT[k]&&(k=='sons'||isFinite(p[k]))?FMT[k](String(p[k])):String(p[k])]):[]);
+ note('note-poste',p?'':!et?'Lecture…':st.lien?'La radio ne répond pas : sa version est sans doute antérieure à 0.15.0.':'La radio n\'est pas reliée au module : elle est éteinte, ou la liaison est en panne.');
+ if(m){
+  kv('kv-module',[['Version',m.version],['En marche depuis',duree(m.marche)],['Dernier démarrage',m.reset],['Mémoire libre',octets(m.tas)+' (au plus bas : '+octets(m.tas_min)+')'],
+   ['Mémoire externe',m.ext?octets(m.ext)+' libres':'absente'],['Bluetooth',m.bt?'allumé':'éteint'],['Mode mise à jour',m.maj?'lancé':'arrêté'],['Clé Radio France',m.rf],['Codec audio de la carte',st.codec],['Dernière réponse',st.msg]]);
+  let sig=null;if(m.rssi!=null&&m.rssi<0){const q=m.rssi>=-60?4:m.rssi>=-70?3:m.rssi>=-80?2:1;sig=creer('span');const g=creer('span','sig');
+   for(let i=0;i<4;i++)g.append(creer('i',i<q?'a':''));sig.append(g,String(m.rssi).replace('-','−')+' dBm, '+['très faible','faible','bon','excellent'][q-1])}
+  let ad=null;if(m.ip){ad=creer('a','','http://'+m.ip);ad.href='http://'+m.ip+'/'}
+  kv('kv-reseau',[['Réseau Wi-Fi',m.ssid],['Adresse de cette page',ad],['Signal reçu',sig],['Canal',m.canal],['Adresse MAC',m.mac]]);
+  note('note-reseau',m.page_min!=null?'Le Wi-Fi reste allumé tant que cette page est ouverte, puis encore '+m.page_min+' min. Le réseau se choisit sur l\'écran de la radio : Réglages, onglet Wi-Fi.':
+   'En mode mise à jour, le Wi-Fi reste allumé jusqu\'à l\'arrêt du mode sur le poste.')}
+ else{kv('kv-module',[['Version',st.modem]]);kv('kv-reseau',[['Réseau Wi-Fi',st.ssid],['Adresse',st.ip]])}
+ const j=et&&et.journal;
+ if(j)kv('kv-journal',[['Lignes gardées',J.perDate?'depuis le '+enClair(J.perDate.slice(0,10))+' à '+J.perDate.slice(11):J.perBloc===j.premier?'date de début inconnue':'…'],
+  ['Taille',octets((j.dernier-j.premier)*j.bloc+j.rempli)],['Blocs',(j.dernier>j.premier?j.premier+' à '+j.dernier:'un seul, le '+j.dernier)+', de '+mo(j.bloc)+' chacun']]);
+ else kv('kv-journal',[]);
+ note('note-journal',j?'':!et?'Lecture…':'La radio ne donne pas de journal : elle ne répond pas, sa version est antérieure à 0.15.0, ou sa mémoire externe est en panne. Les traces en mémoire du module restent lisibles.')}
+function verrou(){const maj=!!(st&&st.maj);
+ document.querySelectorAll('button.v').forEach(b=>b.disabled=envoi);
+ document.querySelectorAll('button.m').forEach(b=>b.disabled=envoi||!maj);
+ document.querySelectorAll('button.w').forEach(b=>b.disabled=envoi||J.charge||J.tele||(b.id=='j-ancien'&&J.mode!='poste'));
+ $('maj').classList.toggle('off',!maj);$('zone').classList.toggle('off',envoi||!sons||!sons.ok||!sons.places)}
+
+// ---- Sonneries
+const dire3=t=>{$('msg-son').textContent=t};
+async function lister(){if(envoi)return;try{const r=await appel('/sons',{headers:H},'json');sons=r.ok?r.corps:null}catch(e){sons=null}afficher()}
+function afficher(){const l=$('liste');l.textContent='';verrou();$('places').textContent='';$('vide').hidden=true;$('zone-s').textContent='MP3 seulement';
+ if(!sons||!sons.ok){$('regle').textContent='Le poste ne répond pas pour les sonneries : il faut la version 0.14.0 de la radio au moins, et qu\'elle soit allumée.';return}
+ if(!sons.places){$('regle').textContent='La mémoire externe du poste ne répond pas : pas de sonneries personnelles.';return}
+ $('regle').textContent='Des fichiers MP3, à faire sonner pour le réveil ou le minuteur à la place des sonneries du poste.';
+ $('zone-s').textContent='MP3 seulement, '+mo(sons.max).replace(',0','')+' au plus par fichier';
+ $('places').textContent=sons.sons.length+' emplacement'+(sons.sons.length>1?'s':'')+' pris sur '+sons.places;$('vide').hidden=sons.sons.length>0;
+ for(const s of sons.sons){const li=creer('li'),b=creer('button','br pt',confirme==s.i?'Confirmer':'Supprimer');
+  b.disabled=envoi;b.onclick=()=>supprimer(s.i);li.append(creer('span','n',s.nom),creer('span','t',mo(s.octets)),b);l.append(li)}}
 async function supprimer(i){if(confirme!=i){confirme=i;afficher();setTimeout(()=>{if(confirme==i){confirme=-1;afficher()}},4000);return}
- confirme=-1;try{const r=await fetch('/son/suppr?i='+i,{method:'POST',headers:H});dire3(await r.text())}catch(e){dire3('Pas de réponse du module.')}
+ confirme=-1;try{const r=await appel('/son/suppr?i='+i,{method:'POST',headers:H},'text');dire3(r.corps)}catch(e){dire3('Pas de réponse du module.')}
  lister()}
 // Longueur de la trame MP3 (couche III) qui commence en b[i], 0 si ce n'en est pas une
 function trame(b,i){if(i+3>=b.length||b[i]!=255||(b[i+1]&0xE6)!=0xE2||(b[i+1]&0x18)==8)return 0;
@@ -103,21 +322,21 @@ async function preparer(f){
  if(!ok)return'ce n\'est pas un MP3 : le poste ne lit que ce format (ni M4A, ni WAV, ni FLAC).';
  if(e-d>sons.max)return'il pèse '+mo(e-d)+', pour '+mo(sons.max).replace(',0','')+' au plus.';
  return f.slice(d,e)}
-function pousser(nom,corps){return new Promise(fin=>{const x=new XMLHttpRequest();
+function pousser(nom,corps){return seul(()=>new Promise(fin=>{const x=new XMLHttpRequest();
  x.open('POST','/son?nom='+encodeURIComponent(nom));x.setRequestHeader('X-Tuner','1');
  x.upload.onprogress=e=>{$('barre-son').max=e.total;$('barre-son').value=e.loaded;
   dire3('« '+nom+' » : '+(e.loaded<e.total?'envoi au poste, '+Math.round(100*e.loaded/e.total)+' %':'vérification par le poste…'))};
  x.onload=()=>fin([x.status==200,x.responseText]);x.onerror=()=>fin([false,'connexion perdue pendant l\'envoi : rien n\'a été gardé.']);
- x.send(corps)})}
-async function deposer(fichiers){if(envoi||!sons||!sons.ok||!fichiers.length)return;
- envoi=true;boutons();afficher();const bilan=[];let pris=sons.sons.length;
+ x.send(corps)}))}
+async function deposer(fichiers){if(envoi||!sons||!sons.ok||!sons.places||!fichiers.length)return;
+ envoi=true;afficher();$('barre-son').hidden=false;const bilan=[];let pris=sons.sons.length;
  for(const f of fichiers){const nom=f.name.normalize('NFC').replace(/\.[^.]{1,5}$/,'').replace(/_+/g,' ').trim().slice(0,40)||'Son';
-  if(pris>=sons.places){bilan.push('« '+nom+' » : les '+sons.places+' emplacements sont pris, supprimez un son d\'abord.');continue}
+  if(pris>=sons.places){bilan.push('« '+nom+' » : les '+sons.places+' emplacements sont pris, supprimez une sonnerie d\'abord.');continue}
   dire3('« '+nom+' » : lecture…');let corps;
   try{corps=await preparer(f)}catch(e){corps='fichier illisible.'}
   if(typeof corps=='string'){bilan.push('« '+nom+' » : '+corps);continue}
   const[ok,texte]=await pousser(nom,corps);if(ok)pris++;bilan.push(ok?texte:'« '+nom+' » : '+texte)}
- envoi=false;$('barre-son').value=0;$('f-son').value='';dire3(bilan.join('\n'));$('msg-son').style.whiteSpace='pre-line';lister();etat()}
+ envoi=false;$('barre-son').value=0;$('barre-son').hidden=true;$('f-son').value='';dire3(bilan.join('\n'));du.status=0;lister()}
 $('f-son').onchange=e=>deposer([...e.target.files]);
 const z=$('zone');
 ['dragenter','dragover'].forEach(n=>z.addEventListener(n,e=>{e.preventDefault();if(!envoi)z.classList.add('d')}));
@@ -125,21 +344,250 @@ const z=$('zone');
 z.addEventListener('drop',e=>deposer([...e.dataTransfer.files]));
 // un fichier lâché à côté de la zone ne doit pas remplacer la page
 ['dragover','drop'].forEach(n=>window.addEventListener(n,e=>e.preventDefault()));
-lister();setInterval(lister,15000);
 
 // ---- Clé Radio France
-async function rpkey(effacer){const k=effacer?'':$('rfcle').value.trim();if(!effacer&&!k){dire2('Collez la clé Radio France.');return}
- try{const r=await fetch('/rpkey',{method:'POST',headers:{...H,'Content-Type':'text/plain'},body:k});
-  dire2(await r.text());if(r.ok)$('rfcle').value='';etat()}
- catch(e){dire2('Pas de réponse du module.')}}
+let effaceRf=0;
+async function rpkey(effacer){const dire=t=>{$('msg-rf').textContent=t},k=effacer?'':$('rfcle').value.trim();
+ if(!effacer&&!k){dire('Collez la clé Radio France.');return}
+ if(effacer&&Date.now()>effaceRf){effaceRf=Date.now()+4000;$('b-rf-x').textContent='Confirmer l\'effacement';
+  setTimeout(()=>{effaceRf=0;$('b-rf-x').textContent='Effacer la clé'},4000);return}
+ effaceRf=0;$('b-rf-x').textContent='Effacer la clé';
+ try{const r=await appel('/rpkey',{method:'POST',headers:{...H,'Content-Type':'text/plain'},body:k},'text');
+  dire(r.corps.replace('voir l\'état en haut de la page','son état s\'affiche ci-dessus'));if(r.ok)$('rfcle').value='';du.status=0}
+ catch(e){dire('Pas de réponse du module.')}}
+$('b-rf').onclick=()=>rpkey(false);$('b-rf-x').onclick=()=>rpkey(true);
 
 // ---- Micrologiciels
-function envoyer(quoi){const f=$('f-'+quoi).files[0];if(!f){dire('Choisissez un fichier.');return}
- if(!cle()){dire('Entrez la clé affichée sur l\'écran de la radio.');return}
- const x=new XMLHttpRequest();x.open('POST','/'+quoi);x.setRequestHeader('X-Update-Key',cle());
- x.upload.onprogress=e=>{$('barre').max=e.total;$('barre').value=e.loaded;
-  if(e.loaded==e.total)dire('Fichier envoyé, vérification en cours…')};
- const fin=t=>{envoi=false;boutons();dire(t);etat()};
- x.onload=()=>fin(x.responseText);x.onerror=()=>fin('Connexion perdue pendant l\'envoi : rien n\'a été installé.');
- envoi=true;boutons();dire('Envoi en cours…');x.send(f)}
+function envoyer(quoi){const dire=t=>{$('msg').textContent=t},f=$('f-'+quoi).files[0];if(!f){dire('Choisissez un fichier.');return}
+ if(!cle()){dire('Saisissez la clé affichée sur l\'écran de la radio.');return}
+ envoi=true;verrou();peindre();$('barre').hidden=false;dire('Envoi en cours…');
+ seul(()=>new Promise(fin=>{const x=new XMLHttpRequest();x.open('POST','/'+quoi);x.setRequestHeader('X-Update-Key',cle());
+  x.upload.onprogress=e=>{$('barre').max=e.total;$('barre').value=e.loaded;if(e.loaded==e.total)dire('Fichier envoyé, vérification en cours…')};
+  x.onload=()=>fin(x.responseText);x.onerror=()=>fin('Connexion perdue pendant l\'envoi : rien n\'a été installé.');x.send(f)}))
+ .then(t=>{envoi=false;$('barre').hidden=true;$('barre').value=0;dire(t);du.status=0;verrou()})}
+$('b-radio').onclick=()=>envoyer('radio');$('b-esp32').onclick=()=>envoyer('esp32');
+
+// ---- Journal
+// Le journal du poste est un flux d'octets, rangé par blocs numérotés : « /journal?bloc=n&de=p » en rend un
+// morceau, et son en-tête X-Journal dit où lire la suite. Les lignes se coupent sur l'octet 10, jamais dans
+// un caractère ; une ligne peut être à cheval sur deux morceaux ou deux blocs.
+const VIDE=new Uint8Array(0),OUVRE=49152,dec=new TextDecoder('utf-8');
+const RE=/^(\d{4}-\d\d-\d\d|-{10}) ([0-9:.+]{12}) ([RM]) ([EWI]) (.*)$/,REM=/^([EWIDV]) \((\d+)\) ([^:]{1,24}): (.*)$/;
+const FEN=3000;   // lignes présentes à la fois dans la page, au plus
+const J={mode:'poste',secours:false,pret:false,charge:false,tele:false,suivi:true,colle:true,pos:null,deb:0,fin:0,nVus:0,jourDom:'',
+ L:[],Lm:[],        // lignes du journal du poste ; lignes du tampon du module
+ tete:null,queue:null, // où commence ce qui est chargé, où lire la suite : {b: bloc, p: position}
+ rT:null,rQ:VIDE,brut:true, // débuts de ligne en attente : celui qui précède la première ligne chargée, celui qui suit la dernière
+ premier:0,dernier:0,cap:0,aJour:0,muet:'',reessai:0,perBloc:-1,perDate:''};
+const F={R:true,M:true,E:true,W:true,I:true,q:''};
+const direJ=t=>{$('j-msg').textContent=t||''};
+// Ce qu'un échec veut dire : délai dépassé ou réseau coupé (le navigateur le dit en anglais), sinon le texte du module
+const pourquoi=e=>!e||e.name=='AbortError'||e instanceof TypeError||!e.message?'pas de réponse du module.':e.message;
+const norm=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+function joindre(...l){let n=0;for(const u of l)n+=u.length;const r=new Uint8Array(n);n=0;for(const u of l){r.set(u,n);n+=u.length}return r}
+function couper(u){const l=[];let d=0;for(let i=0;i<u.length;i++)if(u[i]==10){l.push(u.subarray(d,i));d=i+1}return[l,u.subarray(d)]}
+const enTete=r=>{const x=(r.h.get('X-Journal')||'').trim().split(/\s+/).map(Number);return x.length==6&&x.every(Number.isFinite)?x:null};
+function ligne(b){b=b.replace(/[\s\uFFFD]+$/,'');if(!b)return null;const m=RE.exec(b);if(!m)return{n:'X',s:'',b};
+ const i=m[5].indexOf(': '),g=i>0&&i<=20&&!/\s/.test(m[5].slice(0,i))?m[5].slice(0,i):'';
+ return{j:m[1],h:m[2],s:m[3],n:m[4],g,t:g?m[5].slice(i+2):m[5],b}}
+// Une ligne du tampon du module, au format d'ESP-IDF. `decal` : heure d'ici quand son horloge valait 0.
+function ligneM(c,decal){const m=REM.exec(c);if(!m)return{n:'X',s:'M',b:c,c};
+ const d=new Date(decal+ +m[2]),j=jour(d),h=heure(d);
+ return{j,h,s:'M',n:m[1]=='E'||m[1]=='W'?m[1]:'I',g:m[3],t:m[4],b:j+' '+h+' M '+m[1]+' '+m[3]+': '+m[4],c}}
+function passe(l){if(l.n=='X'){if(!F.I)return false}else if(!F[l.n]||!F[l.s])return false;
+ return!F.q||(l.k||(l.k=norm(l.b))).includes(F.q)}
+// Surligne ce que la recherche a trouvé : sans tenir compte des accents, tant que le texte garde sa longueur sans eux
+function surligner(el,t){const q=F.q,bas=q?norm(t):'';let i=q&&bas.length==t.length?bas.indexOf(q):-1,d=0;
+ while(i>=0){el.append(t.slice(d,i),creer('mark','',t.slice(i,i+q.length)));d=i+q.length;i=bas.indexOf(q,d)}el.append(t.slice(d))}
+function noeud(l){const d=creer('div','l '+l.n);d._l=l;
+ if(l.n=='X'){const t=creer('span','t');surligner(t,l.b);d.append(t);return d}
+ const h=creer('span','h',l.h.slice(0,8));h.append(creer('span','ms',l.h.slice(8)));h.title=l.j+' '+l.h;
+ const t=creer('span','t');if(l.g)t.append(creer('span','g',l.g+': '));surligner(t,l.t);
+ const s=creer('span','s '+l.s,l.s);s.title=l.s=='R'?'radio':'module';
+ const n=creer('span','n',l.n);n.title=l.n=='E'?'erreur':l.n=='W'?'avertissement':'information';
+ d.append(h,s,n,t);return d}
+function poser(f,l){if(l.j&&l.j!=J.jourDom){J.jourDom=l.j;f.append(creer('div','jour',l.j[0]=='-'?'Horloge du poste non réglée : secondes depuis son démarrage':enClair(l.j,true)))}f.append(noeud(l))}
+const source=()=>J.mode=='module'?J.Lm:J.L;
+const nb=n=>n.toLocaleString('fr-FR');
+// La page ne porte que FEN lignes à la fois, parmi celles qui passent les filtres : la fenêtre [deb, fin).
+// Elle suit la fin du journal tant qu'on y reste (J.colle) ; sinon elle part de J.pos, et un bouton à
+// chaque bout la fait glisser. `ancre` : ligne à garder à la même hauteur dans la vue.
+function rendre(ancre){const el=$('jr'),vus=source().filter(passe),n=vus.length,f=document.createDocumentFragment();
+ const d=J.colle||J.pos==null?Math.max(0,n-FEN):Math.max(0,Math.min(J.pos,n-1)),fin=Math.min(n,d+FEN);
+ let dy=0;if(ancre)for(const e of el.children)if(e._l===ancre){dy=e.offsetTop-el.scrollTop;break}
+ J.nVus=n;J.deb=d;J.fin=fin;J.jourDom='';
+ if(d){const b=creer('button','b2 plus','Afficher les lignes précédentes ('+nb(d)+')');
+  b.onclick=()=>{J.colle=false;J.pos=Math.max(0,d-FEN/2);rendre(vus[d])};f.append(b)}
+ for(let i=d;i<fin;i++)poser(f,vus[i]);
+ if(!n)f.append(creer('div','rien',J.charge?'Lecture du journal…':source().length?'Aucune ligne ne correspond aux filtres.':'Aucune ligne pour l\'instant.'));
+ el.replaceChildren(f);pied(vus);compter();
+ if(J.colle)el.scrollTop=el.scrollHeight;
+ else if(ancre)for(const e of el.children)if(e._l===ancre){el.scrollTop=e.offsetTop-dy;break}
+ $('j-bas').hidden=J.colle}
+// Bouton du bas de la fenêtre, quand des lignes plus récentes n'y sont pas
+function pied(vus){const el=$('jr');let b=el.querySelector('.suiv');
+ if(J.fin>=J.nVus){if(b)b.remove();return}
+ if(!b){b=creer('button','b2 plus suiv');el.append(b);
+  b.onclick=()=>{const v=source().filter(passe),a=v[J.fin-1];J.colle=false;J.pos=Math.min(J.deb+FEN/2,Math.max(0,v.length-FEN));rendre(a)}}
+ b.textContent='Afficher les lignes suivantes ('+nb(J.nVus-J.fin)+')'}
+function ajouter(nv){const el=$('jr'),f=document.createDocumentFragment(),auBout=J.fin==J.nVus,jd=J.jourDom;let k=0;
+ for(const l of nv)if(passe(l)){k++;if(auBout)poser(f,l)}
+ if(!k){compter();return}
+ if(J.colle){if(!J.nVus||!auBout||el.childElementCount>FEN*1.2+60){rendre();return}
+  J.nVus+=k;J.fin+=k;el.append(f);el.scrollTop=el.scrollHeight}
+ else{if(auBout&&J.nVus&&el.childElementCount<FEN*1.5){J.nVus+=k;J.fin+=k;el.append(f)}else{J.nVus+=k;J.jourDom=jd;pied()}
+  $('j-bas').hidden=false}
+ compter()}
+function compter(){const n=source().length,t=[nb(n)+' ligne'+(n>1?'s':'')+' chargée'+(n>1?'s':'')+', '+
+  (J.fin-J.deb<J.nVus?nb(J.nVus)+' retenues par les filtres, dont les lignes '+nb(J.deb+1)+' à '+nb(J.fin)+' dans la page':nb(J.nVus)+' affichée'+(J.nVus>1?'s':''))];
+ if(J.mode=='poste'&&J.tete&&J.queue)t.push('blocs '+J.tete.b+' à '+J.queue.b+' lus, sur '+J.premier+' à '+J.dernier+' présents');
+ if(J.aJour)t.push('à jour à '+heure(new Date(J.aJour)).slice(0,8));
+ $('j-compte').textContent=t.join(' · ')}
+// Avale un morceau lu à la suite : les lignes entières vont dans `nv`, le reste attend le morceau suivant
+function avaler(u,nv){const[pcs,reste]=couper(joindre(J.rQ,u));J.rQ=reste.slice();let i=0;
+ if(J.brut&&pcs.length){J.brut=false;
+  // premier morceau depuis un départ en plein flux : est-ce une ligne entière, ou la fin d'une ligne coupée ?
+  if(RE.test(dec.decode(pcs[0]).replace(/[\s\uFFFD]+$/,'')))J.rT=VIDE;else{J.rT=pcs[0].slice();i=1}}
+ for(;i<pcs.length;i++){const l=ligne(dec.decode(pcs[i]));if(l)nv.push(l)}}
+// Lit la suite du journal, `nmax` morceaux au plus. Retourne les nouvelles lignes, déjà rangées dans J.L.
+async function avancer(nmax){const nv=[],q=J.queue;
+ for(let k=0;k<nmax;k++){
+  const r=await appel('/journal?bloc='+q.b+'&de='+q.p,{headers:H},'octets',15000),x=enTete(r);
+  if(r.code==503){J.muet=dec.decode(r.corps)||'La radio ne répond pas.';break}
+  J.muet='';if(x){J.cap=x[3];J.premier=x[4];J.dernier=x[5]}
+  if(r.code==404){if(x&&x[4]>q.b){nv.push({n:'X',s:'',b:'… des lignes plus anciennes ont été effacées entre-temps (journal plein) …'});
+    q.b=x[4];q.p=0;J.rQ=VIDE;J.brut=true;continue}break}
+  if(!r.ok||!x)throw new Error(r.code==403?dec.decode(r.corps):'réponse inattendue du module ('+r.code+')');
+  avaler(r.corps,nv);const fige=!r.corps.length&&x[1]<=q.p;q.b=x[0];q.p=x[1];
+  if(x[1]<x[2]&&!fige)continue;
+  if(x[0]<x[5]){q.b=x[0]+1;q.p=0;continue}
+  J.aJour=Date.now();break}
+ for(const l of nv)J.L.push(l);
+ if(J.L.length>90000){J.L.splice(0,10000);J.tete=null}
+ return nv}
+async function ouvrirJournal(){if(J.pret||J.charge)return;J.charge=true;verrou();direJ('Lecture du journal…');
+ try{await lireEtat();const j=et&&et.journal;
+  if(refus||joignable===false){direJ('');return}     // le bandeau du haut dit pourquoi
+  if(!j){J.secours=true;J.mode='module';await lireModule();direJ('');return}
+  J.secours=false;J.premier=j.premier;J.dernier=j.dernier;J.cap=j.bloc;
+  // on ouvre sur la fin : une cinquantaine de kilo-octets
+  let b=j.dernier,p=j.rempli-OUVRE;while(p<0&&b>j.premier){b--;p+=j.bloc}if(p<0)p=0;
+  J.tete={b,p};J.queue={b,p};J.rQ=VIDE;J.rT=null;J.brut=true;J.L=[];
+  await avancer(40);J.pret=true;direJ(J.muet)}
+ catch(e){direJ('Le journal n\'a pas pu être lu : '+pourquoi(e))}
+ finally{J.charge=false;J.colle=true;J.pos=null;vue()}}
+async function plusAncien(){if(J.charge||J.tele||J.mode!='poste')return;
+ if(!J.tete){direJ('Trop de lignes sont chargées pour remonter plus loin : rechargez la page, ou téléchargez le journal.');return}
+ J.charge=true;verrou();direJ('Lecture des lignes plus anciennes…');
+ try{let{b,p}=J.tete;
+  if(!p){if(b<=J.premier){direJ('Vous êtes au début du journal.');return}b--;p=J.cap}
+  let de=Math.max(0,p-OUVRE),pos=de;const part=[];
+  for(let k=0;k<16&&pos<p;k++){
+   const r=await appel('/journal?bloc='+b+'&de='+pos,{headers:H},'octets',15000),x=enTete(r);
+   if(x){J.cap=x[3];J.premier=x[4];J.dernier=x[5]}
+   if(r.code==404){direJ('Ces lignes ont été effacées entre-temps : vous êtes au début du journal.');return}
+   if(!r.ok||!x)throw new Error(r.code==503?dec.decode(r.corps):'réponse inattendue du module ('+r.code+')');
+   if(x[2]<p){p=x[2];if(pos>=p){de=pos=Math.max(0,p-OUVRE);part.length=0;if(!p)break;continue}}   // ce bloc n'était pas plein
+   const c=pos+r.corps.length>p?r.corps.subarray(0,p-pos):r.corps;if(!c.length)break;part.push(c);pos+=c.length}
+  // ce qui vient d'être lu, puis le début de ligne qui attendait : sa ligne est maintenant entière
+  const[pcs,reste]=couper(joindre(...part,J.rT||VIDE)),anc=[];
+  if(pcs.length){let i=0;
+   if(RE.test(dec.decode(pcs[0]).replace(/[\s\uFFFD]+$/,'')))J.rT=VIDE;else{J.rT=pcs[0].slice();i=1}
+   for(;i<pcs.length;i++){const l=ligne(dec.decode(pcs[i]));if(l)anc.push(l)}
+   const l=ligne(dec.decode(reste));if(l)anc.push(l)}
+  else J.rT=reste.slice();
+  J.tete={b,p:de};J.L=anc.concat(J.L);J.colle=false;J.pos=0;rendre();$('jr').scrollTop=0;
+  direJ(anc.length?nb(anc.length)+' lignes plus anciennes chargées.':'Rien de plus pour l\'instant : réessayez.')}
+ catch(e){direJ('Lecture impossible : '+pourquoi(e))}
+ finally{J.charge=false;verrou();compter()}}
+// Tampon du module : relu en entier à chaque fois, et raccordé à ce qu'on en a déjà
+async function lireModule(){const r=await appel('/journal/module',{headers:H},'text');if(!r.ok)throw new Error(r.corps);
+ const decal=Date.now()-(+r.h.get('X-Horloge')||0),a=J.Lm,na=a.length,nv=[];
+ const brut=r.corps.replace(/\x1b\[[0-9;]*m/g,'').split('\n').map(s=>s.replace(/\s+$/,'')).filter(s=>s);
+ if(brut.length&&!REM.test(brut[0]))brut.shift();    // début du tampon : une ligne coupée
+ let k=0;for(let n=Math.min(na,brut.length);n>0&&!k;n--){let ok=true;for(let i=0;i<n&&ok;i++)ok=a[na-n+i].c===brut[i];if(ok)k=n}
+ if(!k&&na&&brut.length)nv.push({n:'X',s:'M',b:'… suite non raccordée : le module a redémarré, ou des lignes ont manqué …',c:''});
+ for(let i=k;i<brut.length;i++)nv.push(ligneM(brut[i],decal));
+ for(const l of nv)a.push(l);if(a.length>20000)a.splice(0,2000);J.aJour=Date.now();return nv}
+async function suivre(){if(J.charge||J.tele)return;
+ try{
+  if(J.mode=='module'){const nv=await lireModule();ajouter(nv);
+   // en secours : la radio est-elle revenue ?
+   if(J.secours&&Date.now()>J.reessai){J.reessai=Date.now()+10000;await lireEtat();if(et&&et.journal){J.mode='poste';J.pret=false;await ouvrirJournal()}}
+   return}
+  if(!J.pret){await ouvrirJournal();return}
+  const nv=await avancer(6);ajouter(nv);vueNote()}
+ catch(e){direJ('Suivi interrompu : '+pourquoi(e))}}
+function vueNote(){note('j-note',J.mode=='module'?(J.secours?'La radio ne donne pas son journal : elle n\'est pas reliée au module, sa version est antérieure à 0.15.0, ou sa mémoire externe est en panne. Voici seulement les traces que le module garde en mémoire vive, depuis son dernier démarrage (12 Ko au plus).'
+  :'Traces gardées en mémoire vive par le module (12 Ko au plus), lues sans passer par la radio. Elles arrivent aussi dans le journal du poste, marquées M, avec un léger retard.')
+  :J.muet?'La radio ne répond plus ('+J.muet.replace(/\.$/,'')+'). Les lignes déjà lues restent affichées ; « Direct du module » montre ce que le module garde en mémoire.':'')}
+function vue(){$('v-poste').setAttribute('aria-pressed',J.mode=='poste');$('v-module').setAttribute('aria-pressed',J.mode=='module');vueNote();verrou();rendre()}
+async function choisirVue(m){if(J.mode==m||J.charge)return;J.mode=m;J.colle=true;J.pos=null;
+ if(m=='poste'){J.secours=false;vue();if(!J.pret)await ouvrirJournal()}
+ else{vue();if(!J.Lm.length){try{await lireModule()}catch(e){direJ('Le module ne répond pas.')}rendre()}}}
+$('v-poste').onclick=()=>choisirVue('poste');$('v-module').onclick=()=>choisirVue('module');
+$('j-suivi').onchange=e=>{J.suivi=e.target.checked;du.jr=0};
+document.querySelectorAll('.puce input').forEach(c=>{const m=()=>c.parentNode.classList.toggle('on',c.checked);m();
+ c.onchange=()=>{m();F[c.dataset.f]=c.checked;J.colle=true;J.pos=null;rendre()}});
+let tq=0;$('j-q').oninput=e=>{clearTimeout(tq);tq=setTimeout(()=>{F.q=norm(e.target.value.trim());J.colle=true;J.pos=null;rendre()},200)};
+$('jr').addEventListener('scroll',()=>{const el=$('jr');J.colle=J.fin>=J.nVus&&el.scrollHeight-el.scrollTop-el.clientHeight<28;if(J.colle){J.pos=null;$('j-bas').hidden=true}else if(J.pos==null)J.pos=J.deb});
+$('j-bas').onclick=()=>{J.colle=true;J.pos=null;rendre()};
+$('j-ancien').onclick=plusAncien;
+$('j-copier').onclick=async()=>{const l=source().filter(passe),t=l.map(x=>x.b).join('\n')+'\n';let ok=false;
+ // hors HTTPS le presse-papiers moderne est fermé aux pages : on passe par une zone de texte
+ try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(t);ok=true}}catch(e){}
+ if(!ok){const a=creer('textarea');a.value=t;a.style.cssText='position:fixed;top:0;left:0;opacity:0';document.body.append(a);a.select();try{ok=document.execCommand('copy')}catch(e){}a.remove()}
+ direJ(ok?nb(l.length)+' lignes copiées (celles que laissent passer les filtres).':'La copie a été refusée par le navigateur : utilisez « Télécharger ».')};
+// Tout le journal dans un fichier : l'état, tous les blocs du poste du plus ancien au plus récent, puis le tampon du module
+$('j-tele').onclick=async()=>{if(J.tele||J.charge)return;J.tele=true;verrou();const barre=$('j-barre');barre.hidden=false;barre.value=0;
+ const d=new Date(),parts=[],titre=t=>'\n===== '+t+' =====\n';let fait=0,ko=0,rate='';
+ try{direJ('Téléchargement : lecture de l\'état…');
+  const r=await appel('/etat',{headers:H},'json'),e=r.ok?r.corps:null,j=e&&e.journal;
+  parts.push('Journal du Tuner 1975\nProduit le '+jour(d)+' à '+heure(d).slice(0,8)+' par la page de configuration ('+location.host+')\n'+
+   'Format d\'une ligne : date, heure, source (R radio, M module), niveau (E erreur, W avertissement, I info), origine, texte.\n'+titre('État')+JSON.stringify(e,null,1)+'\n');
+  if(j){let b=j.premier,p=0,tete=true,total=(j.dernier-j.premier)*j.bloc+j.rempli;parts.push(titre('Journal du poste, à partir du bloc '+b));
+   for(let garde=0;garde<20000;garde++){
+    const q=await appel('/journal?bloc='+b+'&de='+p,{headers:H},'octets',15000),x=enTete(q);
+    if(q.code==404){if(x&&x[4]>b){b=x[4];p=0;tete=true;parts.push('\n… blocs effacés pendant le téléchargement, reprise au bloc '+b+' …\n');continue}break}
+    if(!q.ok||!x){rate='le journal du poste est incomplet ('+(q.code==503?dec.decode(q.corps).replace(/\.$/,''):'réponse '+q.code)+')';parts.push('\n… '+rate+' …\n');break}
+    let c=q.corps;const fige=!c.length&&x[1]<=p;
+    if(tete&&c.length){tete=false;const n=c.indexOf(10);     // début d'un bloc ancien : la fin d'une ligne dont le début est effacé
+     if(n>=0&&!RE.test(dec.decode(c.subarray(0,n)).replace(/[\s\uFFFD]+$/,'')))c=c.subarray(n+1)}
+    parts.push(c);fait+=q.corps.length;ko+=c.length;total=Math.max(total,(x[5]-j.premier)*x[3]);p=x[1];
+    barre.max=total;barre.value=Math.min(fait,total);direJ('Téléchargement du journal : bloc '+b+' sur '+x[5]+', '+Math.min(100,Math.round(100*fait/total))+' %');
+    if(x[1]<x[2]&&!fige)continue;
+    if(x[0]<x[5]){b=x[0]+1;p=0;continue}
+    break}
+   parts.push('\n')}
+  else{rate='la radio ne donne pas son journal';parts.push(titre('Journal du poste')+'Indisponible : la radio ne répond pas, ou n\'a pas de journal.\n')}
+  direJ('Téléchargement : traces en mémoire du module…');
+  try{const m=await appel('/journal/module',{headers:H},'text');if(!m.ok)throw 0;const decal=Date.now()-(+m.h.get('X-Horloge')||0);
+   parts.push(titre('Traces en mémoire vive du module (les heures sont calculées par cette page)')+
+    m.corps.replace(/\x1b\[[0-9;]*m/g,'').split('\n').map(s=>s.replace(/\s+$/,'')).filter(s=>s).map(s=>ligneM(s,decal).b).join('\n')+'\n')}
+  catch(x){rate=rate||'les traces du module manquent';parts.push(titre('Traces en mémoire vive du module')+'Indisponibles.\n')}
+  const a=creer('a');a.href=URL.createObjectURL(new Blob(parts,{type:'text/plain;charset=utf-8'}));
+  a.download='journal-tuner-'+jour(d).replace(/-/g,'')+'-'+deux(d.getHours())+deux(d.getMinutes())+'.txt';document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  direJ('Fichier '+a.download+' produit : '+mo(ko)+' de journal'+(rate?'. Attention, '+rate+'.':'.'))}
+ catch(e){direJ('Téléchargement interrompu : '+pourquoi(e))}
+ finally{J.tele=false;barre.hidden=true;verrou();du.jr=0}};
+// Depuis quand le journal garde-t-il des lignes ? Lu une fois par bloc le plus ancien, pour la carte de l'état.
+async function periode(){const j=et&&et.journal;if(!j||J.perBloc===j.premier)return;J.perBloc=j.premier;J.perDate='';
+ try{const r=await appel('/journal?bloc='+j.premier+'&de=0',{headers:H},'octets',15000);if(!r.ok)return;
+  for(const p of couper(r.corps)[0]){const l=ligne(dec.decode(p));if(l&&l.j&&l.j[0]!='-'){J.perDate=l.j+' '+l.h.slice(0,5);break}}}catch(e){J.perBloc=-1}
+ peindre()}
+
+// ---- Cadence : seule la section affichée interroge le module, et rien ne part pendant un envoi de fichier
+async function tic(){if(enTic||envoi)return;enTic=true;
+ try{const t=Date.now();
+  // Onglet caché : la page ne demande plus rien, sans quoi un onglet oublié garderait le Wi-Fi du module allumé
+  // sans fin. Sauf en mode mise à jour, où c'est elle qui confirme une version du module à l'essai.
+  if(t>=du.status&&(!document.hidden||!st||st.maj||st.essai)){du.status=t+3000;await lireStatus()}
+  if(document.hidden||J.tele||envoi)return;
+  if(t>=du.etat&&(section=='etat'||section=='mise-a-jour'||!et)){du.etat=t+(section=='etat'?5000:20000);await lireEtat();if(section=='etat')await periode()}
+  if(section=='sonneries'&&t>=du.sons){du.sons=t+15000;await lister()}
+  if(section=='journal'&&t>=du.jr&&(J.suivi||!J.pret&&!J.secours)){du.jr=t+2000;await suivre()}}
+ catch(e){}
+ finally{enTic=false}}
+aller();tic();setInterval(tic,400);
 </script></body></html>

@@ -123,6 +123,17 @@ SECTIONS
     _edtcm_bss = .;
   } >DTCM
 
+  /* Tampon du journal (storage/journal.c) : ni chargé ni mis à zéro au démarrage, il garde d'un
+   * redémarrage à l'autre les dernières traces, celles d'avant un arrêt sur erreur. En DTCM : le
+   * chargeur de démarrage n'y touche pas, et ce qui s'y écrit n'attend pas dans le cache. */
+  .journal_noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.journal_noinit)
+    *(.journal_noinit*)
+    . = ALIGN(4);
+  } >DTCM
+
   _sidata = LOADADDR(.data);
   .data :
   {

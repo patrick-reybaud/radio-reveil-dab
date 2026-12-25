@@ -237,6 +237,15 @@ bool sons_rx_active(void) { return false; }
 uint32_t sons_rx_offset(void) { return 0; }
 void sons_rx_data(uint32_t o, const uint8_t *d, uint32_t n) {}
 void sons_poll(void) {}
+/* journal par la liaison (bt/jrnlink.c) : la page ne le lit pas pendant ces essais */
+bool jrnlink_message(const char *m) { return false; }
+void jrnlink_link(bool up) {}
+void jrnlink_poll(void) {}
+void jrnlink_rx(const uint8_t *zone) {}
+bool jrnlink_active(void) { return false; }
+bool jrnlink_fill(uint8_t *zone, uint8_t seq) { return false; }
+void jrnlink_fate(uint8_t seq, bool arrived) {}
+void jrnlink_lost(void) {}
 void btctl_event(const char *m) {}
 void btctl_link(bool up) { ctl_up = up; }
 bool btctl_speaker_on(void) { return false; }

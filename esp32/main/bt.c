@@ -18,6 +18,7 @@
 #include "hci_dump.h"
 #include "hci_dump_embedded_stdout.h"
 #include "link.h"
+#include "traces.h"
 #include "nvs.h"
 #include "sdkconfig.h"
 
@@ -316,7 +317,7 @@ void bt_stats_log(void)
         late = spk_late;
         return;
     }
-    ESP_LOGI(TAG, "enceinte : %lu trames/s, %lu paquets en 5 s, dont silence %lu trames, sautées %lu, tampon %lu",
+    TRACE_SERIE(TAG, "enceinte : %lu trames/s, %lu paquets en 5 s, dont silence %lu trames, sautées %lu, tampon %lu",
              (unsigned long)((spk_out_frames - out) / 5u), (unsigned long)(spk_packets - packets),
              (unsigned long)(spk_silence - silence), (unsigned long)(spk_late - late),
              (unsigned long)audio_level(audio_spk));

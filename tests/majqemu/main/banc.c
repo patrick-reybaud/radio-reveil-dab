@@ -92,6 +92,8 @@ static char ip[16];
 static SemaphoreHandle_t have_ip;
 static bool updating;
 bool bt_started(void) { return false; }
+bool bt_is_on(void) { return false; }
+uint32_t replay_net_hold_left(void) { return 0; }
 const char *board_codec_state(void) { return ""; }
 const char *net_ip(void) { return ip; }
 const char *net_ssid(void) { return "QEMU"; }

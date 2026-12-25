@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "FreeRTOS.h"
+#include "log.h"
 #include "stm32h7xx.h"
 
 #define USBH_MAX_NUM_ENDPOINTS        4U
@@ -25,8 +26,8 @@
 #define USBH_memcpy  memcpy
 
 #if (USBH_DEBUG_LEVEL > 0U)
-#define USBH_UsrLog(...) do { printf("usb    " __VA_ARGS__); printf("\n"); } while (0)
-#define USBH_ErrLog(...) do { printf("usb    ERREUR "  __VA_ARGS__); printf("\n"); } while (0)
+#define USBH_UsrLog(...) LOG("usb", __VA_ARGS__)
+#define USBH_ErrLog(...) LOGE("usb", __VA_ARGS__)
 #else
 #define USBH_UsrLog(...) do { } while (0)
 #define USBH_ErrLog(...) do { } while (0)

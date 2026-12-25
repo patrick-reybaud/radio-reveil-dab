@@ -41,6 +41,9 @@ enum { BL_RATE_NONE = 0, BL_RATE_44100 = 1, BL_RATE_48000 = 2 };
                            * Radio → modem : la zone PCM porte le son pour l'enceinte. */
 
 #define BL_FLAG_DATA 0x08 /* canaux de données (replay : listes et MP3), voir plus bas */
+#define BL_FLAG_LOG 0x10  /* journal : traces du modem pour la radio, journal de la radio pour la page du
+                           * modem. La zone PCM porte un bl_log_t puis des octets (`frames` = 0) :
+                           * btlink_flux.h. Un pair qui ne connaît pas ce drapeau ignore le paquet. */
 
 #define BL_SPK_RING_FRAMES 8192u /* tampon du modem pour le son de l'enceinte (186 ms) */
 

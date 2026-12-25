@@ -148,7 +148,7 @@ static bool dongle_on(void)
     while (!c100_present() && xTaskGetTickCount() - t0 < pdMS_TO_TICKS(15000))
         usb_wait(10);
     if (!c100_present()) {
-        LOG("radio", "dongle absent");
+        LOGE("radio", "dongle absent");
         set_state(RADIO_ERROR);
         return false;
     }
@@ -347,7 +347,7 @@ static bool do_play(uint16_t sid, cmd_t *next)
 {
     const station_t *st = stations_find(sid);
     if (!st) {
-        LOG("radio", "station %04X inconnue", sid);
+        LOGW("radio", "station %04X inconnue", sid);
         return false;
     }
     station_t s = *st;
@@ -409,7 +409,7 @@ static bool do_play(uint16_t sid, cmd_t *next)
         c100_status_t cs;
         if (!c100_status(&cs)) {
             if (++errors > 20 || !c100_present()) {
-                LOG("radio", "dongle perdu, réinitialisation");
+                LOGW("radio", "dongle perdu, réinitialisation");
                 playing = false;
                 dongle_ready = false;
                 if (!dongle_on())
@@ -468,7 +468,7 @@ static void do_time_sync(void)
         goto off;
     set_state(RADIO_TUNING);
     if (!c100_tune(st->khz, 10)) {
-        LOG("radio", "remise à l'heure : %s non verrouillé", dab_channel_name(st->khz));
+        LOGW("radio", "remise à l'heure : %s non verrouillé", dab_channel_name(st->khz));
         goto off;
     }
     dab_fic_init(&ens);
@@ -655,7 +655,7 @@ static uint32_t decode_next(int16_t **pcm_out, bool *empty)
         unsigned long rate;
         unsigned char ch;
         if ((signed char)NeAACDecInit2(dec, asc, (unsigned long)n, &rate, &ch) < 0) {
-            LOG("audio", "FAAD2 refuse le format %02x", f);
+            LOGE("audio", "FAAD2 refuse le format %02x", f);
             vTaskDelay(pdMS_TO_TICKS(100));
             return 0;
         }

@@ -241,6 +241,9 @@ int32_t BSP_QSPI_EraseBlock(uint32_t i, uint32_t a, BSP_QSPI_Erase_t size)
 
 static char sent[64];
 bool btlink_send(const char *t) { snprintf(sent, sizeof sent, "%s", t); return true; }
+/* journal (storage/journal.c) : rangé en flash avant un redémarrage voulu */
+static int journal_syncs;
+void journal_sync(uint32_t ms) { (void)ms; journal_syncs++; }
 
 /* ---------------------------------------------------------------- versions d'essai */
 

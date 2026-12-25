@@ -13,6 +13,7 @@
  *   0x020000    image reçue, telle que build/radio_reveil.bin
  *   0x200000    en-tête de la sauvegarde
  *   0x220000    sauvegarde : l'application qui tournait quand la mise à jour est arrivée
+ *   0x400000    journal du poste, 4 Mio (storage/journal.h) ; le chargeur n'y touche pas
  *   0x800000    essai de la flash (« update flash »)
  *
  * Vie d'une mise à jour. Boîtier fermé, plus aucun câble n'atteint la radio : une version qui ne

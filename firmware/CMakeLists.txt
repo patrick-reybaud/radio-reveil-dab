@@ -131,6 +131,7 @@ set(APP_SRC
   ${APP}/storage/stations.c
   ${APP}/storage/storage_flash.c
   ${APP}/storage/extflash.c
+  ${APP}/storage/journal.c
   ${APP}/clock/tz_europe.c
   ${APP}/clock/clock_rtc.c
   ${APP}/power/platform_board.c
@@ -142,6 +143,7 @@ set(APP_SRC
   ${APP}/drivers/shell.c
   ${APP}/bt/btlink.c
   ${APP}/bt/fwupdate.c
+  ${APP}/bt/jrnlink.c
   ${APP}/bt/majauto.c
   ${APP}/bt/btaudio.c
   ${APP}/bt/btctl.c
@@ -155,6 +157,7 @@ set(APP_SRC
   ${APP}/replay/wrcat.c
   ${APP}/replay/wrfav.c
   ${APP}/app/app.c
+  ${APP}/app/etat.c
   ${UI_SRC}
 )
 

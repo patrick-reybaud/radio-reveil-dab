@@ -259,7 +259,7 @@ bool display_init(void)
     __HAL_DSI_WRAPPER_ENABLE(&hlcd_dsi);
 
     hdma2d.Instance = DMA2D;
-    LOG("lcd", "dalle %s %s", display_panel_name(), ok ? "ok" : "ERREUR");
+    log_write(ok ? LOG_INFO : LOG_ERROR, "lcd", "dalle %s %s", display_panel_name(), ok ? "ok" : "ERREUR");
     return ok;
 }
 
@@ -412,7 +412,7 @@ void display_lvgl_init(void)
     ts.Orientation = TS_SWAP_XY | TS_SWAP_Y;
     ts.Accuracy = 0;
     if (BSP_TS_Init(0, &ts) != BSP_ERROR_NONE)
-        LOG("lcd", "tactile absent");
+        LOGE("lcd", "tactile absent");
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
@@ -458,7 +458,7 @@ void display_resume(void)
 {
     ltdc_clock();
     if (ulpm && HAL_DSI_ExitULPM(&hlcd_dsi) != HAL_OK)
-        LOG("lcd", "sortie d'ULPM impossible");
+        LOGE("lcd", "sortie d'ULPM impossible");
     ulpm = false;
 }
 

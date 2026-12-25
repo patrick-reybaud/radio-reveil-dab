@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #include "soc/gpio_struct.h"
+#include "traces.h"
 
 static const char *TAG = "link";
 
@@ -217,6 +218,9 @@ static void build_tx(void)
             h->flags = BL_FLAG_DATA;
         else
             h->frames = (uint8_t)audio_read(audio_phone, tx + BL_PCM_OFFSET, BL_PCM_MAX_FRAMES);
+        /* Rien d'autre dans ce paquet : il emporte des traces du modem, pour le journal du poste */
+        if (!data_last && !h->frames && traces_fill(tx + BL_PCM_OFFSET, h->seq))
+            h->flags |= BL_FLAG_LOG;
         h->rate = audio_rate_code();
         uint32_t left = audio_level(audio_phone);
         h->fill = (uint16_t)(left > 0xFFFF ? 0xFFFF : left);
@@ -238,6 +242,7 @@ static bool handle_rx(const spi_slave_transaction_t *t)
      * échange dès que les 1 024 octets sont passés ; si la radio relâche CS plus tard que notre
      * réarmement, il voit CS bas puis haut sans horloge.) */
     if (t->trans_len != BL_PACKET_SIZE * 8 || !bl_check(rx)) {
+        traces_lost();              /* le sort de notre paquet précédent ne sera pas connu */
         n_bad++;
         last_bad_bits = t->trans_len;
         if (!bad_dump_new) {
@@ -254,6 +259,8 @@ static bool handle_rx(const spi_slave_transaction_t *t)
         audio_write(audio_spk, rx + BL_PCM_OFFSET, (uint32_t)h->frames * 4u);   /* son pour l'enceinte */
     if (h->flags & BL_FLAG_DATA)
         chan_grant(bl_get_offset(h));
+    if ((h->flags & BL_FLAG_LOG) && !h->frames && !(h->flags & (BL_FLAG_TEST | BL_FLAG_FILE)))
+        traces_rx(rx + BL_PCM_OFFSET);          /* morceau du journal de la radio, pour la page */
     if ((h->flags & BL_FLAG_FILE) && ft.active) {
         /* La radio annonce où elle en est : ce qui précède n'a plus à être gardé */
         portENTER_CRITICAL(&ft_mux);
@@ -287,7 +294,14 @@ static bool handle_rx(const spi_slave_transaction_t *t)
             ESP_LOGW(TAG, "commande perdue (file pleine) : %.7s%s", m, strlen(m) > 7 ? "…" : "");
     }
     /* Ce paquet de la radio a été préparé après notre paquet précédent, numéro tx_seq - 1 */
-    if (h->ack != (uint8_t)(tx_seq - 1))
+    bool acked = h->ack == (uint8_t)(tx_seq - 1);
+    /* Pour les traces, la preuve doit être sûre : une radio qui ne reçoit plus rien renvoie toujours
+     * le même numéro, et les nôtres, sur 8 bits, repassent par lui tous les 256 échanges. Un paquet
+     * arrivé fait avancer son acquittement. */
+    static uint8_t last_ack;
+    traces_fate((uint8_t)(tx_seq - 1), acked && h->ack != last_ack);
+    last_ack = h->ack;
+    if (!acked)
         return false;
     n_acked++;
     return true;
@@ -420,7 +434,7 @@ static void stats_task(void *arg)
         audio_stats_t a;
         audio_stats(audio_phone, &a);
         if (a.in_frames != snd) {
-            ESP_LOGI(TAG, "son du téléphone : %lu Hz, %lu trames en 5 s, en attente %lu, jetées %lu%s",
+            TRACE_SERIE(TAG, "son du téléphone : %lu Hz, %lu trames en 5 s, en attente %lu, jetées %lu%s",
                      (unsigned long)audio_rate(), (unsigned long)(a.in_frames - snd), (unsigned long)a.level,
                      (unsigned long)a.dropped, active ? "" : " (la radio ne les prend pas : liaison non établie)");
             snd = a.in_frames;
@@ -438,12 +452,16 @@ static void stats_task(void *arg)
         }
         if (n_ok == ok && n_bad == bad)
             continue;
-        ESP_LOGI(TAG, "câblage %s : %lu paquets reçus corrects (+%lu), %lu refusés (+%lu), %lu des nôtres acquittés (+%lu)%s",
+        /* Dans le journal : seulement quand des paquets sont refusés, et le reste du temps rien */
+        if (n_bad != bad && active)
+            ESP_LOGW(TAG, "%lu paquets de la radio refusés en 5 s (%lu depuis le démarrage)", (unsigned long)(n_bad - bad),
+                     (unsigned long)n_bad);
+        TRACE_SERIE(TAG, "câblage %s : %lu paquets reçus corrects (+%lu), %lu refusés (+%lu), %lu des nôtres acquittés (+%lu)%s",
                  wiring ? wiring->name : "?", (unsigned long)n_ok, (unsigned long)(n_ok - ok), (unsigned long)n_bad,
                  (unsigned long)(n_bad - bad), (unsigned long)n_acked, (unsigned long)(n_acked - acked),
                  n_ok != ok && n_acked == acked ? " -> la radio ne reçoit pas nos paquets : voir MISO et PRÊT" : "");
         if (n_empty != empty) {
-            ESP_LOGI(TAG, "échanges vides (CS relâché tard par la radio) : %lu (+%lu)", (unsigned long)n_empty,
+            TRACE_SERIE(TAG, "échanges vides (CS relâché tard par la radio) : %lu (+%lu)", (unsigned long)n_empty,
                      (unsigned long)(n_empty - empty));
             empty = n_empty;
         }

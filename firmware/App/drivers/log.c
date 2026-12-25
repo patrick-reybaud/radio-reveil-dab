@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "FreeRTOS.h"
+#include "journal.h"
 #include "semphr.h"
 #include "stm32h7xx_hal.h"
 #include "task.h"
@@ -57,16 +58,20 @@ static bool in_task(void)
     return xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && !(SCB->ICSR & SCB_ICSR_VECTACTIVE_Msk);
 }
 
-void log_printf(const char *tag, const char *fmt, ...)
+void log_write(int level, const char *tag, const char *fmt, ...)
 {
     char buf[256];
     int n = snprintf(buf, sizeof buf, "%7lu %-6s ", (unsigned long)HAL_GetTick(), tag);
+    int text = n;
     va_list ap;
     va_start(ap, fmt);
     n += vsnprintf(buf + n, sizeof buf - n, fmt, ap);
     va_end(ap);
     if (n > (int)sizeof buf - 3)
         n = sizeof buf - 3;
+    buf[n] = 0;
+    if (level <= LOG_INFO)
+        journal_put(JRN_RADIO, (uint8_t)level, tag, buf + text);
     buf[n++] = '\r';
     buf[n++] = '\n';
 
@@ -78,7 +83,11 @@ void log_printf(const char *tag, const char *fmt, ...)
         xSemaphoreGive(lock);
 }
 
-/* printf de newlib */
+/* printf de newlib : la console (shell.c), et ce que le code de ST écrit de lui-même. Chaque ligne
+ * entière va aussi dans le journal. */
+static char pr_line[JRN_TEXT_MAX + 1];
+static uint16_t pr_len;
+
 int _write(int fd, const char *ptr, int len)
 {
     (void)fd;
@@ -86,8 +95,15 @@ int _write(int fd, const char *ptr, int len)
     if (locked)
         xSemaphoreTake(lock, portMAX_DELAY);
     for (int i = 0; i < len; i++) {
-        if (ptr[i] == '\n')
+        if (ptr[i] == '\n') {
             out("\r", 1);
+            pr_line[pr_len] = 0;
+            if (pr_len)
+                journal_put(JRN_RADIO, JRN_INFO, "console", pr_line);
+            pr_len = 0;
+        } else if (ptr[i] != '\r' && pr_len < sizeof pr_line - 1) {
+            pr_line[pr_len++] = ptr[i];
+        }
         out(&ptr[i], 1);
     }
     if (locked)

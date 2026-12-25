@@ -32,3 +32,5 @@ void replay_net_used(void);
  * Après replay_net_watch(), de n'importe quelle tâche. La mise en veille de la radio (« RP OFF »)
  * le coupe quand même. */
 void replay_net_hold(uint32_t ms);
+/* Millisecondes pendant lesquelles la page garde encore le Wi-Fi allumé ; 0 : elle ne le garde pas */
+uint32_t replay_net_hold_left(void);

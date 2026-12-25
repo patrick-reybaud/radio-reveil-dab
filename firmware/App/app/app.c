@@ -11,6 +11,7 @@
 
 #include "clock.h"
 #include "fx.h"
+#include "log.h"
 #include "platform.h"
 #include "radio.h"
 #include "replay.h"
@@ -239,6 +240,7 @@ static void fire(int idx)
 
     webradio_t w;
     st.ring_web = alarm_web(a, &w);
+    LOG("app", "réveil %d : il sonne (%s)", idx + 1, st.ring_web ? "radio en ligne" : alarm_sid(a) ? "station DAB+" : "sonnerie");
     if (st.ring_web) {
         /* Radio en ligne : tick_web la demande, et la redemande si elle ne vient pas ; tick_ringing
          * passe à la sonnerie si rien ne s'entend à temps (pas de Wi-Fi, station muette). Déjà
@@ -384,8 +386,10 @@ static void tick_ringing(uint32_t now_ms)
         } else {
             if (!st.silent_since)
                 st.silent_since = now_ms;
-            if (now_ms - st.silent_since > st.grace_ms)
+            if (now_ms - st.silent_since > st.grace_ms) {
+                LOG("app", "réveil %d : la radio ne s'entend pas, la sonnerie prend sa place", st.ring_idx + 1);
                 start_tone(a);
+            }
         }
     }
     if (now_ms - st.ring_start_ms > RING_MAX_MS)
@@ -399,6 +403,7 @@ static void tick_kitchen_timer(uint32_t now_ms)
     if (st.timer_end_ms && (int32_t)(now_ms - st.timer_end_ms) >= 0) {
         st.timer_end_ms = 0;
         st.timer_ring_ms = now_ms ? now_ms : 1;
+        LOG("app", "minuteur : il sonne");
         note_activity(now_ms);
         st.lp_requested = false;
         st.dark_now = false;        /* l'alerte du minuteur doit se voir */
@@ -596,6 +601,8 @@ void app_radio_on(void)
     settings_t *s = settings_get();
     if (st.mode == APP_RINGING)
         stop_ringing();
+    if (st.mode != APP_RADIO)
+        LOG("app", "radio allumée");
     st.mode = APP_RADIO;
     st.preroll_active = false;
     st.deep_off = false;
@@ -619,6 +626,8 @@ void app_standby(void)
     bool was_on = st.mode == APP_RADIO;
     if (st.mode == APP_RINGING)
         stop_ringing();
+    if (was_on)
+        LOG("app", "radio éteinte : veille");
     enter_standby();
     /* L'utilisateur éteint la radio : avec le réglage « l'écran s'éteint », il s'éteint aussitôt.
      * Les autres retours en veille (réveil arrêté, rappel, démarrage) gardent leurs 20 s d'horloge. */
@@ -658,6 +667,7 @@ void app_snooze(void)
     const alarm_t *a = &settings_get()->alarms[st.ring_idx];
     st.snooze_utc = clock_utc() + a->snooze_min * 60;
     st.snooze_idx = st.ring_idx;
+    LOG("app", "réveil %d : rappel dans %d min", st.ring_idx + 1, (int)a->snooze_min);
     stop_ringing();
     enter_standby();
     rearm(clock_utc());
@@ -665,6 +675,8 @@ void app_snooze(void)
 
 void app_alarm_stop(void)
 {
+    if (st.mode == APP_RINGING)
+        LOG("app", "réveil %d : arrêté", st.ring_idx + 1);
     stop_ringing();
     st.snooze_utc = 0;
     enter_standby();

@@ -19,6 +19,7 @@
 #include "fw_stage.h"
 #include "fwupdate.h"
 #include "input.h"
+#include "journal.h"
 #include "majauto.h"
 #include "platform.h"
 #include "power.h"
@@ -54,6 +55,7 @@ int main(void)
     extern const uint32_t g_pfnVectors[];
     SCB->VTOR = (uint32_t)g_pfnVectors;
     init_sections();
+    journal_early_init();   /* avant la première trace : reprend celles d'avant le redémarrage */
     MPU_Config();
     SCB_EnableICache();
     SCB_EnableDCache();
@@ -65,8 +67,9 @@ int main(void)
      * peut passer en veille. On ne le démarre pas. */
 
     log_init();
-    printf("\n\nRadio-réveil " FW_VERSION " (" __DATE__ " " __TIME__ "), cœur %lu MHz, bus %lu MHz\n",
-           (unsigned long)(SystemCoreClock / 1000000), (unsigned long)(HAL_RCC_GetHCLKFreq() / 1000000));
+    printf("\n\n");
+    LOG("main", "démarrage : radio " FW_VERSION " (" __DATE__ " " __TIME__ "), cœur %lu MHz, bus %lu MHz",
+        (unsigned long)(SystemCoreClock / 1000000), (unsigned long)(HAL_RCC_GetHCLKFreq() / 1000000));
 
     /* 16 Ko : LVGL, toute l'interface, la console et l'entrée en veille passent par cette pile.
      * Mesuré le 18/12/2026 avec 8 Ko : 2,2 Ko de marge après quelques écrans et un arrêt complet,
@@ -85,14 +88,14 @@ static void main_task(void *arg)
     (void)arg;
     BSP_LED_Init(LED1);
     if (BSP_SDRAM_Init(0) != BSP_ERROR_NONE)
-        LOG("main", "SDRAM : erreur");
+        LOGE("main", "SDRAM : erreur");
     clock_rtc_init();
     power_init();
     ethphy_sleep();     /* le circuit Ethernet de la carte ne sert pas : en sommeil, son horloge de 50 MHz avec lui */
     /* Audio avant le tactile : le WM8994 et le FT6x06 partagent le bus I2C4 */
     audio_out_init();
     if (!display_init())
-        LOG("main", "écran : erreur");
+        LOGE("main", "écran : erreur");
     lv_init();
     display_lvgl_init();
 
@@ -107,6 +110,7 @@ static void main_task(void *arg)
     btaudio_init();
     fwupdate_init();   /* avant la tâche de liaison : une version à l'essai doit le savoir d'emblée */
     sons_init();       /* sons de l'utilisateur, rangés dans la même flash externe */
+    journal_start();   /* le journal aussi : sa tâche range en flash ce qui s'est écrit jusqu'ici */
     btlink_init();
     LOG("main", "prêt, %d stations, tas libre %u", stations_count(), (unsigned)xPortGetFreeHeapSize());
 
@@ -312,7 +316,8 @@ void vApplicationGetTimerTaskMemory(StaticTask_t **tcb, StackType_t **stack, uin
 }
 
 /* Erreur sans issue (pile débordée, tas épuisé, assertion, faute) : le message est déjà sur la
- * console, on redémarre. Attendre le chien de garde laissait l'écran figé 32 s ; un redémarrage
+ * console et dans le tampon du journal, qui survit au redémarrage (storage/journal.h) : il sera en
+ * flash, donc lisible par la page de configuration, dès que le poste sera reparti. On redémarre. Attendre le chien de garde laissait l'écran figé 32 s ; un redémarrage
  * immédiat rattrape un réveil imminent (app.c) et compte pour un essai d'une version nouvelle. */
 void Error_Handler(void)
 {
@@ -328,26 +333,26 @@ void Error_Handler(void)
 
 void rtos_assert_failed(const char *file, int line)
 {
-    printf("ASSERT %s:%d\n", file, line);
+    LOGE("faute", "assertion fausse : %s ligne %d", file, line);
     Error_Handler();
 }
 
 void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
 {
     (void)task;
-    printf("Débordement de pile : %s\n", name);
+    LOGE("faute", "débordement de pile : tâche %s", name);
     Error_Handler();
 }
 
 void vApplicationMallocFailedHook(void)
 {
-    printf("Tas FreeRTOS épuisé\n");
+    LOGE("faute", "tas FreeRTOS épuisé");
     Error_Handler();
 }
 
 #ifdef USE_FULL_ASSERT
 void assert_failed(uint8_t *file, uint32_t line)
 {
-    printf("HAL assert %s:%lu\n", file, (unsigned long)line);
+    LOGE("faute", "assertion de la HAL : %s ligne %lu", file, (unsigned long)line);
 }
 #endif

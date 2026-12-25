@@ -145,7 +145,7 @@ void btaudio_pump(void)
         uint32_t since = (xTaskGetTickCount() - last_feed) * portTICK_PERIOD_MS;
         if (since < 200) {
             underruns++;
-            LOG("btaudio", "coupure : dernier son reçu il y a %lu ms, plus long intervalle %lu ms, modem %lu trames",
+            LOGW("btaudio", "coupure : dernier son reçu il y a %lu ms, plus long intervalle %lu ms, modem %lu trames",
                 (unsigned long)since, (unsigned long)max_gap, (unsigned long)peer_max);
         }
         rebuffer = true;

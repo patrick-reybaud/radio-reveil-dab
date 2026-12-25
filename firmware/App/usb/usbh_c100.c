@@ -31,7 +31,7 @@ static USBH_StatusTypeDef class_init(USBH_HandleTypeDef *phost)
     if (itf == 0xFF || itf >= USBH_MAX_NUM_INTERFACES)
         return USBH_FAIL;
     if (phost->device.DevDesc.idVendor != C100_VID || phost->device.DevDesc.idProduct != C100_PID) {
-        LOG("usb", "périphérique %04x:%04x non pris en charge", phost->device.DevDesc.idVendor,
+        LOGW("usb", "périphérique %04x:%04x non pris en charge", phost->device.DevDesc.idVendor,
             phost->device.DevDesc.idProduct);
         return USBH_FAIL;
     }
@@ -117,13 +117,13 @@ static void user_cb(USBH_HandleTypeDef *phost, uint8_t id)
         break;
     case HOST_USER_DISCONNECTION:
         active = false;
-        LOG("usb", "dongle débranché");
+        LOGW("usb", "dongle débranché");
         break;
     case HOST_USER_CONNECTION:
         LOG("usb", "connexion");
         break;
     case HOST_USER_UNRECOVERED_ERROR:
-        LOG("usb", "erreur USB non récupérable, redémarrage de l'hôte");
+        LOGE("usb", "erreur USB non récupérable, redémarrage de l'hôte");
         active = false;
         USBH_ReEnumerate(phost);
         break;
@@ -222,7 +222,7 @@ int c100_xfer(const uint8_t *cmd, uint16_t cmd_len, uint8_t *reply, uint16_t rep
             continue;
         }
         HAL_HCD_HC_Halt(host.pData, c100.out_pipe);
-        LOG("usb", "envoi 0x%02x échoué (%d)", cmd[0], st);
+        LOGW("usb", "envoi 0x%02x échoué (%d)", cmd[0], st);
         return -1;
     }
 
@@ -232,9 +232,9 @@ int c100_xfer(const uint8_t *cmd, uint16_t cmd_len, uint8_t *reply, uint16_t rep
     if (st != USBH_URB_DONE) {
         HAL_HCD_HC_Halt(host.pData, c100.in_pipe);
         if (st == USBH_URB_IDLE)
-            LOG("usb", "pas de réponse à 0x%02x", cmd[0]);
+            LOGW("usb", "pas de réponse à 0x%02x", cmd[0]);
         else
-            LOG("usb", "réception 0x%02x échouée (%d)", cmd[0], st);
+            LOGW("usb", "réception 0x%02x échouée (%d)", cmd[0], st);
         return -1;
     }
     return (int)USBH_LL_GetLastXferSize(&host, c100.in_pipe);

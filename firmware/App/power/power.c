@@ -1,5 +1,7 @@
 #include "power.h"
 
+#include <stdio.h>
+
 #include "FreeRTOS.h"
 #include "app.h"
 #include "audio_out.h"
@@ -10,6 +12,7 @@
 #include "display.h"
 #include "fwupdate.h"
 #include "i2c_bus.h"
+#include "journal.h"
 #include "log.h"
 #include "main.h"
 #include "majauto.h"
@@ -45,6 +48,7 @@ static bool peeking;                 /* écran éteint, un toucher vient de mont
 static uint32_t peek_since;
 static bool enabled = true;
 static bool standby_boot;
+static char reset_text[48] = "inconnue";
 static uint32_t awake_since;
 static bool audio_cut;       /* le codec a été coupé pour la veille et pas encore rallumé */
 static bool announced;
@@ -77,6 +81,13 @@ void power_init(void)
 
     /* Cause du dernier redémarrage */
     uint32_t rsr = RCC->RSR;
+    snprintf(reset_text, sizeof reset_text, "%s",
+             rsr & RCC_RSR_IWDG1RSTF ? "chien de garde" : rsr & RCC_RSR_PORRSTF ? "mise sous tension"
+             : rsr & RCC_RSR_BORRSTF ? "baisse de tension" : rsr & RCC_RSR_SFT1RSTF ? "redémarrage voulu ou arrêt sur erreur"
+             : rsr & RCC_RSR_LPWR1RSTF ? "basse consommation" : rsr & RCC_RSR_PINRSTF ? "broche de reset" : "inconnue");
+    /* Un chien de garde : le poste s'était figé. C'est une erreur à retrouver dans le journal. */
+    if (rsr & RCC_RSR_IWDG1RSTF)
+        LOGE("power", "redémarrage par le chien de garde : le poste ne répondait plus");
     LOG("power", "reset :%s%s%s%s%s%s", rsr & RCC_RSR_IWDG1RSTF ? " chien-de-garde" : "",
         rsr & RCC_RSR_SFT1RSTF ? " logiciel" : "", rsr & RCC_RSR_PORRSTF ? " mise-sous-tension" : "",
         rsr & RCC_RSR_PINRSTF ? " broche" : "", rsr & RCC_RSR_BORRSTF ? " BOR" : "",
@@ -110,6 +121,11 @@ void power_init(void)
     HAL_NVIC_EnableIRQ(RTC_WKUP_IRQn);
     HAL_NVIC_SetPriority(RTC_Alarm_IRQn, 6, 0);
     HAL_NVIC_EnableIRQ(RTC_Alarm_IRQn);
+}
+
+const char *power_reset_text(void)
+{
+    return reset_text;
 }
 
 void power_modem_test(bool off)
@@ -266,7 +282,7 @@ static uint32_t stop_once(bool button_only)
         static bool said;
         if (!said) {
             said = true;
-            LOG("power", "temporisateur de réveil RTC refusé : pas de Stop");
+            LOGE("power", "temporisateur de réveil RTC refusé : pas de Stop");
         }
         i2c_bus_check();   /* rétablit l'horloge du RTC si c'est elle qui manque */
         vTaskDelay(pdMS_TO_TICKS(200));
@@ -274,6 +290,9 @@ static uint32_t stop_once(bool button_only)
     }
     int64_t rtc_before = clock_utc();
     bool apb4_lost = false;
+    /* Ce qui attend va en flash : le sommeil peut durer des heures. Le plus souvent il n'y a rien et
+     * l'appel revient aussitôt ; au pire il laisse finir un effacement de bloc (une seconde). */
+    journal_sync(1500);
     display_suspend();   /* lien DSI en ULPM (utilise HAL_Delay : avant de couper le tick) */
 
     vTaskSuspendAll();
@@ -311,7 +330,7 @@ static uint32_t stop_once(bool button_only)
     xTaskResumeAll();
     i2c_bus_check();
     if (apb4_lost)
-        LOG("power", "horloges APB4 coupées à la sortie du Stop : relancées avant les interruptions");
+        LOGW("power", "horloges APB4 coupées à la sortie du Stop : relancées avant les interruptions");
 
     HAL_RTCEx_DeactivateWakeUpTimer(&hrtc);
     /* Durée du sommeil, à la seconde : l'interface en a besoin, son temps ne doit pas se figer */

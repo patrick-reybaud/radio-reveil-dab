@@ -204,6 +204,8 @@ static uint32_t xTaskGetTickCount(void) { return (uint32_t)(now_us / 1000); }
 #define LOCK()
 #define UNLOCK()
 #define LOG(tag, ...) ((void)0)
+#define LOGW(tag, ...) ((void)0)
+#define LOGE(tag, ...) ((void)0)
 
 /* --- Décodeur et le reste de radio.c dont la tâche a besoin ----------------------------------- */
 

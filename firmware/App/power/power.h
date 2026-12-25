@@ -40,6 +40,8 @@ bool power_screen_asleep(void);
 void power_kick(void);
 /* Vrai si la carte vient de sortir d'un arrêt profond (Standby) */
 bool power_woke_from_standby(void);
+/* Cause du dernier redémarrage, en clair (état rendu à la page de configuration) */
+const char *power_reset_text(void);
 
 /* Essais : désactiver la mise en veille automatique, faire un cycle de Stop (cause du réveil :
  * 1 = RTC, 2 = alarme, 4 = utilisateur) */

@@ -397,7 +397,7 @@ bool sons_message(const char *msg)
         if (!strncmp(msg, "FILE END ", 9)) {
             rx_end((uint32_t)strtoul(msg + 9, NULL, 16));
         } else {
-            LOG("sons", "réception abandonnée par le module à %lu octets", (unsigned long)rx.got);
+            LOGW("sons", "réception abandonnée par le module à %lu octets", (unsigned long)rx.got);
             rx.active = false;
             rx.name[0] = 0;
         }
@@ -468,7 +468,7 @@ void sons_rx_data(uint32_t offset, const uint8_t *data, uint32_t n)
 void sons_poll(void)
 {
     if (rx.active && platform_millis() - rx.last_ms > STALL_MS) {
-        LOG("sons", "réception abandonnée : plus rien reçu depuis %u s, à %lu octets", (unsigned)(STALL_MS / 1000u),
+        LOGW("sons", "réception abandonnée : plus rien reçu depuis %u s, à %lu octets", (unsigned)(STALL_MS / 1000u),
             (unsigned long)rx.got);
         rx.active = false;
         rx.name[0] = 0;
@@ -722,7 +722,7 @@ void ring_voice_render(ring_voice_t *v, int16_t *out, uint32_t frames, float gai
 {
     if (v->file && !son_render(&v->son, out, frames, gain)) {
         /* le fichier ne se lit pas : la cloche prend sa place, un réveil sonne toujours */
-        LOG("sons", "son de l'emplacement %u illisible : la cloche le remplace", v->son.slot + 1u);
+        LOGE("sons", "son de l'emplacement %u illisible : la cloche le remplace", v->son.slot + 1u);
         v->file = false;
         tone_init(&v->gen, TONE_BELL, v->rate);
     }

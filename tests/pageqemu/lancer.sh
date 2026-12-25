@@ -30,7 +30,7 @@ fails=0
 attendu() {
     code=$1; mot=$2; quoi=$3; shift 4
     r=$(curl -s -m 180 -o "$B/reponse" -w '%{http_code}' -H "$H" "$@" || true)
-    if [ "$r" = "$code" ] && grep -q -- "$mot" "$B/reponse"; then
+    if [ "$r" = "$code" ] && { [ -z "$mot" ] || grep -q -- "$mot" "$B/reponse"; }; then
         echo "BON    $quoi"
     else
         echo "ÉCHEC  $quoi : code $r, réponse « $(head -c 200 "$B/reponse") »"
@@ -93,6 +93,62 @@ attendu 403 "Lancez d'abord la mise à jour sans fil" "micrologiciel du module, 
     -H "X-Update-Key: 1234567890" --data-binary "@$B/petit.mp3" "$A/esp32"
 attendu 200 "Tuner 1975" "la page répond encore" -- "$A/"
 
+# ---- État et journal (radio 0.15.0)
+# entete <nom> <valeur attendue> <ce qu'on vérifie> : dans les en-têtes de la dernière réponse
+entete() {
+    v=$(grep -i "^$1:" "$B/entetes" | tr -d '\r' | sed 's/^[^:]*: *//')
+    if [ "$v" = "$2" ]; then echo "BON    $3"; else echo "ÉCHEC  $3 : $1 vaut « $v », attendu « $2 »"; fails=$((fails + 1)); fi
+}
+attendu 200 '"module":{"version":"0.14.0"' "état : le module" -- -H "$T" "$A/etat"
+attendu 200 '"poste":{"version":"0.15.0","compile":"Dec 25 2026 12:00:00"' "état : le poste, dans l'ordre donné par la radio" -- -H "$T" "$A/etat"
+attendu 200 '"enceinte":"Enceinte \\"du salon\\""' "état : guillemets protégés" -- -H "$T" "$A/etat"
+attendu 200 '"traces":"812 lignes, 0 perdues"},"journal":{"premier":7,"dernier":9,"rempli":40000,"bloc":131056}}' "état : le journal" -- -H "$T" "$A/etat"
+python3 -c "import json; json.load(open('$B/reponse'))" && echo "BON    état : JSON entier" || { echo "ÉCHEC  état : JSON illisible"; fails=$((fails + 1)); }
+attendu 403 "refusée" "état sans l'en-tête de la page : refusé" -- "$A/etat"
+attendu 200 "banc: bloc 9 ligne 00000" "journal : début du dernier bloc" -- -D "$B/entetes" -H "$T" "$A/journal?bloc=9&de=0"
+entete X-Journal "9 16384 40000 131056 7 9" "journal : où lire la suite"
+attendu 200 "banc: bloc 9 ligne 00624" "journal : fin du dernier bloc" -- -D "$B/entetes" -H "$T" "$A/journal?bloc=9&de=32768"
+entete X-Journal "9 40000 40000 131056 7 9" "journal : à jour"
+attendu 200 "" "journal : rien de plus quand on est à jour" -- -D "$B/entetes" -H "$T" "$A/journal?bloc=9&de=40000"
+entete X-Journal "9 40000 40000 131056 7 9" "journal : position inchangée"
+[ ! -s "$B/reponse" ] && echo "BON    journal : corps vide" || { echo "ÉCHEC  journal : corps non vide"; fails=$((fails + 1)); }
+attendu 404 "n'existe pas" "journal : bloc trop ancien" -- -D "$B/entetes" -H "$T" "$A/journal?bloc=3&de=0"
+entete X-Journal "0 0 0 131056 7 9" "journal : blocs présents rendus avec le refus"
+attendu 400 "Quel bloc" "journal : sans numéro de bloc" -- -H "$T" "$A/journal"
+attendu 403 "refusée" "journal sans l'en-tête de la page : refusé" -- "$A/journal?bloc=9&de=0"
+# Un bloc entier, morceau par morceau comme le fait la page, comparé à ce que la radio simulée contient
+: > "$B/bloc7"
+de=0
+while [ "$de" -lt 131056 ]; do
+    curl -s -m 60 -H "$H" -H "$T" -D "$B/entetes" -o "$B/morceau" "$A/journal?bloc=7&de=$de" || break
+    cat "$B/morceau" >> "$B/bloc7"
+    suite=$(grep -i "^X-Journal:" "$B/entetes" | tr -d '\r' | awk '{print $3}')
+    [ "${suite:-0}" -gt "$de" ] || break
+    de=$suite
+done
+python3 - "$B/bloc7" <<'PY' && echo "BON    journal : un bloc de 128 Ko lu en entier, octets de flash effacée retirés" || { echo "ÉCHEC  journal : bloc lu différent de celui de la radio"; fails=$((fails + 1)); }
+import sys
+def ligne(seq, n):
+    t = "2026-12-25 14:00:00.000 %s %s banc: bloc %d ligne %05d " % ("R" if n % 3 else "M", "IWE"[n % 7 % 3], seq, n)
+    return (t + "." * (63 - len(t)) + "\n").encode()
+brut = bytearray(b"".join(ligne(7, n) for n in range(131056 // 64 + 1))[:131056])
+attendu = bytes(b for p, b in enumerate(brut) if p % 4096 not in (100, 101))
+lu = open(sys.argv[1], "rb").read()
+sys.exit(0 if lu == attendu else 1)
+PY
+attendu 200 "banc: banc de la page de configuration" "traces du module, en direct" -- -D "$B/entetes" -H "$T" "$A/journal/module"
+grep -qi "^X-Horloge: [0-9]" "$B/entetes" && echo "BON    traces du module : horloge rendue" || { echo "ÉCHEC  traces du module : pas d'horloge"; fails=$((fails + 1)); }
+attendu 200 "démarrage du module 0.14.0" "traces du module : la cause du démarrage" -- -H "$T" "$A/journal/module"
+attendu 403 "refusée" "traces du module sans l'en-tête : refusées" -- "$A/journal/module"
+# Radio qui ne répond pas (éteinte, ou d'avant la 0.15.0)
+attendu 200 "enregistrée" "(la radio se tait)" -- -H "$T" --data "radio-muette-1" "$A/rpkey"
+attendu 200 '"poste":null,"journal":null}' "radio muette : état sans poste ni journal" -- -H "$T" "$A/etat"
+attendu 503 "ne répond pas" "radio muette : journal refusé, avec la raison" -- -H "$T" "$A/journal?bloc=9&de=0"
+attendu 200 "banc: " "radio muette : les traces du module restent lisibles" -- -H "$T" "$A/journal/module"
+attendu 200 "enregistrée" "(la radio revient)" -- -H "$T" --data "radio-revient-1" "$A/rpkey"
+attendu 200 '"poste":{"version":"0.15.0"' "radio revenue : état complet" -- -H "$T" "$A/etat"
+attendu 200 "effacée" "(clé effacée)" -- -H "$T" -X POST "$A/rpkey"
+
 sleep 2
 bilan=$(grep "^bilan" "$C" | tail -1)
 echo "$bilan"
@@ -100,5 +156,22 @@ echo "$bilan" | grep -q "^bilan : 0 anomalie" || fails=$((fails + 1))
 marge=$(echo "$bilan" | sed 's/.*serveur \([0-9]*\) octets.*/\1/')
 [ "${marge:-0}" -ge 1500 ] || { echo "ÉCHEC  pile du serveur : $marge octets de marge seulement"; fails=$((fails + 1)); }
 grep -q "Guru Meditation\|abort()\|Backtrace" "$C" && { echo "ÉCHEC  le module s'est arrêté"; fails=$((fails + 1)); }
+
+# ---- Arrêt sur erreur, provoqué : au démarrage suivant, les traces disent où et pourquoi
+curl -s -m 10 -H "$H" -H "$T" --data "plantage-du-banc" "$A/rpkey" > /dev/null 2>&1 || true
+for i in $(seq 1 60); do [ "$(grep -c "^PRÊT" "$C")" -ge 2 ] && break; sleep 1; done
+if [ "$(grep -c "^PRÊT" "$C")" -ge 2 ]; then
+    echo "BON    le module a redémarré après l'arrêt"
+    attendu 200 "le module s'était arrêté : arrêt sur erreur" "après l'arrêt : il est signalé" -- -H "$T" "$A/journal/module"
+    attendu 200 "cause : StoreProhibited, tâche httpd" "après l'arrêt : la cause et la tâche" -- -H "$T" "$A/journal/module"
+    attendu 200 "pile d'appels : 0x40" "après l'arrêt : la pile d'appels" -- -H "$T" "$A/journal/module"
+    attendu 200 "banc: plantage demandé par l'essai" "après l'arrêt : les traces d'avant sont encore là" -- -H "$T" "$A/journal/module"
+    attendu 200 "datent d'avant son redémarrage" "après l'arrêt : et elles sont marquées" -- -H "$T" "$A/journal/module"
+    grep "pile d'appels" "$B/reponse" | head -1
+    attendu 200 '"reset":"arrêt sur erreur"' "après l'arrêt : l'état le dit aussi" -- -H "$T" "$A/etat"
+else
+    echo "ÉCHEC  le module n'a pas redémarré après l'arrêt provoqué"; tail -15 "$C"
+    fails=$((fails + 1))
+fi
 echo "page de configuration : $fails échec(s)"
 [ "$fails" = 0 ]

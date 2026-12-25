@@ -12,7 +12,9 @@
 #include "esp_app_format.h"
 #include "esp_attr.h"
 #include "esp_http_server.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -27,6 +29,8 @@
 #include "replay.h"
 #include "sdkconfig.h"
 #include "sonscat.h"
+#include "esp_wifi.h"
+#include "traces.h"
 #include "trial.h"
 
 /* Sans cette option, ni l'application ni le chargeur de l'ESP32 ne savent revenir à l'ancienne
@@ -536,7 +540,7 @@ static esp_err_t rpkey_post(httpd_req_t *req)
     if (!replay_key_set(k))
         return reply(req, "500 Internal Server Error", "Enregistrement impossible.");
     replay_key_check();
-    return reply(req, "200 OK", "Clé Radio France enregistrée. Vérification en cours : voir l'état en haut de la page.");
+    return reply(req, "200 OK", "Clé Radio France enregistrée. Vérification en cours : son état s'affiche ci-dessus.");
 }
 
 /* Liste des sons du poste, pour la page */
@@ -596,6 +600,136 @@ static esp_err_t son_del_post(httpd_req_t *req)
     return reply(req, r ? "500 Internal Server Error" : "504 Gateway Timeout", r ? "Le poste n'a pas pu le supprimer." : NO_SOUNDS);
 }
 
+/* ---------------------------------------------------------------- état et journal */
+
+static const char NOT_OURS[] = "Requête refusée : ouvrez la page par l'adresse affichée sur le poste.";
+
+static esp_err_t plain(httpd_req_t *req, const char *status, const char *text)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, text);
+}
+
+/* État du module, de la radio et du journal, pour le tableau de bord de la page. Comme les sons et
+ * la clé : sans clé de session, pour qui est sur le réseau de la maison (from_our_page). */
+static esp_err_t etat_get(httpd_req_t *req)
+{
+    static char json[2600], poste[sizeof ((jrncat_etat_t *)0)->json];
+    char ssid[80], rf[120], page[24] = "";
+    web_used();
+    if (!from_our_page(req))
+        return plain(req, "403 Forbidden", NOT_OURS);
+    wifi_ap_record_t ap = {0};
+    bool joined = net_ip()[0] && esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    jrncat_json_str(ssid, sizeof ssid, net_ssid());
+    jrncat_json_str(rf, sizeof rf, replay_key_text());
+    if (!on)
+        snprintf(page, sizeof page, ",\"page_min\":%u", (unsigned)((replay_net_hold_left() + 59999u) / 60000u));
+    int n = snprintf(json, sizeof json,
+                     "{\"module\":{\"version\":\"%s\",\"marche\":%lu,\"reset\":\"%s\",\"tas\":%u,\"tas_min\":%u,\"ext\":%u,"
+                     "\"ssid\":%s,\"ip\":\"%s\",\"rssi\":%d,\"canal\":%d,\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\","
+                     "\"bt\":%s,\"maj\":%s,\"lien\":%s,\"rf\":%s%s},\"poste\":",
+                     esp_app_get_description()->version, (unsigned long)(esp_timer_get_time() / 1000000), traces_reset_text(),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), ssid, net_ip(), joined ? ap.rssi : 0,
+                     joined ? ap.primary : 0, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bt_is_on() ? "true" : "false",
+                     on ? "true" : "false", link_is_up() ? "true" : "false", rf, page);
+    /* La radio : son état, puis celui de son journal. Muette (non reliée, ou d'avant la 0.15.0) : null. */
+    bool answers = traces_etat(poste, sizeof poste);
+    n += snprintf(json + n, sizeof json - (size_t)n, "%s,\"journal\":", answers ? poste : "null");
+    jrncat_state_t js;
+    if (answers && traces_journal_state(&js) == TRACES_OK)
+        snprintf(json + n, sizeof json - (size_t)n, "{\"premier\":%lu,\"dernier\":%lu,\"rempli\":%lu,\"bloc\":%lu}}",
+                 (unsigned long)js.first, (unsigned long)js.last, (unsigned long)js.fill, (unsigned long)js.cap);
+    else
+        snprintf(json + n, sizeof json - (size_t)n, "null}");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, json);
+}
+
+/* « GET /journal?bloc=<n>&de=<position> » : un morceau du journal du poste, tel que la radio le garde
+ * en flash (16 Ko au plus). L'en-tête X-Journal dit où lire la suite : bloc servi, position après ce
+ * morceau, longueur du bloc, capacité d'un bloc, plus ancien et plus récent blocs présents. */
+static esp_err_t journal_get(httpd_req_t *req)
+{
+    char query[64] = "", v[16] = "", hdr[80];
+    web_used();
+    if (!from_our_page(req))
+        return plain(req, "403 Forbidden", NOT_OURS);
+    uint32_t seq = 0, off = 0;
+    if (httpd_req_get_url_query_str(req, query, sizeof query) == ESP_OK) {
+        if (httpd_query_key_value(query, "bloc", v, sizeof v) == ESP_OK)
+            seq = (uint32_t)strtoul(v, NULL, 10);
+        if (httpd_query_key_value(query, "de", v, sizeof v) == ESP_OK)
+            off = (uint32_t)strtoul(v, NULL, 10) & ~1u;
+    }
+    if (!seq)
+        return plain(req, "400 Bad Request", "Quel bloc ?");
+    jrncat_state_t js;
+    if (!traces_block_cap() && traces_journal_state(&js) == TRACES_ABSENT)
+        return plain(req, "503 Service Unavailable", "Le poste n'a pas de journal : sa mémoire externe ne répond pas.");
+    /* En mémoire externe de préférence : l'interne est comptée, avec le Bluetooth et le Wi-Fi ensemble */
+    uint32_t cap = 16384;
+    uint8_t *buf = heap_caps_malloc_prefer(cap, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!buf)
+        buf = heap_caps_malloc(cap = 4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!buf)
+        return plain(req, "503 Service Unavailable", "Mémoire du module insuffisante pour l'instant.");
+    jrncat_piece_t p;
+    traces_result_t r = traces_piece(seq, off, buf, cap, &p);
+    esp_err_t e;
+    if (r == TRACES_SILENT) {
+        e = plain(req, "503 Service Unavailable", "Le poste ne répond pas pour le journal : il faut la version 0.15.0 de la "
+                                                  "radio, et qu'elle soit allumée.");
+    } else if (r == TRACES_ABSENT) {
+        snprintf(hdr, sizeof hdr, "0 0 0 %lu %lu %lu", (unsigned long)traces_block_cap(), (unsigned long)p.first,
+                 (unsigned long)p.last);
+        httpd_resp_set_hdr(req, "X-Journal", hdr);
+        e = plain(req, "404 Not Found", "Ce bloc du journal n'existe pas, ou plus.");
+    } else {
+        /* Octets d'une flash effacée (reste d'une coupure de courant au milieu d'une écriture) : retirés */
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < p.got; i++)
+            if (buf[i] < 0xF8 && buf[i])
+                buf[n++] = buf[i];
+        snprintf(hdr, sizeof hdr, "%lu %lu %lu %lu %lu %lu", (unsigned long)seq, (unsigned long)(off + p.got),
+                 (unsigned long)p.len, (unsigned long)traces_block_cap(), (unsigned long)p.first, (unsigned long)p.last);
+        httpd_resp_set_hdr(req, "X-Journal", hdr);
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        e = httpd_resp_send(req, (const char *)buf, (ssize_t)n);
+    }
+    heap_caps_free(buf);
+    return e;
+}
+
+/* « GET /journal/module » : les traces que le module a encore en mémoire, sans passer par la radio.
+ * C'est ce qui reste à lire quand elle ne répond pas. X-Horloge : l'horloge du module, en
+ * millisecondes, celle qui date chaque ligne. */
+static esp_err_t journal_module_get(httpd_req_t *req)
+{
+    char buf[1024], hdr[16];
+    web_used();
+    if (!from_our_page(req))
+        return plain(req, "403 Forbidden", NOT_OURS);
+    snprintf(hdr, sizeof hdr, "%lu", (unsigned long)esp_log_timestamp());
+    httpd_resp_set_hdr(req, "X-Horloge", hdr);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    uint32_t pos = traces_module_tail(JRNCAT_RING);
+    size_t n;
+    while ((n = traces_module_read(&pos, buf, sizeof buf)) > 0)
+        if (httpd_resp_send_chunk(req, buf, (ssize_t)n) != ESP_OK)
+            return ESP_FAIL;
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
 static bool server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -603,7 +737,7 @@ static bool server_start(void)
     cfg.recv_wait_timeout = 10;
     cfg.send_wait_timeout = 10;
     cfg.lru_purge_enable = true;
-    cfg.max_uri_handlers = 12;
+    cfg.max_uri_handlers = 16;
     if (!sons_sem)
         sons_sem = xSemaphoreCreateBinary();
     if (httpd_start(&server, &cfg) != ESP_OK) {
@@ -620,6 +754,9 @@ static bool server_start(void)
         {.uri = "/sons", .method = HTTP_GET, .handler = sons_get},
         {.uri = "/son", .method = HTTP_POST, .handler = son_post},
         {.uri = "/son/suppr", .method = HTTP_POST, .handler = son_del_post},
+        {.uri = "/etat", .method = HTTP_GET, .handler = etat_get},
+        {.uri = "/journal", .method = HTTP_GET, .handler = journal_get},
+        {.uri = "/journal/module", .method = HTTP_GET, .handler = journal_module_get},
     };
     for (unsigned i = 0; i < sizeof uris / sizeof uris[0]; i++)
         if (httpd_register_uri_handler(server, &uris[i]) != ESP_OK) {

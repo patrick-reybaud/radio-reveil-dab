@@ -1,12 +1,13 @@
 /* Flash externe de la carte (QSPI, 128 Mo), un accès à la fois.
  *
- * Deux usages : la mise à jour sans fil (bt/fwupdate.c, tâche de liaison) et les sons de
+ * Trois usages : la mise à jour sans fil (bt/fwupdate.c, tâche de liaison), les sons de
  * l'utilisateur (audio/sons.c : rangés par la tâche de liaison, lus par la tâche audio quand un
- * réveil sonne). Le pilote de ST n'accepte pas deux appels à la fois : chaque fonction prend un
- * verrou. Un effacement le garde jusqu'à une seconde.
+ * réveil sonne) et le journal du poste (storage/journal.c : écrit par sa tâche, lu par la tâche de
+ * liaison pour la page de configuration). Le pilote de ST n'accepte pas deux appels à la fois :
+ * chaque fonction prend un verrou. Un effacement le garde jusqu'à une seconde.
  *
  * Carte : storage/extflash.c. Simulateur : sim/extflash_sim.c (un fichier). Plan des zones :
- * bt/fw_stage.h pour la mise à jour, audio/sons.c pour les sons.
+ * bt/fw_stage.h pour la mise à jour, audio/sons.c pour les sons, storage/journal.h pour le journal.
  */
 #ifndef EXTFLASH_H
 #define EXTFLASH_H
