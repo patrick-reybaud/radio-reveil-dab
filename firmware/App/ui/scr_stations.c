@@ -33,7 +33,7 @@ static int preset_of(uint16_t sid)
 {
     settings_t *s = settings_get();
     for (int i = 0; i < PRESETS_MAX; i++)
-        if (s->presets[i] == sid)
+        if (s->presets[i] == sid && app_preset_get(i, NULL, 0) == APP_PRESET_DAB)
             return i;
     return -1;
 }
@@ -97,7 +97,8 @@ static void build_list(void)
 
 static uint32_t presets_sum(void)
 {
-    uint32_t sum = 0;
+    /* une radio en ligne mémorisée sur une touche en chasse la station DAB+ : l'étoile s'en va */
+    uint32_t sum = webradio_preset_seq();
     for (int i = 0; i < PRESETS_MAX; i++)
         sum = sum * 31 + settings_get()->presets[i];
     return sum;
@@ -196,7 +197,9 @@ void scr_stations_enter(void)
         filter_eid = 0;
     lv_dropdown_set_options(dd_filter, opts);
     lv_dropdown_set_selected(dd_filter, (uint32_t)sel);
-    marked_sid = ui_rs.sid ? ui_rs.sid : settings_get()->last_sid;
+    /* pendant l'écoute d'une radio en ligne, aucune station de cette liste n'est celle qu'on entend :
+     * le DAB+ resté accordé dessous n'est pas surligné */
+    marked_sid = ui_rp.state != REPLAY_OFF && ui_rp.live ? 0 : ui_rs.sid ? ui_rs.sid : settings_get()->last_sid;
     shown_presets = presets_sum();
     /* sans module, pas de Wi-Fi : la touche n'aurait rien à montrer que les favorites, muettes */
     ui_set_hidden(btn_web, !ui_bt.modem && !webradio_fav_count());

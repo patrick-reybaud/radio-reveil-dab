@@ -1,6 +1,11 @@
 /* Écran principal, radio allumée : heure, molette du volume (ui_volume.c), station, programme,
  * diaporama, différé (retour de 10 s, pause, avance de 10 s), présélections et commandes. En replay,
- * les mêmes sauts de 10 s (UI_JUMP_S). */
+ * les mêmes sauts de 10 s (UI_JUMP_S).
+ *
+ * Une radio en ligne s'y présente exactement comme une station DAB+ : mêmes lignes aux mêmes places,
+ * mêmes trois touches du différé, mêmes présélections, qui gardent l'une ou l'autre sorte de station.
+ * Seul le bout de la ligne du différé diffère : « Replay » pour le DAB+ (quand la station a un
+ * catalogue), « Favori » pour une radio en ligne. */
 #include <stdio.h>
 #include <string.h>
 
@@ -40,6 +45,8 @@ static lv_obj_t *img_slide, *lbl_slide_ph, *pause_veil;
 static lv_obj_t *lbl_station, *lbl_sub, *lbl_artist, *lbl_title, *lbl_dls;
 static lv_obj_t *lbl_ts, *bar_ts, *btn_live;
 static lv_obj_t *btn_preset[UI_PRESETS], *lbl_preset[UI_PRESETS];
+static lv_obj_t *ico_preset_web[UI_PRESETS];     /* petit signe Wi-Fi : la touche garde une radio en ligne */
+static char preset_shown[UI_PRESETS][WEBRADIO_NAME_MAX];    /* nom entier affiché sur chaque touche */
 static lv_obj_t *btn_back, *btn_pause, *btn_fwd, *btn_rp_pause, *btn_timer, *lbl_timer, *btn_fx, *lbl_fx;
 static lv_obj_t *dot_maj;    /* point ambre sur « Réglages » : une nouvelle version attend */
 static lv_obj_t *lbl_bt;     /* icône Bluetooth du bandeau : téléphone ou enceinte connectés */
@@ -48,25 +55,28 @@ static lv_obj_t *bt_row, *ico_bt_play;
 /* Émission en replay : déplacement et retour au direct à la place des présélections, position
  * dans l'émission à la place du différé */
 static lv_obj_t *rp_row, *rp_title, *rp_slider, *rp_dur, *btn_replay;
-/* Radio en ligne : elle se commande comme un replay, sans position ni durée. Deux touches de la
- * rangée changent de nom (« Radios », « Revenir au DAB+ »), et « Favori » s'ajoute au bout de la
- * ligne du différé. */
-static lv_obj_t *btn_rp_list, *btn_rp_back, *btn_web_fav;
+/* Radio en ligne : « Favori », au bout de la ligne du différé, à la place de « Replay » */
+static lv_obj_t *btn_web_fav;
 static int32_t rp_target = -1;     /* curseur tenu : seconde visée, -1 sinon */
-typedef enum { VIEW_RADIO, VIEW_PHONE, VIEW_REPLAY } view_t;
+/* VIEW_WEB : une radio en ligne, que le lecteur du replay lit comme un flux sans fin. Elle se montre
+ * et se commande comme le DAB+ (VIEW_RADIO), pas comme une émission en replay. */
+typedef enum { VIEW_RADIO, VIEW_PHONE, VIEW_REPLAY, VIEW_WEB } view_t;
 static view_t shown_view;
-static bool shown_live;
+
+/* Ce qu'on entend : le téléphone passe devant le replay et la radio en ligne, qui passent devant le DAB+ */
+static view_t view(void)
+{
+    if (ui_bt.phone_playing)
+        return VIEW_PHONE;
+    if (ui_rp.state == REPLAY_OFF)
+        return VIEW_RADIO;
+    return ui_rp.live ? VIEW_WEB : VIEW_REPLAY;
+}
 
 /* Ce qu'on entend est-il une radio en ligne ? */
 static bool web_view(void)
 {
-    return !ui_bt.phone_playing && ui_rp.state != REPLAY_OFF && ui_rp.live;
-}
-
-/* Ce qu'on entend : le téléphone passe devant le replay, qui passe devant la radio */
-static view_t view(void)
-{
-    return ui_bt.phone_playing ? VIEW_PHONE : ui_rp.state != REPLAY_OFF ? VIEW_REPLAY : VIEW_RADIO;
+    return view() == VIEW_WEB;
 }
 
 static lv_image_dsc_t slide_dsc;
@@ -76,28 +86,41 @@ static uint16_t shown_sid = 0xFFFF;
 static void preset_click_cb(lv_event_t *e)
 {
     int n = (int)(uintptr_t)lv_event_get_user_data(e);
-    if (settings_get()->presets[n])
+    switch (app_preset_get(n, NULL, 0)) {
+    case APP_PRESET_WEB:
+        /* celle qu'on écoute déjà : la redemander couperait le son le temps de rouvrir le flux */
+        if (web_view() && webradio_preset_find(ui_rp.web.url) == n)
+            break;
+        if (ui_web_usable())
+            app_play_preset(n);
+        break;
+    case APP_PRESET_DAB:
         app_play_preset(n);
-    else
+        break;
+    default:
         ui_toast("Appui long pour mémoriser la station en cours");
+        break;
+    }
 }
 
+/* Appui long : la touche garde ce qu'on écoute, station DAB+ ou radio en ligne */
 static void preset_long_cb(lv_event_t *e)
 {
     int n = (int)(uintptr_t)lv_event_get_user_data(e);
-    settings_t *s = settings_get();
-    const station_t *st = stations_find(ui_rs.sid);
-    if (!st) {
-        ui_toast("Aucune station en écoute");
-        return;
+    char msg[96];
+    if (web_view()) {
+        if (!app_preset_store_web(n, &ui_rp.web))
+            return;
+        snprintf(msg, sizeof(msg), "%s " LV_SYMBOL_RIGHT " présélection %d", ui_rp.web.name, n + 1);
+    } else {
+        const station_t *st = stations_find(ui_rs.sid);
+        if (!st) {
+            ui_toast("Aucune station en écoute");
+            return;
+        }
+        app_preset_store_station(n, st->sid);
+        snprintf(msg, sizeof(msg), "%s " LV_SYMBOL_RIGHT " présélection %d", st->label, n + 1);
     }
-    for (int i = 0; i < PRESETS_MAX; i++)
-        if (s->presets[i] == st->sid)
-            s->presets[i] = 0;
-    s->presets[n] = st->sid;
-    settings_save();
-    char msg[64];
-    snprintf(msg, sizeof(msg), "%s " LV_SYMBOL_RIGHT " présélection %d", st->label, n + 1);
     ui_toast(msg);
 }
 
@@ -138,7 +161,14 @@ static const lv_font_t *preset_font(const char *text, int32_t width)
 /* Dix secondes en arrière, pour réécouter ce qu'on a mal entendu, ou en avant, pour y revenir */
 static void jump_cb(lv_event_t *e)
 {
-    radio_seek((int32_t)(intptr_t)lv_event_get_user_data(e));
+    int32_t d = (int32_t)(intptr_t)lv_event_get_user_data(e);
+    if (web_view()) {
+        webradio_shift(d);      /* dans ce que le lecteur a gardé du flux */
+        replay_get(&ui_rp);
+        refresh_timeshift();
+        return;
+    }
+    radio_seek(d);
 }
 
 static void fx_cb(lv_event_t *e)
@@ -150,7 +180,7 @@ static void fx_cb(lv_event_t *e)
 static void pause_cb(lv_event_t *e)
 {
     (void)e;
-    if (view() == VIEW_REPLAY) {
+    if (view() == VIEW_REPLAY || view() == VIEW_WEB) {
         replay_pause(ui_rp.state != REPLAY_PAUSED);
         replay_get(&ui_rp);
         refresh_timeshift();
@@ -183,13 +213,8 @@ static void bt_radio_cb(lv_event_t *e)
 /* Replay : recule ou avance du même pas que le direct */
 static void rp_jump_cb(lv_event_t *e)
 {
-    int d = (int)(intptr_t)lv_event_get_user_data(e);
-    if (ui_rp.live) {
-        webradio_shift(d);      /* dans ce qui a été reçu : un direct n'a pas de position */
-    } else {
-        int to = (int)ui_rp.pos_s + d;
-        replay_seek(to > 0 ? (uint32_t)to : 0);
-    }
+    int to = (int)ui_rp.pos_s + (int)(intptr_t)lv_event_get_user_data(e);
+    replay_seek(to > 0 ? (uint32_t)to : 0);
     replay_get(&ui_rp);
     refresh_timeshift();
 }
@@ -220,20 +245,16 @@ static void rp_slider_cb(lv_event_t *e)
 static void rp_live_cb(lv_event_t *e)
 {
     (void)e;
-    bool web = ui_rp.live;
-    if (web)
-        app_web_stop();         /* et elle ne reprendra pas en rallumant le poste */
-    else
-        replay_stop();
+    replay_stop();
     replay_get(&ui_rp);
-    ui_toast(web ? UI_SYM_TOWER "  Retour au DAB+" : UI_SYM_TOWER "  Retour au direct");
+    ui_toast(UI_SYM_TOWER "  Retour au direct");
 }
 
-/* Autre émission, ou autre radio en ligne */
+/* Autre émission */
 static void rp_list_cb(lv_event_t *e)
 {
     (void)e;
-    ui_show(ui_rp.live ? UI_SCR_WEB : UI_SCR_REPLAY);
+    ui_show(UI_SCR_REPLAY);
 }
 
 static void web_fav_cb(lv_event_t *e)
@@ -396,7 +417,7 @@ lv_obj_t *scr_radio_create(void)
     lv_obj_set_size(btn_replay, TS_RIGHT_W, TS_H);
     lv_obj_set_pos(btn_replay, UI_W - UI_PAD - TS_RIGHT_W, TS_Y);
     lv_obj_add_flag(btn_replay, LV_OBJ_FLAG_HIDDEN);
-    /* Radio en ligne : la ranger dans les favorites, ou l'en retirer */
+    /* Radio en ligne, à la même place encore : la ranger dans les favorites, ou l'en retirer */
     btn_web_fav = ui_btn(scr, UI_SYM_STAR "  Favori", &ui_font_20, web_fav_cb, NULL);
     ui_btn_set_checked_style(btn_web_fav);
     lv_obj_set_size(btn_web_fav, TS_RIGHT_W, TS_H);
@@ -453,6 +474,10 @@ lv_obj_t *scr_radio_create(void)
         lv_obj_set_style_text_align(lbl_preset[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_line_space(lbl_preset[i], -2, 0);
         lv_obj_align(lbl_preset[i], LV_ALIGN_CENTER, 0, PRESET_HEAD_H / 2);
+        /* Dans le coin de l'en-tête : la touche garde une radio en ligne (il lui faut le Wi-Fi) */
+        ico_preset_web[i] = ui_label(b, LV_SYMBOL_WIFI, &ui_font_16, UI_COL_DIM);
+        lv_obj_align(ico_preset_web[i], LV_ALIGN_TOP_RIGHT, -8, (PRESET_HEAD_H - lv_font_get_line_height(&ui_font_16)) / 2);
+        lv_obj_add_flag(ico_preset_web[i], LV_OBJ_FLAG_HIDDEN);
         btn_preset[i] = b;
     }
 
@@ -495,10 +520,10 @@ lv_obj_t *scr_radio_create(void)
     jb = ui_btn(rp_row, "10 s  " UI_SYM_FWD10, &ui_font_20, rp_jump_cb, (void *)(intptr_t)UI_JUMP_S);
     lv_obj_set_size(jb, 116, PRESET_H);
     lv_obj_set_pos(jb, 216, 0);
-    btn_rp_list = jb = ui_btn(rp_row, LV_SYMBOL_LIST "  Émissions", &ui_font_20, rp_list_cb, NULL);
+    jb = ui_btn(rp_row, LV_SYMBOL_LIST "  Émissions", &ui_font_20, rp_list_cb, NULL);
     lv_obj_set_size(jb, 176, PRESET_H);
     lv_obj_set_pos(jb, 340, 0);
-    btn_rp_back = jb = ui_btn(rp_row, UI_SYM_TOWER "  Revenir au direct", &ui_font_20, rp_live_cb, NULL);
+    jb = ui_btn(rp_row, UI_SYM_TOWER "  Revenir au direct", &ui_font_20, rp_live_cb, NULL);
     lv_obj_set_size(jb, UI_W - 2 * UI_PAD - 524, PRESET_H);
     lv_obj_set_pos(jb, 524, 0);
     lv_obj_set_style_bg_color(jb, UI_COL_RED, 0);
@@ -542,11 +567,10 @@ static void refresh_slide(void)
     uint16_t w, h;
     static int shown = -1;
     view_t v = view();
-    int kind = (int)v * 2 + (web_view() ? 1 : 0);
-    if (kind != shown) {
-        /* son du téléphone, replay ou radio en ligne : le cadre montre un symbole, l'image est celle du direct */
-        shown = kind;
-        ui_set_text(lbl_slide_ph, v == VIEW_PHONE ? LV_SYMBOL_BLUETOOTH : web_view() ? LV_SYMBOL_WIFI
+    if ((int)v != shown) {
+        /* son du téléphone, replay ou radio en ligne : le cadre montre un symbole, l'image est celle du DAB+ */
+        shown = (int)v;
+        ui_set_text(lbl_slide_ph, v == VIEW_PHONE ? LV_SYMBOL_BLUETOOTH : v == VIEW_WEB ? LV_SYMBOL_WIFI
                                   : v == VIEW_REPLAY ? UI_SYM_REWIND : UI_SYM_MUSIC);
         shown_slide_seq = UINT32_MAX;
     }
@@ -586,6 +610,10 @@ static void refresh_signal(void)
 {
     bool ok = ui_rs.state == RADIO_PLAYING;
     int level = !ok ? 0 : ui_rs.signal >= 85 ? 4 : ui_rs.signal >= 65 ? 3 : ui_rs.signal >= 40 ? 2 : 1;
+    /* Radio en ligne : le module ne donne pas le niveau du Wi-Fi ; les barres disent seulement si le
+     * flux arrive. Celles du DAB+ resté accordé dessous n'auraient rien à voir avec ce qu'on entend. */
+    if (web_view())
+        level = ui_rp.state == REPLAY_PLAYING || ui_rp.state == REPLAY_PAUSED ? 4 : 0;
     for (int i = 0; i < 4; i++) {
         lv_color_t c = i < level ? (level <= 1 ? UI_COL_RED : UI_COL_TEXT) : UI_COL_FAINT;
         ui_set_bg_color(bars[i], c);
@@ -603,21 +631,16 @@ static void set_visible(lv_obj_t *o, bool on)
 }
 
 /* Écoute du téléphone ou d'un replay : les présélections cèdent la place à leurs commandes, et
- * les lignes d'information se réordonnent (provenance en petit en haut, titre en grand). */
+ * les lignes d'information se réordonnent (provenance en petit en haut, titre en grand). Une radio
+ * en ligne garde la disposition du DAB+. */
 static void refresh_view(void)
 {
     view_t v = view();
     ui_set_text(ico_bt_play, ui_bt.phone_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
-    bool live = web_view();
-    if (live != shown_live) {
-        shown_live = live;
-        ui_set_text(lv_obj_get_child(btn_rp_list, 0), live ? LV_SYMBOL_LIST "  Radios" : LV_SYMBOL_LIST "  Émissions");
-        ui_set_text(lv_obj_get_child(btn_rp_back, 0), live ? UI_SYM_TOWER "  Revenir au DAB+" : UI_SYM_TOWER "  Revenir au direct");
-    }
     if (v == shown_view)
         return;
     shown_view = v;
-    bool bt = v == VIEW_PHONE, other = v != VIEW_RADIO;
+    bool bt = v == VIEW_PHONE, other = bt || v == VIEW_REPLAY;
     for (int i = 0; i < UI_PRESETS; i++)
         set_visible(btn_preset[i], !other);
     set_visible(bt_row, bt);
@@ -663,19 +686,42 @@ static void refresh_programme(void)
         return;
     }
     if (web_view()) {
-        /* Radio en ligne : d'où vient le son, le nom de la station en grand, et le titre en cours
-         * quand le flux le donne */
+        /* Radio en ligne, aux places du DAB+ : le nom de la station en grand ; dessous, d'où elle
+         * vient et son format (ou l'enceinte, comme pour le DAB+) ; puis le titre en cours, quand le
+         * flux le donne */
         char fmt[48];
         ui_web_station_text(fmt, sizeof fmt, &ui_rp.web);
-        snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI "  Radio en ligne  ·  %s%s%s", fmt,
-                 ui_bt.speaker == BTCTL_SPK_ON ? "  ·  " LV_SYMBOL_BLUETOOTH " " : "",
-                 ui_bt.speaker == BTCTL_SPK_ON ? ui_bt.speaker_name : "");
+        if (ui_bt.speaker == BTCTL_SPK_ON)
+            snprintf(buf, sizeof(buf), "Radio en ligne  ·  " LV_SYMBOL_BLUETOOTH " %s", ui_bt.speaker_name);
+        else
+            snprintf(buf, sizeof(buf), "Radio en ligne  ·  %s", fmt);
         ui_set_text(lbl_sub, buf);
-        ui_set_text(lbl_station, ui_rp.item.show);
-        ui_set_text(rp_title, ui_rp.now);
-        ui_set_text(lbl_artist, "");
-        ui_set_text(lbl_title, "");
-        ui_set_text(lbl_dls, "");
+        ui_set_text(lbl_station, ui_rp.item.show[0] ? ui_rp.item.show : ui_rp.web.name);
+        if (ui_rp.state == REPLAY_STARTING) {
+            /* comme « Accord… » pour le DAB+ */
+            ui_set_text(lbl_artist, "Connexion…");
+            ui_set_text_color(lbl_artist, UI_COL_DIM);
+            ui_set_text(lbl_title, "");
+            ui_set_text(lbl_dls, "");
+            return;
+        }
+        ui_set_text_color(lbl_artist, UI_COL_ACCENT);
+        /* « Artiste - Titre », l'usage des flux : chacun sur sa ligne, comme le DL Plus du DAB+.
+         * Tout autre texte prend la place principale, comme un texte défilant sans DL Plus. */
+        const char *sep = strstr(ui_rp.now, " - ");
+        bool split = sep && sep != ui_rp.now && sep[3];
+        if (split) {
+            snprintf(buf, sizeof(buf), "%.*s", (int)(sep - ui_rp.now), ui_rp.now);
+            ui_set_text(lbl_artist, buf);
+            ui_set_text(lbl_title, sep + 3);
+            ui_set_text(lbl_dls, "");
+        } else {
+            ui_set_text(lbl_artist, "");
+            ui_set_text(lbl_title, "");
+            ui_set_text(lbl_dls, ui_rp.now);
+        }
+        lv_obj_set_y(lbl_dls, split ? TOP_H + 176 : TOP_H + 100);
+        ui_set_text_color(lbl_dls, split ? UI_COL_DIM : UI_COL_TEXT);
         return;
     }
     if (view() == VIEW_REPLAY) {
@@ -750,26 +796,11 @@ static void refresh_rp_position(bool on)
 {
     char buf[32];
     /* rien reçu encore : le curseur attend de savoir où il en est */
-    bool ready = on && !ui_rp.live && ui_rp.dur_s && (ui_rp.state != REPLAY_STARTING || ui_rp.pos_s);
+    bool ready = on && ui_rp.dur_s && (ui_rp.state != REPLAY_STARTING || ui_rp.pos_s);
     set_visible(rp_slider, ready);
     set_visible(rp_dur, ready);
     if (!on)
         return;
-    if (ui_rp.live) {
-        /* un direct : on y est, ou on est en retard dessus (pause, retour en arrière) */
-        if (ui_rp.state == REPLAY_PAUSED || ui_rp.delay_s) {
-            snprintf(buf, sizeof buf, "−%02u:%02u", (unsigned)(ui_rp.delay_s / 60), (unsigned)(ui_rp.delay_s % 60));
-            ui_set_text(lbl_ts, buf);
-            ui_set_text_color(lbl_ts, UI_COL_ACCENT);
-        } else if (ui_rp.state == REPLAY_STARTING) {
-            ui_set_text(lbl_ts, "Connexion…");
-            ui_set_text_color(lbl_ts, UI_COL_ACCENT);
-        } else {
-            ui_set_text(lbl_ts, "• EN DIRECT");
-            ui_set_text_color(lbl_ts, UI_COL_GREEN);
-        }
-        return;
-    }
     ui_set_text_color(lbl_ts, UI_COL_ACCENT);
     if (!ready) {
         ui_set_text(lbl_ts, ui_rp.state == REPLAY_STARTING ? "Chargement…" : "");
@@ -819,21 +850,21 @@ static void refresh_timeshift(void)
     const radio_status_t *r = &ui_rs;
     char buf[48];
     view_t v = view();
-    bool live_radio = v == VIEW_RADIO && r->state == RADIO_PLAYING;
-    bool paused = v == VIEW_REPLAY ? ui_rp.state == REPLAY_PAUSED : v == VIEW_RADIO && r->paused;
-    bool late = live_radio && (r->paused || r->delay_s);
-    bool web = web_view();
-    bool web_late = web && (ui_rp.state == REPLAY_PAUSED || ui_rp.delay_s);
+    bool web = v == VIEW_WEB;
+    /* Une station s'entend, DAB+ ou en ligne : le différé se montre et se commande de la même façon.
+     * Seule change la source des chiffres : le tampon de la radio, ou ce que le lecteur a gardé du flux. */
+    bool tuned = web ? ui_rp.state == REPLAY_PLAYING || ui_rp.state == REPLAY_PAUSED
+                     : v == VIEW_RADIO && r->state == RADIO_PLAYING;
+    bool paused = v == VIEW_RADIO ? r->paused : (web || v == VIEW_REPLAY) && ui_rp.state == REPLAY_PAUSED;
+    uint32_t delay = web ? ui_rp.delay_s : r->delay_s;
+    uint32_t kept = web ? ui_rp.delay_s + ui_rp.back_s : r->buffer_s;   /* du plus ancien son gardé jusqu'au direct */
+    bool late = tuned && (paused || delay);
     refresh_rp_position(v == VIEW_REPLAY);
-    set_visible(btn_replay, live_radio && !late && ui_replay_offered());
-    set_visible(btn_live, late || web_late);
-    /* en radio en ligne, « Favori » tient le bout de la ligne : « DIRECT » se range à sa gauche */
-    static bool live_left;
-    if (web != live_left) {
-        live_left = web;
-        lv_obj_set_x(btn_live, UI_W - UI_PAD - TS_RIGHT_W - (web ? TS_RIGHT_W + 8 : 0));
-    }
-    set_visible(btn_web_fav, web);
+    /* Au bout de la ligne, une seule touche : « DIRECT » quand on est en retard ; sinon « Replay »
+     * (DAB+, si la station a un catalogue) ou « Favori » (radio en ligne) */
+    set_visible(btn_live, late);
+    set_visible(btn_replay, v == VIEW_RADIO && tuned && !late && ui_replay_offered());
+    set_visible(btn_web_fav, web && !late);
     if (web) {
         bool fav = webradio_fav_uid(ui_rp.web.url) != 0;
         if (fav != lv_obj_has_state(btn_web_fav, LV_STATE_CHECKED)) {
@@ -844,31 +875,69 @@ static void refresh_timeshift(void)
         }
     }
     set_visible(bar_ts, late);
-    /* Les trois touches ne valent que pour la radio ; le replay a les siennes, à la place des stations */
-    set_visible(btn_back, live_radio);
-    set_visible(btn_pause, live_radio);
-    set_visible(btn_fwd, live_radio);
+    /* Les trois touches valent pour le DAB+ et la radio en ligne ; le replay a les siennes, à la
+     * place des stations */
+    set_visible(btn_back, tuned);
+    set_visible(btn_pause, tuned);
+    set_visible(btn_fwd, tuned);
     lv_obj_set_y(lbl_ts, late ? TS_Y + 2 : TS_Y + 10);
     if (v == VIEW_REPLAY) {
         /* texte posé par refresh_rp_position */
-    } else if (!live_radio) {
+    } else if (!tuned) {
         ui_set_text(lbl_ts, "");
     } else if (late) {
-        snprintf(buf, sizeof(buf), "−%02u:%02u", (unsigned)(r->delay_s / 60), (unsigned)(r->delay_s % 60));
+        snprintf(buf, sizeof(buf), "−%02u:%02u", (unsigned)(delay / 60), (unsigned)(delay % 60));
         ui_set_text(lbl_ts, buf);
         ui_set_text_color(lbl_ts, UI_COL_ACCENT);
-        uint32_t span = r->buffer_s ? r->buffer_s : 1;
+        uint32_t span = kept ? kept : 1;
         lv_bar_set_range(bar_ts, 0, (int32_t)span);
-        lv_bar_set_value(bar_ts, (int32_t)(span - (r->delay_s < span ? r->delay_s : span)), LV_ANIM_OFF);
+        lv_bar_set_value(bar_ts, (int32_t)(span - (delay < span ? delay : span)), LV_ANIM_OFF);
     } else {
         ui_set_text(lbl_ts, "• EN DIRECT");
         ui_set_text_color(lbl_ts, UI_COL_GREEN);
     }
-    set_enabled(btn_back, r->buffer_s > r->delay_s + 1);    /* il reste de quoi reculer */
+    set_enabled(btn_back, kept > delay + 1);                /* il reste de quoi reculer */
     set_enabled(btn_fwd, late);                             /* rien devant le direct */
-    show_pause(btn_pause, live_radio && paused);
+    show_pause(btn_pause, tuned && paused);
     show_pause(btn_rp_pause, v == VIEW_REPLAY && paused);
     set_visible(pause_veil, paused);
+}
+
+/* Nom d'une station sur sa touche : deux lignes au plus. Les noms du DAB+ (16 caractères) y tiennent
+ * toujours ; ceux des radios en ligne peuvent être bien plus longs, et sont alors coupés par « … ».
+ * `out` reçoit le texte à afficher ; retourne la police qui convient. */
+static const lv_font_t *preset_fit(const char *name, int32_t width, char *out, size_t size)
+{
+    const lv_font_t *font = preset_font(name, width);
+    lv_point_t sz;
+    snprintf(out, size, "%s", name);
+    for (int pass = 0; pass < 2; pass++) {
+        int32_t two = 2 * lv_font_get_line_height(font) - 2;    /* interligne de -2, comme le libellé */
+        lv_text_get_size(&sz, out, font, 0, -2, width, LV_TEXT_FLAG_NONE);
+        if (sz.y <= two)
+            return font;
+        if (font == &ui_font_20) {
+            font = &ui_font_16;     /* d'abord plus petit */
+            continue;
+        }
+        /* toujours trop long : on retire des caractères (entiers, en UTF-8) jusqu'à ce que « … » tienne */
+        size_t n = strlen(name);
+        if (n > size - 4)
+            n = size - 4;
+        while (n) {
+            n--;
+            while (n && ((unsigned char)name[n] & 0xC0) == 0x80)
+                n--;
+            size_t k = n;
+            while (k && name[k - 1] == ' ')
+                k--;
+            snprintf(out, size, "%.*s…", (int)k, name);
+            lv_text_get_size(&sz, out, font, 0, -2, width, LV_TEXT_FLAG_NONE);
+            if (sz.y <= two)
+                break;
+        }
+    }
+    return font;
 }
 
 void scr_radio_refresh(void)
@@ -909,15 +978,24 @@ void scr_radio_refresh(void)
     refresh_programme();
     refresh_timeshift();
 
+    /* Chaque touche : le nom de sa station, DAB+ ou en ligne ; encadrée si c'est elle qu'on écoute */
+    bool web = web_view();
+    int web_cur = web ? webradio_preset_find(ui_rp.web.url) : -1;
     for (int i = 0; i < UI_PRESETS; i++) {
-        const station_t *st = stations_find(s->presets[i]);
-        const char *name = st ? st->label : "—";
-        if (strcmp(lv_label_get_text(lbl_preset[i]), name) != 0) {
-            lv_obj_set_style_text_font(lbl_preset[i], preset_font(name, (UI_W - 2 * UI_PAD - (UI_PRESETS - 1) * 8) / UI_PRESETS - 12), 0);
-            lv_label_set_text(lbl_preset[i], name);
+        char name[WEBRADIO_NAME_MAX];
+        app_preset_kind_t kind = app_preset_get(i, name, sizeof name);
+        if (kind == APP_PRESET_EMPTY)
+            snprintf(name, sizeof name, "—");
+        if (strcmp(preset_shown[i], name) != 0) {
+            char text[WEBRADIO_NAME_MAX + 4];
+            snprintf(preset_shown[i], sizeof preset_shown[i], "%s", name);
+            lv_obj_set_style_text_font(lbl_preset[i], preset_fit(name, (UI_W - 2 * UI_PAD - (UI_PRESETS - 1) * 8) / UI_PRESETS - 12,
+                                                                 text, sizeof text), 0);
+            lv_label_set_text(lbl_preset[i], text);
         }
-        ui_set_text_color(lbl_preset[i], st ? UI_COL_TEXT : UI_COL_FAINT);
-        bool cur = st && st->sid == ui_rs.sid;
+        ui_set_text_color(lbl_preset[i], kind != APP_PRESET_EMPTY ? UI_COL_TEXT : UI_COL_FAINT);
+        ui_set_hidden(ico_preset_web[i], kind != APP_PRESET_WEB);
+        bool cur = kind == APP_PRESET_WEB ? web_cur == i : kind == APP_PRESET_DAB && !web && s->presets[i] == ui_rs.sid;
         ui_set_border_width(btn_preset[i], cur ? 2 : 0);
     }
 

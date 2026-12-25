@@ -511,22 +511,52 @@ void ui_toast_again(void)
 
 /* --- Popups communs ------------------------------------------------------ */
 
+/* Ce qu'on mémorise : une station DAB+ (assign_sid), ou une radio en ligne (assign_sid nul) */
 static uint16_t assign_sid;
+static webradio_t assign_web;
 
 static void assign_cb(lv_event_t *e)
 {
     int n = (int)(uintptr_t)lv_event_get_user_data(e);
-    settings_t *s = settings_get();
-    for (int i = 0; i < PRESETS_MAX; i++)       /* une station n'occupe qu'une touche */
-        if (s->presets[i] == assign_sid)
-            s->presets[i] = 0;
-    s->presets[n] = assign_sid;
-    settings_save();
+    char msg[96];
+    if (assign_sid) {
+        app_preset_store_station(n, assign_sid);
+        const station_t *st = stations_find(assign_sid);
+        snprintf(msg, sizeof(msg), "%s " LV_SYMBOL_RIGHT " présélection %d", st ? st->label : "?", n + 1);
+    } else {
+        app_preset_store_web(n, &assign_web);
+        snprintf(msg, sizeof(msg), "%s " LV_SYMBOL_RIGHT " présélection %d", assign_web.name, n + 1);
+    }
     ui_modal_close();
-    const station_t *st = stations_find(assign_sid);
-    char msg[64];
-    snprintf(msg, sizeof(msg), "%s " LV_SYMBOL_RIGHT " présélection %d", st ? st->label : "?", n + 1);
     ui_toast(msg);
+}
+
+/* `held_by` : la touche qui garde déjà cette station, -1 si aucune */
+static void assign_open(const char *name, int held_by)
+{
+    char title[96];
+    snprintf(title, sizeof(title), "Mémoriser « %s »", name);
+    lv_obj_t *c = ui_modal_open(title);
+    /* 3 × 2 grandes touches : numéro, puis station actuelle, DAB+ ou en ligne */
+    const int gap = 16, w = (UI_CONTENT_W - 2 * gap) / 3, h = (UI_CONTENT_H - gap) / 2;
+    for (int i = 0; i < UI_PRESETS; i++) {
+        char held[WEBRADIO_NAME_MAX];
+        bool used = app_preset_get(i, held, sizeof held) != APP_PRESET_EMPTY;
+        lv_obj_t *b = ui_btn(c, NULL, NULL, assign_cb, (void *)(uintptr_t)i);
+        lv_obj_set_size(b, w, h);
+        lv_obj_set_pos(b, (i % 3) * (w + gap), (i / 3) * (h + gap));
+        char num[4];
+        snprintf(num, sizeof(num), "%d", i + 1);
+        lv_obj_t *l = ui_label(b, num, &ui_font_36, UI_COL_ACCENT);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, -30);
+        l = ui_label(b, used ? held : "libre", &ui_font_20, used ? UI_COL_TEXT : UI_COL_FAINT);
+        lv_obj_set_width(l, w - 24);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, 30);
+        if (i == held_by)
+            lv_obj_set_style_border_width(b, 2, 0), lv_obj_set_style_border_color(b, UI_COL_ACCENT, 0);
+    }
 }
 
 void ui_preset_assign_popup(uint16_t sid)
@@ -537,29 +567,20 @@ void ui_preset_assign_popup(uint16_t sid)
         return;
     }
     assign_sid = sid;
-    char title[64];
-    snprintf(title, sizeof(title), "Mémoriser « %s »", st->label);
-    lv_obj_t *c = ui_modal_open(title);
-    settings_t *s = settings_get();
-    /* 3 × 2 grandes touches : numéro, puis station actuelle */
-    const int gap = 16, w = (UI_CONTENT_W - 2 * gap) / 3, h = (UI_CONTENT_H - gap) / 2;
-    for (int i = 0; i < UI_PRESETS; i++) {
-        const station_t *p = stations_find(s->presets[i]);
-        lv_obj_t *b = ui_btn(c, NULL, NULL, assign_cb, (void *)(uintptr_t)i);
-        lv_obj_set_size(b, w, h);
-        lv_obj_set_pos(b, (i % 3) * (w + gap), (i / 3) * (h + gap));
-        char num[4];
-        snprintf(num, sizeof(num), "%d", i + 1);
-        lv_obj_t *l = ui_label(b, num, &ui_font_36, UI_COL_ACCENT);
-        lv_obj_align(l, LV_ALIGN_CENTER, 0, -30);
-        l = ui_label(b, p ? p->label : "libre", &ui_font_20, p ? UI_COL_TEXT : UI_COL_FAINT);
-        lv_obj_set_width(l, w - 24);
-        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-        lv_obj_align(l, LV_ALIGN_CENTER, 0, 30);
-        if (p && p->sid == sid)
-            lv_obj_set_style_border_width(b, 2, 0), lv_obj_set_style_border_color(b, UI_COL_ACCENT, 0);
-    }
+    int held_by = -1;
+    for (int i = 0; i < UI_PRESETS; i++)
+        if (settings_get()->presets[i] == sid && app_preset_get(i, NULL, 0) == APP_PRESET_DAB)
+            held_by = i;
+    assign_open(st->label, held_by);
+}
+
+void ui_preset_assign_web_popup(const webradio_t *st)
+{
+    if (!st->url[0] || !st->name[0])
+        return;
+    assign_sid = 0;
+    assign_web = *st;
+    assign_open(st->name, webradio_preset_find(st->url));
 }
 
 /* --- Navigation ---------------------------------------------------------- */
@@ -914,11 +935,10 @@ void ui_key(int key)
     }
     case UI_KEY_LEFT:
     case UI_KEY_RIGHT: {
-        /* pendant un replay, le joystick recule ou avance du même pas que les touches */
+        /* pendant un replay, le joystick recule ou avance du même pas que les touches ; une radio en
+         * ligne, elle, se commande comme le DAB+ : il passe d'une présélection à l'autre */
         bool fwd = key == UI_KEY_RIGHT;
-        if (replay_active() && ui_rp.live)
-            webradio_shift(fwd ? UI_JUMP_S : -UI_JUMP_S);     /* radio en ligne : dans ce qui a été reçu */
-        else if (replay_active())
+        if (replay_active() && !ui_rp.live)
             replay_seek(fwd ? ui_rp.pos_s + UI_JUMP_S : ui_rp.pos_s > UI_JUMP_S ? ui_rp.pos_s - UI_JUMP_S : 0);
         else
             app_preset_step(fwd ? 1 : -1);

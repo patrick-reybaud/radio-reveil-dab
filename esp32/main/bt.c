@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "audio.h"
+#include "avdtp_garde.h"
 #include "btlink_proto.h"
 #include "btstack.h"
 #include "btstack_port_esp32.h"
@@ -49,6 +50,13 @@ static const char *TAG = "bt";
 #define SPK_RETRY_MS 4000
 #define SPK_BG_RETRY_MS 60000     /* ensuite, un essai discret par minute, téléphone muet */
 #define SPK_CONNECT_TIMEOUT_MS 25000
+#define SPK_ADOPT_CHECK_MS 1500   /* liaison ouverte par l'enceinte : temps laissé à la pile avant de s'en mêler */
+#define SPK_REJECT_GRACE_MS 3000  /* demande refusée par l'enceinte : temps qu'on lui laisse pour configurer elle-même */
+#define SPK_ROLE_WAIT_MS 1000     /* rôle de maître demandé au téléphone : temps laissé au changement avant d'appeler */
+/* Causes d'un échec propres au modem, à côté de celles de BTstack (contrôleur, L2CAP) : elles
+ * suivent « SPK FAIL », et la radio, boîtier fermé, n'a qu'elles pour dire ce qui s'est passé. */
+#define SPK_ERR_NO_STREAM 0xF1    /* reliée, mais le flux ne s'est pas ouvert à temps */
+#define SPK_ERR_REJECTED 0xA0     /* + numéro de la demande AVDTP que l'enceinte a refusée (3 : configuration) */
 #define TX_TIMER_MS 10
 #define SBC_STORAGE 1030
 #define AVRCP_CONNECT_DELAY_MS 2000
@@ -78,6 +86,8 @@ static uint8_t sink_seid;
 static struct {
     bool connected, playing;
     uint16_t a2dp_cid, avrcp_cid;
+    hci_con_handle_t handle;
+    bool role_asked;   /* le rôle de maître lui a déjà été demandé (une fois par connexion) */
     bd_addr_t addr;
     char name[DEV_NAME_MAX];
     char title[META_MAX + 1], artist[META_MAX + 1], album[META_MAX + 1];
@@ -113,9 +123,11 @@ static struct {
     bool pending;     /* une autre enceinte est demandée : on s'y connecte dès que l'actuelle est lâchée */
     spk_id_t next;
     uint8_t last_status;
+    bool start_asked; /* le démarrage du flux est demandé à l'enceinte pour l'essai en cours */
 } spk;
 
-static btstack_timer_source_t spk_timer, spk_watchdog;
+static btstack_timer_source_t spk_timer, spk_watchdog, spk_check;
+static uint32_t spk_watch_ms;      /* délai de garde en cours (25 s, ou 3 s après un refus) : pour la trace */
 static const btstack_sbc_encoder_t *enc;
 static btstack_sbc_encoder_bluedroid_t enc_ctx;
 static struct {
@@ -134,6 +146,7 @@ static void spk_connect(bool announce);
 static void spk_schedule(uint32_t ms);
 static void spk_released(void);
 static void spk_take_pending(void);
+static void spk_check_cb(btstack_timer_source_t *t);
 
 /* Lâche la liaison en cours avec l'enceinte. Sa fin arrive par un événement ; si BTstack n'a
  * rien à couper (appel encore en cours), on la constate tout de suite. */
@@ -349,8 +362,90 @@ static void spk_watchdog_cb(btstack_timer_source_t *t)
 {
     (void)t;
     if (spk.state == SPK_CONNECTING && spk.cid) {
-        ESP_LOGW(TAG, "enceinte : pas de flux après %d s, on lâche", SPK_CONNECT_TIMEOUT_MS / 1000);
+        ESP_LOGW(TAG, "enceinte : pas de flux après %u s, on lâche", (unsigned)(spk_watch_ms / 1000u));
+        if (!spk.last_status)
+            spk.last_status = SPK_ERR_NO_STREAM;
         spk_drop();   /* la fin de liaison compte l'échec */
+    }
+}
+
+static void spk_watch(uint32_t ms)
+{
+    spk_watch_ms = ms;
+    btstack_run_loop_remove_timer(&spk_watchdog);
+    btstack_run_loop_set_timer_handler(&spk_watchdog, spk_watchdog_cb);
+    btstack_run_loop_set_timer(&spk_watchdog, ms);
+    btstack_run_loop_add_timer(&spk_watchdog);
+}
+
+/* L'essai en cours ne peut plus aboutir : on lâche la liaison sans attendre le délai de garde, la
+ * fin de liaison compte l'échec avec cette cause */
+static void spk_give_up(uint8_t status)
+{
+    spk.last_status = status;
+    spk_drop();
+}
+
+/* Le flux est ouvert : on demande à l'enceinte de le démarrer, une seule fois par essai (une
+ * seconde demande serait refusée, et ce refus pris pour un échec) */
+static void spk_start(void)
+{
+    if (spk.start_asked)
+        return;
+    spk.start_asked = true;
+    a2dp_source_start_stream(spk.cid, source_seid);
+}
+
+/* BTstack garde par liaison la trace d'une découverte remise à plus tard (un seul appareil est
+ * configuré à la fois), et ne l'efface pas quand l'appareil s'est configuré lui-même entre-temps.
+ * Elle ressort plus tard, à la fin de la découverte d'un autre appareil, sur une liaison déjà
+ * configurée : assertion de BTstack (a2dp.c, « sep_discovery_cid == 0 »), donc arrêt du modem. Vu
+ * sur le banc (tests/btduo, « prise ») : téléphone relié, puis une enceinte qui annonce son
+ * récepteur déjà pris. Une liaison configurée n'a plus rien à découvrir : on efface. */
+static void forget_postponed_discovery(uint16_t cid)
+{
+    avdtp_connection_t *c = avdtp_get_connection_for_avdtp_cid(cid);
+    if (c)
+        c->a2dp_sink_config_process.discover_seps = c->a2dp_source_config_process.discover_seps = false;
+}
+
+/* La liaison de signalisation avec l'enceinte existe sans que nous l'ayons demandée : l'enceinte,
+ * rallumée, a rappelé le poste. On la fait nôtre et on attend le flux : BTstack, ou l'enceinte,
+ * mène la configuration, et « flux ouvert » nous arrive comme pour un appel du poste.
+ * `check_ms` plus tard on regarde où en est la pile (spk_check_cb). */
+static void spk_adopt(uint16_t cid, uint32_t check_ms)
+{
+    spk.cid = cid;
+    spk.state = SPK_CONNECTING;
+    spk.announce = true;
+    spk.last_status = 0;
+    spk.start_asked = false;
+    ESP_LOGI(TAG, "l'enceinte %s est revenue d'elle-même", spk.id.name);
+    link_event("SPK CONNECTING %s", addr_str(spk.id.addr));
+    spk_watch(SPK_CONNECT_TIMEOUT_MS);
+    btstack_run_loop_remove_timer(&spk_check);
+    btstack_run_loop_set_timer_handler(&spk_check, spk_check_cb);
+    btstack_run_loop_set_timer(&spk_check, check_ms);
+    btstack_run_loop_add_timer(&spk_check);
+}
+
+/* Liaison ouverte par l'enceinte : la pile avance-t-elle ? */
+static void spk_check_cb(btstack_timer_source_t *t)
+{
+    (void)t;
+    avdtp_connection_t *c = spk.state == SPK_CONNECTING && spk.cid ? avdtp_get_connection_for_avdtp_cid(spk.cid) : NULL;
+    if (!c)
+        return;
+    const a2dp_config_process_t *p = &c->a2dp_source_config_process;
+    if (p->state == A2DP_STREAMING_OPENED) {
+        spk_start();    /* flux ouvert avant que la liaison soit nôtre : son annonce nous a échappé */
+    } else if (!p->outgoing_active && !p->stream_endpoint_configured && (p->state == A2DP_IDLE || p->state == A2DP_CONNECTED)) {
+        /* Ni l'enceinte ni la pile n'ont rien configuré (la pile attendait un autre appareil, ou n'a
+         * pas trouvé son compte) : on le demande, et un échec nous sera cette fois annoncé */
+        uint16_t cid;
+        uint8_t s = a2dp_source_establish_stream(spk.id.addr, &cid);
+        if (s)
+            spk_give_up(s);
     }
 }
 
@@ -360,6 +455,7 @@ static void spk_failed(uint8_t status)
     spk.state = SPK_IDLE;
     spk.last_status = status;
     btstack_run_loop_remove_timer(&spk_watchdog);
+    btstack_run_loop_remove_timer(&spk_check);
     gap_set_class_of_device(COD_SPEAKER);
     /* L'enceinte a perdu notre clé d'appairage (remise à zéro, liste pleine chez elle) : avec la
      * nôtre, tous les essais échoueraient à jamais. On l'oublie, le prochain essai refait
@@ -382,8 +478,13 @@ static void spk_failed(uint8_t status)
         return;
     }
     if (spk.announce) {
-        /* 0x67 : l'enceinte refuse faute de place, elle sert déjà un autre appareil */
-        link_event(status == L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_RESOURCES ? "SPK FAIL BUSY" : "SPK FAIL");
+        /* 0x67 : l'enceinte refuse faute de place, elle sert déjà un autre appareil. Sinon la cause
+         * du dernier essai, en hexadécimal : la radio en fait une phrase (un module d'avant la
+         * version 0.12.0 n'en donnait pas). */
+        if (status == L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_RESOURCES)
+            link_event("SPK FAIL BUSY");
+        else
+            link_event("SPK FAIL %02X", status);
         spk.announce = false;
         if (spk.known)
             link_event("SPK WAIT %s", addr_str(spk.id.addr));
@@ -401,7 +502,32 @@ static void spk_connect(bool announce)
 {
     if (!on || spk.state != SPK_IDLE || spk.cid)
         return;
+    /* L'enceinte a pu rappeler le poste pendant que l'ancienne liaison se défaisait : sa liaison
+     * est là, sans maître. La rappeler serait refusé par la pile ; on prend celle qui existe. */
+    avdtp_connection_t *c = avdtp_get_connection_for_bd_addr(spk.id.addr);
+    if (c && c->state == AVDTP_SIGNALING_CONNECTION_OPENED) {
+        spk_adopt(c->avdtp_cid, 1);
+        return;
+    }
     spk.announce = announce;
+    spk.last_status = 0;    /* la cause d'un essai précédent ne vaut pas pour celui-ci */
+    spk.start_asked = false;
+    /* Avec deux liaisons audio, le poste doit être le maître des deux : esclave de l'une et maître
+     * de l'autre, le contrôleur partage son temps entre deux horloges, et l'appel comme le son en
+     * pâtissent. La pile d'Espressif fait de même dès qu'elle tient plusieurs liaisons audio
+     * (BTA_DM_AVOID_SCATTER_A2DP, bta_av_switch_if_needed). Le téléphone qui appelle est maître
+     * d'office ; le poste demande le rôle en l'acceptant (setup), mais le téléphone peut le lui
+     * avoir refusé : on le redemande une fois, on laisse une seconde au changement, puis on appelle
+     * l'enceinte, qui n'a pas le droit de prendre ce rôle. Sans téléphone, rien ne change.
+     * Non essayé sur le poste. */
+    gap_set_allow_role_switch(!phone.connected);
+    if (phone.connected && !phone.role_asked && gap_get_role(phone.handle) == HCI_ROLE_SLAVE) {
+        phone.role_asked = true;
+        ESP_LOGI(TAG, "le poste est l'esclave du téléphone : rôle de maître demandé avant d'appeler l'enceinte");
+        gap_request_role(phone.addr, HCI_ROLE_MASTER);
+        spk_schedule(SPK_ROLE_WAIT_MS);     /* l'appel part ensuite, que le téléphone ait cédé le rôle ou non */
+        return;
+    }
     gap_set_class_of_device(COD_PHONE);
     uint16_t cid = 0;
     uint8_t s = a2dp_source_establish_stream(spk.id.addr, &cid);
@@ -415,10 +541,7 @@ static void spk_connect(bool announce)
     ESP_LOGI(TAG, "connexion à l'enceinte %s (%s), essai %d", addr_str(spk.id.addr), spk.id.name, spk.tries + 1);
     if (announce)
         link_event("SPK CONNECTING %s", addr_str(spk.id.addr));
-    btstack_run_loop_remove_timer(&spk_watchdog);
-    btstack_run_loop_set_timer_handler(&spk_watchdog, spk_watchdog_cb);
-    btstack_run_loop_set_timer(&spk_watchdog, SPK_CONNECT_TIMEOUT_MS);
-    btstack_run_loop_add_timer(&spk_watchdog);
+    spk_watch(SPK_CONNECT_TIMEOUT_MS);
 }
 
 /* La liaison avec l'enceinte est tombée (ou a été lâchée) */
@@ -427,6 +550,7 @@ static void spk_released(void)
     bool was_streaming = spk.state == SPK_STREAMING, was_connecting = spk.state == SPK_CONNECTING;
     spk.cid = 0;
     tx_stop();
+    btstack_run_loop_remove_timer(&spk_check);
     if (was_connecting) {
         spk_failed(spk.last_status ? spk.last_status : ERROR_CODE_CONNECTION_TIMEOUT);
         return;
@@ -464,12 +588,18 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
                 spk.cid = 0;   /* pas de liaison : pas de fin de liaison à attendre */
                 spk_failed(s);
             }
-        } else if (!s && spk.want && spk.state == SPK_IDLE && !spk.cid && !bd_addr_cmp(a, spk.id.addr)) {
-            /* L'enceinte, rallumée, se reconnecte d'elle-même : on la configure sur cette liaison.
-             * Pas depuis ce rappel : BTstack est au milieu de sa propre découverte. */
-            ESP_LOGI(TAG, "l'enceinte revient d'elle-même");
-            spk.tries = 0;
-            spk_schedule(50);
+        } else if (!s && spk.want && !spk.pending && spk.state == SPK_IDLE && !spk.cid && !bd_addr_cmp(a, spk.id.addr)) {
+            /* L'enceinte, rallumée, rappelle le poste d'elle-même. Sa liaison devient la nôtre tout
+             * de suite, pour que la suite (« flux ouvert ») nous soit comptée ; mais rien n'est
+             * demandé à BTstack depuis ce rappel, il est au milieu de sa propre découverte.
+             *
+             * Jusqu'à la version 0.11.0 on rappelait l'enceinte 50 ms plus tard : la pile refusait
+             * (liaison déjà là, découverte en cours), ouvrait le flux de son côté, et son annonce,
+             * faite pour une liaison qui n'était pas la nôtre, était ignorée. L'enceinte se disait
+             * reliée et ne recevait jamais de son ; l'appel suivant était refusé de même, sans fin.
+             * Banc : tests/btduo, « revient ». */
+            btstack_run_loop_remove_timer(&spk_timer);
+            spk_adopt(cid, SPK_ADOPT_CHECK_MS);
         }
         break;
     }
@@ -486,6 +616,7 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
         uint8_t bp = a2dp_subevent_signaling_media_codec_sbc_configuration_get_max_bitpool_value(packet);
         ESP_LOGI(TAG, "enceinte : SBC %" PRIu32 " Hz, mode %d, bitpool %u", rate, cm, bp);
         link_event("SPK CFG %" PRIu32 " bp=%u", rate, bp);
+        forget_postponed_discovery(a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(packet));
         enc = btstack_sbc_encoder_bluedroid_init_instance(&enc_ctx);
         enc->configure(&enc_ctx, SBC_MODE_STANDARD,
                        a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet),
@@ -495,22 +626,27 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
         break;
     }
     case A2DP_SUBEVENT_STREAM_ESTABLISHED:
-        if (a2dp_subevent_stream_established_get_local_seid(packet) != source_seid ||
-            a2dp_subevent_stream_established_get_a2dp_cid(packet) != spk.cid)
+        if (a2dp_subevent_stream_established_get_a2dp_cid(packet) != spk.cid || !spk.cid)
             break;
         s = a2dp_subevent_stream_established_get_status(packet);
         if (s) {
+            /* (testé avant le numéro du point de flux : quand la découverte n'a trouvé aucun
+             * récepteur libre, 0x39, BTstack annonce l'échec sans numéro, et il passait inaperçu
+             * jusqu'au délai de garde) */
             ESP_LOGW(TAG, "enceinte : flux refusé (0x%02x)", s);
-            spk.last_status = s;
-            spk_drop();   /* la fin de liaison compte l'échec */
+            if (spk.state == SPK_CONNECTING)
+                spk_give_up(s);
             break;
         }
-        a2dp_source_start_stream(spk.cid, source_seid);
+        if (a2dp_subevent_stream_established_get_local_seid(packet) != source_seid)
+            break;
+        spk_start();
         break;
     case A2DP_SUBEVENT_STREAM_STARTED:
         if (a2dp_subevent_stream_started_get_local_seid(packet) != source_seid || !enc)
             break;
         btstack_run_loop_remove_timer(&spk_watchdog);
+        btstack_run_loop_remove_timer(&spk_check);
         gap_set_class_of_device(COD_SPEAKER);
         if (spk.state != SPK_STREAMING) {
             spk.state = SPK_STREAMING;
@@ -538,9 +674,19 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
         ESP_LOGI(TAG, "enceinte : pause demandée par l'enceinte, relance");
         a2dp_source_start_stream(spk.cid, source_seid);
         break;
-    case A2DP_SUBEVENT_COMMAND_REJECTED:
-        ESP_LOGW(TAG, "enceinte : commande AVDTP 0x%02x refusée", a2dp_subevent_command_rejected_get_signal_identifier(packet));
+    case A2DP_SUBEVENT_COMMAND_REJECTED: {
+        uint8_t si = a2dp_subevent_command_rejected_get_signal_identifier(packet);
+        ESP_LOGW(TAG, "enceinte : commande AVDTP 0x%02x refusée", si);
+        /* Pendant la connexion, un refus arrête la pile là où elle en est : plus rien ne viendrait
+         * d'elle avant le délai de garde, 25 s par essai. On note la cause et on n'attend plus que
+         * quelques secondes : le temps, pour une enceinte qui refuse parce qu'elle configure
+         * elle-même la liaison, d'ouvrir le flux (il nous est alors annoncé comme les autres). */
+        if (spk.state == SPK_CONNECTING && spk.cid && a2dp_subevent_command_rejected_get_a2dp_cid(packet) == spk.cid) {
+            spk.last_status = (uint8_t)(SPK_ERR_REJECTED | (si & 0x0F));
+            spk_watch(SPK_REJECT_GRACE_MS);
+        }
         break;
+    }
     case A2DP_SUBEVENT_STREAM_RELEASED:
         if (a2dp_subevent_stream_released_get_local_seid(packet) != source_seid ||
             a2dp_subevent_stream_released_get_a2dp_cid(packet) != spk.cid)
@@ -570,12 +716,19 @@ static void cmd_spk_connect(const char *args)
         return;
     }
     snprintf(id.name, sizeof id.name, "%s", strlen(args) > 18 ? args + 18 : "");
-    if (spk.want && !bd_addr_cmp(id.addr, spk.id.addr) && spk.state == SPK_STREAMING) {
+    /* La même enceinte qu'avant : la radio la redemande (« Réessayer », quand elle est gardée mais
+     * absente : pendant que le téléphone joue, le modem ne la rappelle pas de lui-même). */
+    bool same = spk.want && !bd_addr_cmp(id.addr, spk.id.addr);
+    if (same && spk.state == SPK_STREAMING) {
         link_event("SPK ON %s", addr_str(spk.id.addr));   /* déjà reliée */
         link_event("SPK NAME %.36s", spk.id.name);
         return;
     }
     link_event("SPK CONNECTING %s", addr_str(id.addr));
+    if (same && spk.state == SPK_CONNECTING) {
+        spk.announce = true;    /* l'essai en cours est le bon : on le laisse aboutir, son échec sera dit */
+        return;
+    }
     if (spk.cid) {
         /* une autre enceinte (ou un essai) est en cours : on la lâche d'abord */
         spk.pending = true;
@@ -583,19 +736,29 @@ static void cmd_spk_connect(const char *args)
         spk_drop();
         return;
     }
+    /* redemandée, une enceinte gardée le reste, sous le nom entier qu'on lui connaît (celui de la
+     * commande est coupé à la longueur d'un message) */
+    bool keep = same && spk.known;
+    if (keep)
+        memcpy(id.name, spk.id.name, sizeof id.name);
     spk.id = id;
     spk.want = true;
-    spk.known = false;
+    spk.known = keep;
     spk.tries = 0;
+    btstack_run_loop_remove_timer(&spk_timer);   /* le rappel en attente n'a plus lieu d'être */
     spk_connect(true);
 }
 
 static void spk_take_pending(void)
 {
+    /* (la même enceinte redemandée pendant que sa liaison se défaisait : elle reste gardée) */
+    bool keep = spk.want && spk.known && !bd_addr_cmp(spk.next.addr, spk.id.addr);
+    if (keep)
+        memcpy(spk.next.name, spk.id.name, sizeof spk.next.name);
     spk.pending = false;
     spk.id = spk.next;
     spk.want = true;
-    spk.known = false;
+    spk.known = keep;
     spk.tries = 0;
     spk_connect(true);
 }
@@ -724,6 +887,8 @@ static void sink_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16
         phone.connected = true;
         phone.playing = false;
         phone.a2dp_cid = cid;
+        phone.handle = a2dp_subevent_signaling_connection_established_get_con_handle(packet);
+        phone.role_asked = false;
         bd_addr_copy(phone.addr, a);
         phone.name[0] = phone.title[0] = phone.artist[0] = phone.album[0] = 0;
         ESP_LOGI(TAG, "téléphone connecté");
@@ -751,6 +916,7 @@ static void sink_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16
         }
         dec = btstack_sbc_decoder_bluedroid_init_instance(&dec_ctx);
         dec->configure(&dec_ctx, SBC_MODE_STANDARD, on_pcm, NULL);
+        forget_postponed_discovery(a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(packet));
         break;
     }
     case A2DP_SUBEVENT_STREAM_ESTABLISHED:
@@ -923,6 +1089,8 @@ static void hci_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
             on = false;
             scanning = false;
             tx_stop();
+            btstack_run_loop_remove_timer(&spk_watchdog);
+            btstack_run_loop_remove_timer(&spk_check);
             if (spk.state != SPK_IDLE)
                 link_event("SPK OFF");   /* l'enceinte reste choisie : rappelée au prochain « BT ON » */
             spk.state = SPK_IDLE;
@@ -937,6 +1105,11 @@ static void hci_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
     case HCI_EVENT_CONNECTION_REQUEST:
         hci_event_connection_request_get_bd_addr(packet, a);
         incoming_note(a, hci_event_connection_request_get_class_of_device(packet));
+        break;
+    case HCI_EVENT_ROLE_CHANGE:
+        hci_event_role_change_get_bd_addr(packet, a);
+        ESP_LOGI(TAG, "rôle face à %s : %s%s", addr_str(a), hci_event_role_change_get_role(packet) ? "esclave" : "maître",
+                 hci_event_role_change_get_status(packet) ? " (changement refusé)" : "");
         break;
     case HCI_EVENT_PIN_CODE_REQUEST:
         /* vieux appareils : code fixe */
@@ -999,8 +1172,9 @@ static void hci_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
 
 static void stat_event(void)
 {
-    link_event("STAT bt=%d spk=%d tel=%d scan=%d tas=%u", on, (int)spk.state, phone.connected, scanning,
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
+    /* g : demandes d'un appareil qui visaient le point de flux de l'autre (avdtp_garde.c) */
+    link_event("STAT bt=%d spk=%d tel=%d scan=%d tas=%u g=%u", on, (int)spk.state, phone.connected, scanning,
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT), avdtp_garde_count());
 }
 
 /* Dans la tâche de BTstack */

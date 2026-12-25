@@ -137,8 +137,10 @@ void ui_toast_again(void);      /* remontre la dernière, retirée avant d'avoir
 void ui_notif_slot(lv_obj_t *scr, lv_obj_t *parent, lv_obj_t *hide, lv_align_t align,
                    int32_t x, int32_t y, int32_t max_w);
 
-/* Popups communs */
+/* Popups communs : choix de la touche de présélection qui gardera cette station DAB+, ou cette radio
+ * en ligne */
 void ui_preset_assign_popup(uint16_t sid);
+void ui_preset_assign_web_popup(const webradio_t *st);
 /* Minuteur de cuisine (ui_timer.c) : fenêtre de réglage (molettes) ou, s'il tourne, temps
  * restant avec − et + ; widget « − ⏱ 04:32 + » pour les écrans ; alerte plein écran. */
 void ui_timer_popup(void);
@@ -270,6 +272,8 @@ void ui_web_top_show(void);
 bool ui_web_fav_toggle(const webradio_t *st);
 /* « FR · MP3 · 128 kbit/s » */
 void ui_web_station_text(char *buf, size_t n, const webradio_t *st);
+/* Le module est-il là, et sait-il écouter une radio en ligne ? Sinon, le dit par une notification */
+bool ui_web_usable(void);
 lv_obj_t *scr_scan_create(void);
 void scr_scan_enter(void);
 void scr_scan_refresh(void);

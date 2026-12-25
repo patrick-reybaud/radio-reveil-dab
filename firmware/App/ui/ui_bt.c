@@ -7,7 +7,8 @@
 
 btctl_status_t ui_bt;
 
-static lv_obj_t *lbl_phone, *lbl_phone_hint, *lbl_spk, *btn_search, *btn_disc;
+static lv_obj_t *lbl_phone, *lbl_phone_hint, *lbl_spk, *btn_search, *btn_disc, *lbl_note;
+static lv_obj_t *btn_retry, *btn_forget;    /* enceinte gardée mais absente : deux demi-touches */
 static lv_obj_t *scan_list, *lbl_scan_state;    /* fenêtre de recherche, NULL si fermée */
 static uint32_t scan_sig = UINT32_MAX;
 
@@ -114,6 +115,57 @@ static void scan_refresh(void)
     scan_rebuild();
 }
 
+/* ---------------------------------------------------------------- enceinte qu'on n'a pas pu joindre */
+
+/* Ce qui s'est passé, d'après la cause donnée par le module (btctl.h), et ce qu'on peut y faire.
+ * Boîtier fermé, l'utilisateur n'a que l'écran pour le savoir : le numéro de la cause est affiché
+ * aussi, pour qui voudra la rapporter. `what` suit le nom de l'enceinte. */
+static void fail_texts(uint8_t code, const char **what, const char **advice)
+{
+    static const char *again = "Éteignez-la, rallumez-la, puis recommencez.";
+    switch (code) {
+    case 0x67:      /* liaison refusée faute de place */
+    case 0x39:      /* son récepteur est pris */
+        *what = "est occupée par un autre appareil";
+        *advice = "Elle est sans doute reliée au téléphone : sur celui-ci, déconnectez-la ou oubliez-la, puis recommencez.";
+        break;
+    case 0x04:      /* pas de réponse à l'appel */
+        *what = "ne répond pas";
+        *advice = "Est-elle allumée, à portée, en appairage si c'est la première fois ? Reliée au téléphone, elle ne "
+                  "répond plus : déconnectez-la de celui-ci.";
+        break;
+    case 0x05:      /* clé d'appairage refusée, absente, appairage interdit */
+    case 0x06:
+    case 0x18:
+    case 0x63:
+    case 0x66:
+        *what = "refuse l'appairage";
+        *advice = "Remettez-la en appairage, puis recommencez.";
+        break;
+    case 0x82:      /* pas de service audio chez elle */
+        *what = "ne reçoit pas de son Bluetooth";
+        *advice = "Cet appareil n'est pas une enceinte.";
+        break;
+    case 0xF1:      /* reliée, flux jamais ouvert */
+        *what = "s'est reliée, mais le son ne s'ouvre pas";
+        *advice = again;
+        break;
+    case 0:         /* module d'avant la version 0.12.0 : cause non dite */
+        *what = "injoignable";
+        *advice = "";
+        break;
+    default:
+        if ((code & 0xF0) == 0xA0) {    /* une demande AVDTP refusée par elle */
+            *what = "s'est reliée, mais refuse le son du poste";
+            *advice = again;
+        } else {
+            *what = "a perdu la liaison pendant la connexion";
+            *advice = "Rapprochez-la du poste, puis recommencez.";
+        }
+        break;
+    }
+}
+
 /* ---------------------------------------------------------------- onglet des réglages */
 
 static void search_cb(lv_event_t *e)
@@ -131,6 +183,17 @@ static void disconnect_cb(lv_event_t *e)
     (void)e;
     btctl_speaker_disconnect();
     ui_toast("Retour au haut-parleur du poste");
+}
+
+/* Enceinte gardée mais absente : on la rappelle tout de suite. Le module ne le fait pas de lui-même
+ * pendant que le téléphone joue ; sans cette touche, il fallait l'oublier puis l'appairer de nouveau. */
+static void retry_cb(lv_event_t *e)
+{
+    (void)e;
+    char msg[80];
+    snprintf(msg, sizeof msg, "Connexion à %s…", ui_bt.speaker_name[0] ? ui_bt.speaker_name : "l'enceinte");
+    btctl_speaker_retry();
+    ui_toast(msg);
 }
 
 static lv_obj_t *section(lv_obj_t *tab, const char *text, int y)
@@ -165,11 +228,22 @@ void ui_bt_build_tab(lv_obj_t *tab, int32_t row_w)
     lv_obj_set_pos(btn_disc, 0, 180);
     lv_obj_set_style_bg_color(btn_disc, UI_COL_RED, 0);
     lv_obj_add_flag(btn_disc, LV_OBJ_FLAG_HIDDEN);
+    int32_t half = (row_w - 12) / 2;
+    btn_retry = ui_btn(tab, LV_SYMBOL_REFRESH "  Réessayer", &ui_font_20, retry_cb, NULL);
+    lv_obj_set_size(btn_retry, half, 64);
+    lv_obj_set_pos(btn_retry, 0, 180);
+    lv_obj_add_flag(btn_retry, LV_OBJ_FLAG_HIDDEN);
+    btn_forget = ui_btn(tab, LV_SYMBOL_CLOSE "  Déconnecter", &ui_font_20, disconnect_cb, NULL);
+    lv_obj_set_size(btn_forget, half, 64);
+    lv_obj_set_pos(btn_forget, row_w - half, 180);
+    lv_obj_set_style_bg_color(btn_forget, UI_COL_RED, 0);
+    lv_obj_add_flag(btn_forget, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t *l = ui_label(tab, "Téléphone et enceinte peuvent être reliés ensemble : le son du poste\n"
-                                "part vers l'enceinte, et son haut-parleur se tait, sauf pour les réveils.",
-                           &ui_font_16, UI_COL_FAINT);
-    lv_obj_set_pos(l, 0, 262);
+    /* note d'usage, ou ce qui a empêché de joindre l'enceinte au dernier essai (ui_bt_refresh_tab) */
+    lbl_note = ui_label(tab, "", &ui_font_16, UI_COL_FAINT);
+    lv_obj_set_width(lbl_note, row_w);
+    lv_label_set_long_mode(lbl_note, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(lbl_note, 0, 262);
 }
 
 void ui_bt_refresh_tab(void)
@@ -200,14 +274,34 @@ void ui_bt_refresh_tab(void)
     else if (b->speaker == BTCTL_SPK_CONNECTING)
         snprintf(buf, sizeof buf, "Connexion à %s…", b->speaker_name[0] ? b->speaker_name : "l'enceinte");
     else if (b->speaker == BTCTL_SPK_WAIT)
-        snprintf(buf, sizeof buf, LV_SYMBOL_BLUETOOTH "  %s  ·  absente, rappel automatique",
-                 b->speaker_name[0] ? b->speaker_name : "Enceinte");
+        /* (le module ne la rappelle pas pendant que le téléphone joue : l'appel hacherait son son) */
+        snprintf(buf, sizeof buf, LV_SYMBOL_BLUETOOTH "  %s  ·  %s", b->speaker_name[0] ? b->speaker_name : "Enceinte",
+                 b->phone_playing ? "absente" : "absente, rappel automatique");
     else
         snprintf(buf, sizeof buf, "Aucune enceinte");
     ui_set_text(lbl_spk, buf);
     ui_set_text_color(lbl_spk, spk && b->speaker != BTCTL_SPK_WAIT ? UI_COL_TEXT : UI_COL_DIM);
+    /* absente, et son adresse est connue : « Réessayer » à côté de « Déconnecter » */
+    bool wait = b->speaker == BTCTL_SPK_WAIT && b->speaker_addr[0];
     ui_set_hidden(btn_search, spk);
-    ui_set_hidden(btn_disc, !spk);
+    ui_set_hidden(btn_disc, !spk || wait);
+    ui_set_hidden(btn_retry, !wait);
+    ui_set_hidden(btn_forget, !wait);
+
+    if (b->fail_shown && b->speaker != BTCTL_SPK_ON) {
+        static char why[320];       /* hors de la pile de la tâche principale */
+        const char *what, *advice;
+        fail_texts(b->fail_code, &what, &advice);
+        int n = snprintf(why, sizeof why, "Dernier essai : %s %s. %s", b->fail_name[0] ? b->fail_name : "l'enceinte", what, advice);
+        if (b->fail_code && n > 0 && (size_t)n < sizeof why)
+            snprintf(why + n, sizeof why - (size_t)n, " (cause %02X)", b->fail_code);
+        ui_set_text(lbl_note, why);
+        ui_set_text_color(lbl_note, UI_COL_ACCENT);
+    } else {
+        ui_set_text(lbl_note, "Téléphone et enceinte peuvent être reliés ensemble : le son du poste "
+                              "part vers l'enceinte, et son haut-parleur se tait, sauf pour les réveils.");
+        ui_set_text_color(lbl_note, UI_COL_FAINT);
+    }
 }
 
 /* ---------------------------------------------------------------- notifications */
@@ -245,8 +339,9 @@ void ui_bt_tick(void)
             ui_toast(LV_SYMBOL_BLUETOOTH "  Enceinte perdue, nouvel essai…");
         }
         if (b->fail_seq != prev.fail_seq) {
-            snprintf(msg, sizeof msg, b->fail_busy ? "%s est occupée par un autre appareil" : "%s injoignable",
-                     prev.speaker_name[0] ? prev.speaker_name : "Enceinte");
+            const char *what, *advice;
+            fail_texts(b->fail_code, &what, &advice);
+            snprintf(msg, sizeof msg, "%s %s", prev.speaker_name[0] ? prev.speaker_name : "Enceinte", what);
             ui_toast(msg);
         } else if (b->speaker == BTCTL_SPK_NONE && prev.speaker != BTCTL_SPK_NONE) {
             ui_toast(LV_SYMBOL_BLUETOOTH "  Enceinte déconnectée");

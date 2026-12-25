@@ -14,5 +14,6 @@ void radio_sim_fast(bool fast);
 void replay_sim_start(void);
 /* Quelques radios en ligne favorites, pour les captures d'écran */
 void replay_sim_web_favs(void);
+void replay_sim_web_presets(void);
 
 #endif

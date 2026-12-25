@@ -51,6 +51,9 @@ main/main.c    démarrage, boucle des commandes reçues de la radio
 main/link.c    esclave SPI, paquets, signal PRÊT, détection du câblage, mesure des broches
 main/bt.c      Bluetooth (BTstack, dans sa propre tâche) : téléphone (A2DP récepteur, AVRCP),
                enceinte (A2DP émetteur, encodage SBC), recherche d'appareils, appairage
+main/avdtp_garde.c  garde posée devant l'accepteur AVDTP de BTstack, qui confond les deux appareils quand
+               l'un vise le point de flux que l'autre occupe (détournement à l'édition de liens, option --wrap ;
+               essayé sur Mac avec le vrai bt.c et les vraies couches A2DP/AVDTP : make -C ../tests/btduo)
 main/audio.c   deux tampons de son : téléphone → radio, radio → enceinte
 components/btstack_config   configuration de BTstack (btstack_config.h)
 main/net.c     Wi-Fi : réseau de la maison, allumage à la demande, priorité au son Bluetooth
@@ -86,11 +89,11 @@ affiché par la radio précédé de « ← ».
 | `BT ON` / `BT OFF` | `BT ON <nom>` / `BT OFF` | allume ou coupe le Bluetooth ; allumé, l'ESP32 est visible sous ce nom |
 | `SCAN ON` / `SCAN OFF` | `SCAN ON`, puis `FOUND <adresse> <niveau> <nom>` par appareil audio | recherche d'appareils audio (casques, enceintes), relancée jusqu'à `SCAN OFF` |
 | `MODE` | `MODE DUAL`, puis l'état de l'enceinte (`SPK ON`, `SPK CONNECTING`, `SPK WAIT` ou `SPK OFF`, et `SPK NAME`) et du téléphone (`SINK ON`, `SINK NAME`, `META …`, `SINK PLAY`/`PAUSE`, ou `SINK OFF`) | état complet ; la radio le demande quand la liaison s'établit |
-| `SPK CONNECT <adresse> <nom>` | `SPK CONNECTING`, puis `SPK CFG`, `SPK ON` et `SPK NAME`, ou `SPK FAIL` (`SPK FAIL BUSY` : elle sert un autre appareil) | se connecte à l'enceinte, sans lâcher le téléphone (3 essais, à 4 puis 8 s). Reliée une fois, elle est gardée en NVS : rappelée au démarrage, et chaque minute tant qu'elle manque (`SPK WAIT`), sauf pendant que le téléphone joue |
+| `SPK CONNECT <adresse> <nom>` | `SPK CONNECTING`, puis `SPK CFG`, `SPK ON` et `SPK NAME`, ou `SPK FAIL <cause>` (`SPK FAIL BUSY` : elle sert un autre appareil) | se connecte à l'enceinte, sans lâcher le téléphone (3 essais, à 4 puis 8 s). Reliée une fois, elle est gardée en NVS : rappelée au démarrage, et chaque minute tant qu'elle manque (`SPK WAIT`), sauf pendant que le téléphone joue. Redemandée pendant qu'elle manque (touche « Réessayer » de la radio), elle est rappelée tout de suite et reste gardée. Une enceinte gardée qui rappelle le poste d'elle-même est reprise sur sa propre liaison (`SPK CONNECTING`, puis `SPK ON`). `<cause>`, deux chiffres hexadécimaux, depuis la version 0.12.0 : un code de BTstack (`04` pas de réponse à l'appel, `39` son récepteur est déjà pris, `05`/`06`/`66` appairage refusé, `82` pas de service audio…), `A0` + la demande AVDTP qu'elle a refusée (`A3` : notre configuration), `F1` : reliée, mais flux jamais ouvert en 25 s |
 | `SPK OFF` | `SPK OFF` | lâche et oublie l'enceinte |
 | `SINK DISCONNECT` | `SINK OFF` | déconnecte le téléphone (« Revenir à la radio ») |
 | `AVRC PLAY` / `PAUSE` / `NEXT` / `PREV` | — | commande le lecteur du téléphone |
-| `STAT` | `STAT bt=<0/1> spk=<0 libre, 1 connexion, 2 reliée> tel=<0/1> scan=<0/1> tas=<octets libres>` | |
+| `STAT` | `STAT bt=<0/1> spk=<0 libre, 1 connexion, 2 reliée> tel=<0/1> scan=<0/1> tas=<octets libres> g=<demandes d'un appareil visant le point de flux de l'autre, voir avdtp_garde.c>` | |
 | `UPDATE ON <clé>` | `UPDATE V2`, puis `UPDATE STA <adresse>` (ou `UPDATE STA ECHEC`, ou `UPDATE NOWIFI`) | mode mise à jour : le modem redémarre sans Bluetooth et rejoint le réseau de la maison ; il n'ouvre pas de point d'accès. `UPDATE NOWIFI` : aucun réseau réglé ; `ECHEC` : réseau injoignable, nouvel essai toutes les 15 s. Il envoie aussi `UPDATE AP <nom> <adresse>` pour les radios d'avant la 0.8.0, qui n'affichent l'adresse qu'après cette annonce ; les radios récentes n'en tiennent pas compte après `UPDATE V2` |
 | `UPDATE OFF` | `UPDATE OFF` | le modem redémarre et revient au Bluetooth |
 | — | `UPDATE TRIAL <version>`, puis `UPDATE MODEM OK <version>` ou `UPDATE MODEM REFUSED` | version du modem reçue à l'instant, à l'essai ; confirmée (elle a retrouvé GitHub, ou la page a été rouverte avec la clé) ; ou l'ancienne est revenue |

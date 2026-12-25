@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "app.h"
 #include "clock.h"
 #include "platform.h"
 #include "rpcat.h"
@@ -372,13 +373,26 @@ void replay_sim_start(void)
 
 void replay_sim_web_favs(void)
 {
-    static const int picks[] = {5, 9, 12, 18};
+    static const int picks[] = {5, 9, 12, 18};      /* FIP Jazz, Mon petit France Inter, Radio Nova, BBC */
     for (unsigned i = 0; i < sizeof picks / sizeof picks[0]; i++) {
         webradio_t w = {.codec = web[picks[i]].codec, .kbps = web[picks[i]].kbps};
         snprintf(w.name, sizeof w.name, "%s", web[picks[i]].name);
         snprintf(w.url, sizeof w.url, "%s", web[picks[i]].url);
         snprintf(w.country, sizeof w.country, "%s", web[picks[i]].cc);
         webradio_fav_add(&w);
+    }
+}
+
+/* Radios en ligne sur trois touches de présélection (2, 4 et 5), dont deux au nom long */
+void replay_sim_web_presets(void)
+{
+    static const struct { int key, pick; } keys[] = {{1, 5}, {3, 11}, {4, 19}};
+    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        webradio_t w = {.codec = web[keys[i].pick].codec, .kbps = web[keys[i].pick].kbps};
+        snprintf(w.name, sizeof w.name, "%s", web[keys[i].pick].name);
+        snprintf(w.url, sizeof w.url, "%s", web[keys[i].pick].url);
+        snprintf(w.country, sizeof w.country, "%s", web[keys[i].pick].cc);
+        app_preset_store_web(keys[i].key, &w);
     }
 }
 

@@ -1,7 +1,8 @@
 /* Bluetooth simulé : même API que sur la carte (btctl.h), pour l'interface et les captures.
  *
  * SIM_BT=phone : un téléphone connecté qui joue ; SIM_BT=speaker : une enceinte reliée ;
- * SIM_BT=both : les deux à la fois.
+ * SIM_BT=both : les deux à la fois ; SIM_BT=echec : une enceinte gardée qu'on n'a pas pu joindre
+ * (SIM_BT_CAUSE : la cause en hexadécimal, 04 par défaut, voir btctl.h).
  * La recherche fait apparaître des appareils un à un ; une connexion aboutit en 2 s.
  */
 #include <stdio.h>
@@ -42,6 +43,18 @@ static void ensure_init(void)
     if (mode && (!strcmp(mode, "speaker") || !strcmp(mode, "both"))) {
         st.speaker = BTCTL_SPK_ON;
         snprintf(st.speaker_name, sizeof st.speaker_name, "JBL Flip 5");
+    }
+    if (mode && !strcmp(mode, "echec")) {
+        const char *cause = getenv("SIM_BT_CAUSE");
+        st.phone = st.phone_playing = true;
+        snprintf(st.phone_name, sizeof st.phone_name, "Pixel 8");
+        st.speaker = BTCTL_SPK_WAIT;
+        snprintf(st.speaker_name, sizeof st.speaker_name, "JBL Flip 5");
+        snprintf(st.speaker_addr, sizeof st.speaker_addr, "%s", fake[0].addr);
+        snprintf(st.fail_name, sizeof st.fail_name, "JBL Flip 5");
+        st.fail_code = (uint8_t)strtoul(cause ? cause : "04", NULL, 16);
+        st.fail_shown = true;
+        st.fail_seq = 1;
     }
 }
 
@@ -96,8 +109,21 @@ void btctl_speaker_connect(const char *addr, const char *name)
 {
     ensure_init();
     st.scanning = false;
+    st.fail_shown = false;
     st.speaker = BTCTL_SPK_CONNECTING;   /* le modem tient téléphone et enceinte ensemble */
     snprintf(st.speaker_name, sizeof st.speaker_name, "%s", name && name[0] ? name : addr);
+    snprintf(st.speaker_addr, sizeof st.speaker_addr, "%s", addr);
+    spk_t0 = SDL_GetTicks();
+    st.seq++;
+}
+
+void btctl_speaker_retry(void)
+{
+    ensure_init();
+    if (!st.speaker_addr[0])
+        return;
+    st.fail_shown = false;
+    st.speaker = BTCTL_SPK_CONNECTING;   /* ici elle revient toujours, en 2 s */
     spk_t0 = SDL_GetTicks();
     st.seq++;
 }
@@ -125,5 +151,7 @@ void btctl_speaker_disconnect(void)
     ensure_init();
     st.speaker = BTCTL_SPK_NONE;
     st.speaker_name[0] = 0;
+    st.speaker_addr[0] = 0;
+    st.fail_shown = false;
     st.seq++;
 }

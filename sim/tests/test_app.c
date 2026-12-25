@@ -37,7 +37,9 @@ static void setup(int64_t utc)
         webradio_fav_remove(w.url);
     }
     webradio_set_last(NULL);
+    webradio_preset_clear_all();
     app_init();
+    memset(settings_get()->presets, 0, sizeof settings_get()->presets);
     station_t st = { .sid = 0xF204, .eid = 0xF001, .khz = 176640, .ascty = 63, .bitrate = 88 };
     strcpy(st.label, "FIP");
     stations_merge_ensemble(0xF001, &st, 1);
@@ -832,12 +834,17 @@ static void test_web_resume(void)
     app_radio_on();
     fake_advance(20);
     CHECK(fake_web_plays == n);             /* et le poste ne la reprend plus en se rallumant */
-    /* « Revenir au DAB+ » l'oublie aussi */
+    /* choisir une station DAB+ pendant l'écoute l'arrête et l'oublie aussi */
     app_play_web(&fip_jazz);
     fake_advance(5);
     CHECK(fake_web_playing() && webradio_last(&w));
-    app_web_stop();
+    int calls = fake_play_calls;
+    app_play_station(0xF204);
     CHECK(!fake_web_playing() && !webradio_last(&w) && fake_playing_sid == 0xF204);
+    CHECK(fake_play_calls == calls);        /* elle était restée accordée dessous : pas de nouvel accord */
+    /* sans radio en ligne par-dessus, la redemander refait l'accord, comme avant */
+    app_play_station(0xF204);
+    CHECK(fake_play_calls == calls + 1);
     /* un réveil DAB+ qui sonne pendant l'écoute d'une radio en ligne l'arrête */
     app_play_web(&fip_jazz);
     fake_advance(5);
@@ -847,8 +854,146 @@ static void test_web_resume(void)
     app_alarm_stop();
 }
 
+/* Présélections : une touche garde une station DAB+ ou une radio en ligne, jamais les deux, et une
+ * station n'occupe qu'une touche */
+static void test_presets(void)
+{
+    static const webradio_t nova = {.name = "Radio Nova", .url = "http://novazz.ice.infomaniak.ch/novazz-128.mp3",
+                                    .country = "FR", .codec = 'M', .kbps = 128};
+    char name[WEBRADIO_NAME_MAX];
+    webradio_t w;
+    setup(1793079900 - 7200);
+    settings_t *s = settings_get();
+    station_t both[2] = {{ .sid = 0xF204, .eid = 0xF001, .khz = 176640, .ascty = 63, .bitrate = 88 },
+                         { .sid = 0xF201, .eid = 0xF001, .khz = 176640, .ascty = 63, .bitrate = 88 }};
+    strcpy(both[0].label, "FIP");
+    strcpy(both[1].label, "FRANCE INTER");
+    stations_merge_ensemble(0xF001, both, 2);
+    for (int i = 0; i < PRESETS_MAX; i++)
+        CHECK(app_preset_get(i, name, sizeof name) == APP_PRESET_EMPTY && !name[0]);
+
+    /* une station DAB+, puis une radio en ligne sur la touche voisine */
+    app_preset_store_station(0, 0xF204);
+    CHECK(app_preset_get(0, name, sizeof name) == APP_PRESET_DAB && !strcmp(name, "FIP"));
+    CHECK(app_preset_store_web(1, &fip_jazz));
+    CHECK(app_preset_get(1, name, sizeof name) == APP_PRESET_WEB && !strcmp(name, "FIP Jazz"));
+    CHECK(webradio_preset_find(fip_jazz.url) == 1 && webradio_preset_get(1, &w) && !strcmp(w.url, fip_jazz.url));
+    CHECK(w.codec == 'A' && w.kbps == 192 && !strcmp(w.country, "FR"));
+    /* un nom trop court pour le tampon est coupé, pas débordé */
+    char tiny[4];
+    CHECK(app_preset_get(1, tiny, sizeof tiny) == APP_PRESET_WEB && !strcmp(tiny, "FIP"));
+    CHECK(app_preset_get(1, NULL, 0) == APP_PRESET_WEB);
+
+    /* une station DAB+ prend la touche d'une radio en ligne, et l'inverse */
+    app_preset_store_station(1, 0xF201);
+    CHECK(app_preset_get(1, name, sizeof name) == APP_PRESET_DAB && !strcmp(name, "FRANCE INTER"));
+    CHECK(webradio_preset_find(fip_jazz.url) < 0 && !webradio_preset_get(1, &w));
+    CHECK(app_preset_store_web(0, &fip_jazz));
+    CHECK(app_preset_get(0, name, sizeof name) == APP_PRESET_WEB && s->presets[0] == 0);
+
+    /* une station n'occupe qu'une touche : mémorisée ailleurs, elle quitte la première */
+    CHECK(app_preset_store_web(2, &fip_jazz));
+    CHECK(app_preset_get(0, NULL, 0) == APP_PRESET_EMPTY && app_preset_get(2, NULL, 0) == APP_PRESET_WEB);
+    app_preset_store_station(3, 0xF201);
+    CHECK(app_preset_get(1, NULL, 0) == APP_PRESET_EMPTY && app_preset_get(3, NULL, 0) == APP_PRESET_DAB);
+    /* remémorisée sur sa propre touche : rien ne bouge */
+    uint32_t seq = webradio_preset_seq();
+    CHECK(app_preset_store_web(2, &fip_jazz) && webradio_preset_seq() == seq);
+
+    /* ce qui n'est pas une station n'est pas gardé, et un numéro hors limites ne touche à rien */
+    webradio_t empty = {0};
+    CHECK(!app_preset_store_web(4, &empty) && app_preset_get(4, NULL, 0) == APP_PRESET_EMPTY);
+    CHECK(!app_preset_store_web(PRESETS_MAX, &fip_jazz) && !app_preset_store_web(-1, &fip_jazz));
+    app_preset_store_station(PRESETS_MAX, 0xF204);
+    app_preset_store_station(4, 0);
+    CHECK(app_preset_get(4, NULL, 0) == APP_PRESET_EMPTY && app_preset_get(PRESETS_MAX, NULL, 0) == APP_PRESET_EMPTY);
+    /* une station DAB+ disparue de la liste : la touche compte pour libre */
+    s->presets[6] = 0xDEAD;
+    CHECK(app_preset_get(6, name, sizeof name) == APP_PRESET_EMPTY && !name[0]);
+    s->presets[6] = 0;
+
+    /* les touches jouent l'une ou l'autre sorte ; choisir une station DAB+ quitte la radio en ligne */
+    app_radio_on();
+    CHECK(fake_playing_sid == 0xF204 && fake_web_plays == 0);
+    app_play_preset(2);
+    fake_advance(5);
+    CHECK(fake_web_playing() && fake_web_plays == 1 && webradio_last(&w) && !strcmp(w.url, fip_jazz.url));
+    CHECK(fake_playing_sid == 0xF204);      /* le DAB+ reste accordé dessous */
+    app_play_preset(3);
+    CHECK(fake_playing_sid == 0xF201 && !fake_web_active() && !webradio_last(&w) && s->last_sid == 0xF201);
+    app_play_preset(7);                     /* touche libre : rien */
+    app_play_preset(PRESETS_MAX);
+    CHECK(fake_playing_sid == 0xF201 && fake_web_plays == 1);
+
+    /* le joystick passe d'une touche occupée à la suivante, DAB+ ou en ligne : ici 2 (en ligne),
+     * 3 (FRANCE INTER) et 5 (FIP) */
+    app_preset_store_station(5, 0xF204);
+    app_preset_step(1);
+    CHECK(fake_playing_sid == 0xF204 && !fake_web_active());
+    app_preset_step(1);
+    fake_advance(5);
+    CHECK(fake_web_playing() && fake_web_plays == 2);
+    app_preset_step(1);
+    CHECK(fake_playing_sid == 0xF201 && !fake_web_active());
+    app_preset_step(-1);
+    fake_advance(5);
+    CHECK(fake_web_playing() && fake_web_plays == 3);
+    app_preset_step(-1);
+    CHECK(fake_playing_sid == 0xF204 && !fake_web_active());
+    /* sans module, les radios en ligne sont sautées */
+    fake_web_supported = false;
+    app_preset_step(1);
+    CHECK(fake_playing_sid == 0xF201 && fake_web_plays == 3);
+    app_preset_step(-1);
+    app_preset_step(-1);
+    CHECK(fake_playing_sid == 0xF201 && fake_web_plays == 3);
+    fake_web_supported = true;
+    /* une radio en ligne qui n'est sur aucune touche : le joystick part de la première touche occupée */
+    app_play_web(&nova);
+    fake_advance(5);
+    CHECK(fake_web_playing() && fake_web_plays == 4);
+    app_preset_step(1);
+    fake_advance(5);
+    CHECK(fake_web_playing() && fake_web_plays == 5 && webradio_last(&w) && !strcmp(w.url, fip_jazz.url));
+
+    /* une seule touche occupée, celle qu'on écoute : le joystick ne la redemande pas (le son se
+     * couperait le temps de rouvrir le flux) */
+    app_presets_clear();
+    for (int i = 0; i < PRESETS_MAX; i++)
+        CHECK(app_preset_get(i, NULL, 0) == APP_PRESET_EMPTY && !webradio_preset_get(i, &w) && !s->presets[i]);
+    CHECK(app_preset_store_web(0, &fip_jazz));
+    app_play_preset(0);
+    fake_advance(5);
+    int n = fake_web_plays;
+    app_preset_step(1);
+    app_preset_step(-1);
+    CHECK(fake_web_plays == n && fake_web_playing());
+    /* aucune touche occupée : le joystick ne fait rien */
+    app_presets_clear();
+    int calls = fake_play_calls;
+    app_preset_step(1);
+    CHECK(fake_web_plays == n && fake_play_calls == calls);
+
+    /* Les deux mémoires s'écrivent séparément : après une coupure de courant entre les deux, une
+     * touche peut garder l'une et l'autre. Au démarrage, la radio en ligne, mémorisée en dernier, reste. */
+    app_standby();
+    CHECK(webradio_preset_set(4, &nova));
+    s->presets[4] = 0xF204;
+    s->presets[5] = 0xF201;
+    settings_save();
+    fake_advance(3);            /* le temps que les réglages soient écrits */
+    app_init();
+    stations_merge_ensemble(0xF001, both, 2);   /* la liste des stations n'est pas enregistrée par cet essai */
+    s = settings_get();
+    CHECK(s->presets[4] == 0 && s->presets[5] == 0xF201);
+    CHECK(app_preset_get(4, name, sizeof name) == APP_PRESET_WEB && !strcmp(name, "Radio Nova"));
+    CHECK(app_preset_get(5, name, sizeof name) == APP_PRESET_DAB && !strcmp(name, "FRANCE INTER"));
+    app_presets_clear();
+}
+
 int main(void)
 {
+    test_presets();
     test_web_alarm();
     test_web_alarm_fallback();
     test_web_resume();

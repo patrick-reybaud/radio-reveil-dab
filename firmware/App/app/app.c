@@ -526,6 +526,17 @@ void app_init(void)
 {
     settings_init();
     stations_init();
+    /* Une touche garde une station DAB+ ou une radio en ligne, pas les deux. Les deux mémoires
+     * s'écrivent séparément (les réglages, deux secondes après) : une coupure de courant entre les
+     * deux peut laisser une touche avec l'une et l'autre. La radio en ligne, écrite la première, est
+     * alors ce qui a été mémorisé en dernier : c'est elle qui reste. */
+    settings_t *s = settings_get();
+    webradio_t w;
+    for (int i = 0; i < PRESETS_MAX; i++)
+        if (s->presets[i] && webradio_preset_get(i, &w)) {
+            s->presets[i] = 0;
+            settings_save();
+        }
     memset(&st, 0, sizeof(st));
     st.mode = APP_STANDBY;
     st.ring_idx = -1;
@@ -725,7 +736,14 @@ void app_play_station(uint16_t sid)
     note_activity(platform_millis());
     st.web_wanted = false;
     webradio_set_last(NULL);        /* choisir une station DAB+, c'est quitter la radio en ligne */
-    radio_play(sid);
+    /* C'est la station restée accordée sous une radio en ligne ou un replay : il suffit de les
+     * arrêter, elle s'entend aussitôt. La redemander referait l'accord, une à deux secondes de silence. */
+    radio_status_t rs;
+    radio_get_status(&rs);
+    if (replay_active() && rs.sid == sid && rs.state == RADIO_PLAYING)
+        replay_stop();
+    else
+        radio_play(sid);
     if (s->last_sid != sid) {
         s->last_sid = sid;
         settings_save();
@@ -754,37 +772,111 @@ void app_play_web(const webradio_t *w)
     webradio_set_last(w);
 }
 
-void app_web_stop(void)
+/* ---------------------------------------------------------------- présélections */
+
+app_preset_kind_t app_preset_get(int n, char *name, size_t size)
 {
-    st.web_wanted = false;
-    webradio_set_last(NULL);
-    replay_stop();
+    webradio_t w;
+    if (name && size)
+        name[0] = 0;
+    if (n < 0 || n >= PRESETS_MAX)
+        return APP_PRESET_EMPTY;
+    if (webradio_preset_get(n, &w)) {
+        if (name && size) {
+            strncpy(name, w.name, size - 1);
+            name[size - 1] = 0;
+        }
+        return APP_PRESET_WEB;
+    }
+    const station_t *dab = stations_find(settings_get()->presets[n]);
+    if (!dab)
+        return APP_PRESET_EMPTY;
+    if (name && size) {
+        strncpy(name, dab->label, size - 1);
+        name[size - 1] = 0;
+    }
+    return APP_PRESET_DAB;
+}
+
+void app_preset_store_station(int n, uint16_t sid)
+{
+    settings_t *s = settings_get();
+    if (n < 0 || n >= PRESETS_MAX || !sid)
+        return;
+    for (int i = 0; i < PRESETS_MAX; i++)
+        if (s->presets[i] == sid)
+            s->presets[i] = 0;
+    s->presets[n] = sid;
+    settings_save();
+    webradio_preset_set(n, NULL);       /* la touche ne garde plus de radio en ligne */
+}
+
+bool app_preset_store_web(int n, const webradio_t *w)
+{
+    settings_t *s = settings_get();
+    if (n < 0 || n >= PRESETS_MAX || !w->url[0] || !w->name[0])
+        return false;
+    int was = webradio_preset_find(w->url);
+    if (was >= 0 && was != n)
+        webradio_preset_set(was, NULL);
+    if (!webradio_preset_set(n, w))
+        return false;
+    if (s->presets[n]) {                /* la touche ne garde plus de station DAB+ */
+        s->presets[n] = 0;
+        settings_save();
+    }
+    return true;
+}
+
+void app_presets_clear(void)
+{
+    settings_t *s = settings_get();
+    memset(s->presets, 0, sizeof(s->presets));
+    settings_save();
+    webradio_preset_clear_all();
 }
 
 void app_play_preset(int n)
 {
-    if (n >= 0 && n < PRESETS_MAX && settings_get()->presets[n])
+    webradio_t w;
+    if (n < 0 || n >= PRESETS_MAX)
+        return;
+    if (webradio_preset_get(n, &w))
+        app_play_web(&w);
+    else if (settings_get()->presets[n])
         app_play_station(settings_get()->presets[n]);
 }
 
 void app_preset_step(int dir)
 {
+    static replay_status_t rp;      /* hors de la pile */
     settings_t *s = settings_get();
-    radio_status_t rs;
-    radio_get_status(&rs);
-    uint16_t cur = rs.sid ? rs.sid : s->last_sid;
+    webradio_t w;
+    replay_get(&rp);
+    /* Où l'on est : la touche de la radio en ligne écoutée, sinon celle de la station DAB+ */
     int pos = -1;
-    for (int i = 0; i < PRESETS_MAX; i++)
-        if (s->presets[i] && s->presets[i] == cur)
-            pos = i;
+    if (rp.state != REPLAY_OFF && rp.live) {
+        pos = webradio_preset_find(rp.web.url);
+    } else {
+        radio_status_t rs;
+        radio_get_status(&rs);
+        uint16_t cur = rs.sid ? rs.sid : s->last_sid;
+        for (int i = 0; i < PRESETS_MAX; i++)
+            if (s->presets[i] && s->presets[i] == cur && !webradio_preset_get(i, &w))
+                pos = i;
+    }
+    /* sans module, ou avec un module qui ne sait pas les écouter, les radios en ligne sont sautées */
+    bool web_ok = webradio_supported();
     for (int k = 1; k <= PRESETS_MAX; k++) {
         int i;
         if (pos < 0)
             i = dir > 0 ? k - 1 : PRESETS_MAX - k;
         else
             i = ((pos + (dir > 0 ? k : -k)) % PRESETS_MAX + PRESETS_MAX) % PRESETS_MAX;
-        if (s->presets[i]) {
-            app_play_station(s->presets[i]);
+        bool web = webradio_preset_get(i, &w);
+        if (web ? web_ok : s->presets[i] != 0) {
+            if (i != pos)
+                app_play_preset(i);
             return;
         }
     }

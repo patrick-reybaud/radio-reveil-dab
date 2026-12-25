@@ -1,6 +1,6 @@
-/* Radios en ligne favorites, et dernière radio en ligne écoutée : gardées par la radio en mémoire
- * permanente, comme les présélections et les émissions favorites, et non par le module (un module
- * remplacé ou effacé ne les emporte pas).
+/* Radios en ligne favorites, radios en ligne des touches de présélection, et dernière radio en
+ * ligne écoutée : gardées par la radio en mémoire permanente, comme les présélections DAB+ et les
+ * émissions favorites, et non par le module (un module remplacé ou effacé ne les emporte pas).
  *
  * Chaque favorite porte un numéro qui ne change jamais : c'est lui que garde un réveil, pas la
  * place de la station dans la liste, qui bouge quand on en retire une autre.
@@ -18,6 +18,7 @@
 
 #define FAVS_VER 1
 #define LAST_VER 1
+#define PRESETS_VER 1
 
 /* Ces blocs sont écrits tels quels : leur forme ne doit pas bouger d'une version à l'autre */
 _Static_assert(sizeof(webradio_t) == 270, "webradio_t : taille modifiée, les favoris enregistrés ne se reliraient plus");
@@ -225,4 +226,82 @@ bool webradio_last(webradio_t *out)
         return false;
     *out = last;
     return true;
+}
+
+/* ---------------------------------------------------------------- touches de présélection */
+
+/* Les huit touches, écrites ensemble : une touche sans radio en ligne a une adresse vide */
+static webradio_t presets[WEBRADIO_PRESETS_MAX] RP_BIG;
+static bool presets_loaded;
+static uint32_t presets_seq;
+
+static void presets_load(void)
+{
+    if (presets_loaded)
+        return;
+    presets_loaded = true;
+    memset(presets, 0, sizeof presets);
+    if (!blob_load(STORE_WEBPRESETS, PRESETS_VER, presets, sizeof presets))
+        memset(presets, 0, sizeof presets);
+    for (int i = 0; i < WEBRADIO_PRESETS_MAX; i++) {
+        terminate(&presets[i]);
+        if (!presets[i].name[0] || !presets[i].url[0])
+            memset(&presets[i], 0, sizeof presets[i]);
+    }
+}
+
+bool webradio_preset_get(int n, webradio_t *out)
+{
+    presets_load();
+    if (n < 0 || n >= WEBRADIO_PRESETS_MAX || !presets[n].url[0])
+        return false;
+    *out = presets[n];
+    return true;
+}
+
+int webradio_preset_find(const char *url)
+{
+    presets_load();
+    for (int i = 0; url[0] && i < WEBRADIO_PRESETS_MAX; i++)
+        if (!strcmp(presets[i].url, url))
+            return i;
+    return -1;
+}
+
+bool webradio_preset_set(int n, const webradio_t *st)
+{
+    webradio_t next;
+    presets_load();
+    if (n < 0 || n >= WEBRADIO_PRESETS_MAX)
+        return false;
+    memset(&next, 0, sizeof next);
+    if (st) {
+        if (!st->url[0] || strlen(st->url) >= WEBRADIO_URL_MAX || !st->name[0])
+            return false;
+        station_copy(&next, st);
+    }
+    if (!memcmp(&next, &presets[n], sizeof next))
+        return true;        /* rien ne change : rien n'est écrit */
+    presets[n] = next;
+    presets_seq++;
+    blob_save(STORE_WEBPRESETS, PRESETS_VER, presets, sizeof presets);
+    return true;
+}
+
+void webradio_preset_clear_all(void)
+{
+    presets_load();
+    bool any = false;
+    for (int i = 0; i < WEBRADIO_PRESETS_MAX; i++)
+        any = any || presets[i].url[0];
+    if (!any)
+        return;
+    memset(presets, 0, sizeof presets);
+    presets_seq++;
+    blob_save(STORE_WEBPRESETS, PRESETS_VER, presets, sizeof presets);
+}
+
+uint32_t webradio_preset_seq(void)
+{
+    return presets_seq;
 }

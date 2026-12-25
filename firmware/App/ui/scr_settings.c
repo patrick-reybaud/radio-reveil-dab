@@ -423,8 +423,7 @@ static void scan_cb(lv_event_t *e)
 static void clear_presets_cb(lv_event_t *e)
 {
     (void)e;
-    memset(settings_get()->presets, 0, sizeof(settings_get()->presets));
-    settings_save();
+    app_presets_clear();        /* stations DAB+ et radios en ligne */
     ui_toast("Présélections effacées");
 }
 

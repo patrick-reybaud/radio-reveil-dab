@@ -6,7 +6,7 @@
  *     les plus écoutées de France. Le module interroge l'annuaire et ne rend que les stations que
  *     le poste sait lire (flux MP3 ou AAC en direct) ;
  *   - les stations favorites (wrfav.c), gardées par la radio avec ses réglages : ce sont elles
- *     qu'un réveil peut jouer ;
+ *     qu'un réveil peut jouer ; et celles des touches de présélection (wrfav.c aussi) ;
  *   - l'écoute : le lecteur du replay (rpplayer.c sur la carte, sim/replay_sim.c dans le
  *     simulateur), qui lit ici un flux sans fin. Son état se lit par replay_get() : `live` est
  *     vrai, `web` est la station. Comme le replay, la radio en ligne prend la place du DAB+, qui
@@ -78,6 +78,25 @@ uint16_t webradio_fav_uid(const char *url);
  * ou la station n'a pas de nom ou pas d'adresse. Écrit aussitôt en mémoire permanente. */
 bool webradio_fav_add(const webradio_t *st);
 void webradio_fav_remove(const char *url);
+
+/* --- Présélections --------------------------------------------------------------------------- */
+
+/* Une touche de présélection de l'écran principal garde une station DAB+ (son SId, dans les
+ * réglages) ou une radio en ligne : celle-ci est gardée ici, entière, avec son adresse. Elle ne
+ * dépend pas des favorites : retirer une favorite ne vide pas la touche. C'est app.c qui tient les
+ * deux sortes ensemble (app_preset_*) ; l'interface passe par lui.
+ * `n` : numéro de la touche, de 0 à PRESETS_MAX - 1 (settings.h). */
+#define WEBRADIO_PRESETS_MAX 8
+bool webradio_preset_get(int n, webradio_t *out);
+/* Touche qui garde cette adresse, -1 si aucune */
+int webradio_preset_find(const char *url);
+/* Garde la station sur la touche ; `st` NULL : la touche ne garde plus de radio en ligne. false :
+ * numéro hors limites, ou station sans nom ou sans adresse. Écrit en mémoire permanente si quelque
+ * chose a changé. */
+bool webradio_preset_set(int n, const webradio_t *st);
+void webradio_preset_clear_all(void);
+/* Change à chaque modification : les écrans s'en servent pour savoir s'ils sont à jour */
+uint32_t webradio_preset_seq(void);
 
 /* Dernière radio en ligne écoutée, pour la reprendre en rallumant le poste. `st` NULL : on est
  * revenu au DAB+, il n'y en a plus. */

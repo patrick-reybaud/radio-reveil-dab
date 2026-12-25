@@ -29,7 +29,8 @@ est là tout de suite). Recherche du replay : `replay_find` ; émissions favorit
 Radios en ligne : `web` (les favorites), `web_find` (une recherche), `web_top` (les plus écoutées) ;
 `SIM_REPLAY=web`, `web_pause` ou `web_load` : une radio en ligne en écoute sur l'écran `radio`, en
 retard sur le direct, ou en connexion ; `SIM_WEB_FAIL=WIFI` (ou `FILE`, `FORMAT`) : elle ne vient pas ;
-`SIM_WEB_FAVS=1` : quelques favorites sur n'importe quel écran (`alarm_edit`) ; `SIM_WEB_OLD=1` :
+`SIM_WEB_FAVS=1` : quelques favorites sur n'importe quel écran (`alarm_edit`) ; `SIM_WEB_PRESETS=1` :
+des radios en ligne sur trois touches de présélection, dont deux au nom long ; `SIM_WEB_OLD=1` :
 module d'avant la 0.11.0.
 Un doigt qui glisse : `SIM_TAP="300,300>300,120"` (`>` répétable ; `300,300+600` : il y reste
 600 ms ; `SIM_HOLD=1` : il reste posé pour la capture) ; avec `SIM_DEBUG=1`, la capture dit combien de
@@ -54,7 +55,7 @@ sont gardés dans `~/.radio-reveil-sim/` (ou `$RADIO_SIM_DIR`).
 | Fichier | Rôle |
 |---|---|
 | `radio_sim.c` | API `radio.h` simulée : démarrage, accord, DLS, diaporama, différé, scan ; son de la radio par le moteur d'effets |
-| `bt_sim.c` | API `btctl.h` simulée : `SIM_BT=phone` (téléphone qui joue), `SIM_BT=speaker` (enceinte reliée) ou `SIM_BT=both` (les deux) ; la recherche fait apparaître quatre appareils un à un |
+| `bt_sim.c` | API `btctl.h` simulée : `SIM_BT=phone` (téléphone qui joue), `SIM_BT=speaker` (enceinte reliée), `SIM_BT=both` (les deux) ou `SIM_BT=echec` (enceinte gardée qu'on n'a pas pu joindre ; `SIM_BT_CAUSE=04`, `67`, `A3`, `F1`… : la cause) ; la recherche fait apparaître quatre appareils un à un |
 | `replay_sim.c` | faux modem pour le catalogue du replay (`App/replay/rpcat.c`, le vrai), recherche par mots comprise, et lecteur simulé ; `SIM_REPLAY_FAIL=WIFI` fait échouer les listes. Il tient aussi l'annuaire des radios en ligne (`App/replay/wrcat.c`, le vrai, face à une vingtaine de stations) et l'écoute d'un direct |
 | `wifi_sim.c` | API `wifictl.h` simulée : six réseaux apparaissent un à un ; une connexion aboutit en 3 s, sauf avec le mot de passe « mauvais123 » (refusé) |
 | `clock_sim.c` | heure du Mac + réglage manuel |

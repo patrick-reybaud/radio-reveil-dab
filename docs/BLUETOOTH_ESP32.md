@@ -915,6 +915,9 @@ le cœur 1.
 
 ### Non vérifié à ce jour
 
-- Téléphone et enceinte ensemble avec le modem définitif, après la correction AVRCP.
+- Téléphone et enceinte ensemble avec le modem définitif, après la correction AVRCP. Signalé en
+  panne le 25 décembre 2026 (téléphone relié, l'enceinte ne se relie pas) : quatre défauts trouvés
+  sur un banc et corrigés dans le module 0.12.0, toujours sans essai sur le poste
+  ([`MISE_A_JOUR_0.13.md`](MISE_A_JOUR_0.13.md), `tests/btduo`).
 - Le titre du morceau lu par AVRCP avec BTstack, et les touches du lecteur.
 - La tenue de la liaison radio de l'ESP32 quand le téléphone et l'enceinte sont loin.

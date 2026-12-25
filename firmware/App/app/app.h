@@ -5,6 +5,7 @@
 #define APP_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "settings.h"
@@ -43,15 +44,24 @@ void app_timer_dismiss(void);
 /* Prochain réveil : retourne false si aucun, sinon l'instant UTC et l'index. */
 bool app_next_alarm(int64_t *utc, int *index);
 
-/* Présélections et stations */
+/* Présélections : une touche garde une station DAB+ (son SId, dans les réglages) ou une radio en
+ * ligne (webradio_preset_*), jamais les deux. `n` de 0 à PRESETS_MAX - 1. */
+typedef enum { APP_PRESET_EMPTY, APP_PRESET_DAB, APP_PRESET_WEB } app_preset_kind_t;
+/* Ce que garde la touche. `name`, s'il n'est pas NULL, reçoit le nom de sa station (vide si la
+ * touche est libre, ou si sa station DAB+ n'est plus dans la liste : elle compte alors pour libre). */
+app_preset_kind_t app_preset_get(int n, char *name, size_t size);
+/* Mémorise une station sur la touche. Une station n'occupe qu'une touche : elle quitte celle où
+ * elle était. false : radio en ligne sans nom ou sans adresse. */
+void app_preset_store_station(int n, uint16_t sid);
+bool app_preset_store_web(int n, const webradio_t *st);
+void app_presets_clear(void);
 void app_play_preset(int n);
-void app_preset_step(int dir);      /* joystick gauche/droite */
+void app_preset_step(int dir);      /* joystick gauche/droite : touche occupée suivante ou précédente */
 void app_play_station(uint16_t sid);    /* allume la radio si besoin et mémorise last_sid */
 /* Radio en ligne (webradio.h) : allume la radio si besoin, écoute la station, et s'en souvient : elle
- * reprendra d'elle-même quand on rallumera le poste. Le DAB+ reste accordé dessous. */
+ * reprendra d'elle-même quand on rallumera le poste. Le DAB+ reste accordé dessous ; on y revient en
+ * choisissant une station DAB+ (app_play_station), ce qui arrête la radio en ligne et l'oublie. */
 void app_play_web(const webradio_t *st);
-/* Revient au DAB+ : la radio en ligne s'arrête, et ne sera pas reprise en rallumant le poste */
-void app_web_stop(void);
 
 /* Volume d'écoute (borné par volume_max, mémorisé). Sous le seuil du réglage « ampli coupé sous le
  * volume » (settings_volume_floor), il n'y a que zéro : l'ampli est alors éteint. */

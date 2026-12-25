@@ -65,6 +65,8 @@ void btctl_speaker_connect(const char *addr, const char *name)
     LOCK();
     st.speaker = BTCTL_SPK_CONNECTING;
     snprintf(st.speaker_name, sizeof st.speaker_name, "%s", name && name[0] ? name : addr);
+    snprintf(st.speaker_addr, sizeof st.speaker_addr, "%s", addr);
+    st.fail_shown = false;      /* nouvelle demande : l'échec d'avant n'a plus à s'afficher */
     st.scanning = false;
     st.seq++;
     UNLOCK();
@@ -74,7 +76,28 @@ void btctl_speaker_connect(const char *addr, const char *name)
 
 void btctl_speaker_disconnect(void)
 {
+    LOCK();
+    st.fail_shown = false;      /* l'enceinte est oubliée : son échec aussi */
+    st.seq++;
+    UNLOCK();
     btlink_send("SPK OFF");
+}
+
+void btctl_speaker_retry(void)
+{
+    char m[48], addr[18];
+    LOCK();
+    memcpy(addr, st.speaker_addr, sizeof addr);
+    if (addr[0]) {
+        /* le module garde le nom entier de l'enceinte qu'il connaît déjà : celui-ci peut être coupé */
+        snprintf(m, sizeof m, "SPK CONNECT %s %s", addr, st.speaker_name);
+        st.speaker = BTCTL_SPK_CONNECTING;
+        st.fail_shown = false;
+        st.seq++;
+    }
+    UNLOCK();
+    if (addr[0])
+        btlink_send(m);
 }
 
 void btctl_phone_disconnect(void)
@@ -94,6 +117,14 @@ void btctl_player(const char *key)
 static void set_name(char *dst, const char *src)
 {
     snprintf(dst, BTCTL_NAME_MAX, "%s", src);
+}
+
+/* Adresse de l'enceinte, qui suit « SPK ON », « SPK CONNECTING » et « SPK WAIT » */
+static void set_speaker_addr(const char *m)
+{
+    const char *sp = strrchr(m, ' ');
+    if (sp && strlen(sp + 1) == 17)
+        memcpy(st.speaker_addr, sp + 1, 18);
 }
 
 static void on_found(const char *args)
@@ -137,23 +168,32 @@ void btctl_event(const char *m)
     } else if (!strcmp(m, "MODE SINK") || !strcmp(m, "SPK OFF")) {
         st.speaker = BTCTL_SPK_NONE;
         st.speaker_name[0] = 0;
+        st.speaker_addr[0] = 0;
     } else if (!strncmp(m, "MODE SPK", 8)) {
         /* ancien modem : en émetteur, il ne tient plus le téléphone */
         st.speaker = BTCTL_SPK_CONNECTING;
         st.phone = st.phone_playing = false;
     } else if (!strncmp(m, "SPK CONNECTING", 14) || !strcmp(m, "SPK LOST")) {
         st.speaker = BTCTL_SPK_CONNECTING;
+        set_speaker_addr(m);
     } else if (!strncmp(m, "SPK ON", 6)) {
         st.speaker = BTCTL_SPK_ON;
+        st.fail_shown = false;
+        set_speaker_addr(m);
     } else if (!strncmp(m, "SPK WAIT", 8)) {
         st.speaker = BTCTL_SPK_WAIT;
+        set_speaker_addr(m);
     } else if (!strncmp(m, "SPK NAME ", 9)) {
         if (m[9])
             set_name(st.speaker_name, m + 9);
     } else if (!strncmp(m, "SPK FAIL", 8)) {
-        /* « SPK FAIL » : injoignable ; « SPK FAIL BUSY » : elle sert déjà un autre appareil */
+        /* « SPK FAIL » : injoignable ; « SPK FAIL BUSY » : elle sert déjà un autre appareil ;
+         * « SPK FAIL 04 » (module 0.12.0) : la cause, en hexadécimal (btctl.h) */
         st.speaker = BTCTL_SPK_NONE;
         st.fail_busy = !strcmp(m + 8, " BUSY");
+        st.fail_code = st.fail_busy ? 0x67 : (uint8_t)strtoul(m + 8, NULL, 16);
+        st.fail_shown = true;
+        set_name(st.fail_name, st.speaker_name);
         st.fail_seq++;
     } else if (!strncmp(m, "SINK ON", 7)) {
         st.phone = true;

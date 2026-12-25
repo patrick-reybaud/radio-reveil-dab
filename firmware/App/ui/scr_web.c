@@ -1,5 +1,6 @@
 /* Radios en ligne : les stations favorites, et celles que rend l'annuaire radio-browser.info pour
- * une recherche par nom ou pour « les plus écoutées ». Appui sur une ligne = écouter ; l'étoile à
+ * une recherche par nom ou pour « les plus écoutées ». Appui sur une ligne = écouter ; appui long =
+ * la mémoriser sur une touche de présélection, comme dans la liste des stations DAB+ ; l'étoile à
  * droite range la station dans les favorites, ou l'en retire. Ce sont les favorites qu'un réveil
  * peut jouer. */
 #include <stdio.h>
@@ -29,12 +30,13 @@ static const char *playing_url(void)
     return ui_rp.state != REPLAY_OFF && ui_rp.live ? ui_rp.web.url : "";
 }
 
-/* Change dès qu'une favorite est ajoutée, retirée ou renommée */
+/* Change dès qu'une favorite est ajoutée, retirée ou renommée, ou qu'une touche de présélection
+ * change de radio en ligne (les lignes disent quelle touche garde leur station) */
 static uint32_t favs_sum(void)
 {
     webradio_t st;
     uint16_t uid;
-    uint32_t sum = (uint32_t)webradio_fav_count();
+    uint32_t sum = (uint32_t)webradio_fav_count() + webradio_preset_seq() * 131u;
     for (int i = 0; webradio_fav_get(i, &st, &uid); i++)
         sum = sum * 31u + uid;
     return sum;
@@ -53,8 +55,6 @@ void ui_web_station_text(char *buf, size_t n, const webradio_t *st)
 
 /* ---------------------------------------------------------------- actions */
 
-static bool usable(void);
-
 static bool get(bool favs, int i, webradio_t *st)
 {
     return favs ? webradio_fav_get(i, st, NULL) : webradio_item(i, st);
@@ -66,10 +66,19 @@ static void play_cb(lv_event_t *e)
     webradio_t st;
     if (!get(u & 0x100, (int)(u & 0xFF), &st))
         return;
-    if (!usable())
+    if (!ui_web_usable())
         return;
     app_play_web(&st);
     ui_show(UI_SCR_RADIO);
+}
+
+/* Appui long : choisir la touche de présélection qui gardera cette station */
+static void long_cb(lv_event_t *e)
+{
+    uintptr_t u = (uintptr_t)lv_event_get_user_data(e);
+    webradio_t st;
+    if (get(u & 0x100, (int)(u & 0xFF), &st))
+        ui_preset_assign_web_popup(&st);
 }
 
 bool ui_web_fav_toggle(const webradio_t *st)
@@ -144,7 +153,7 @@ static void search_done(const char *text, void *user)
 
 /* Sans le module, ou avec un module d'avant la 0.11.0, l'annuaire ne répondrait jamais : on le dit
  * tout de suite */
-static bool usable(void)
+bool ui_web_usable(void)
 {
     if (webradio_supported())
         return true;
@@ -155,7 +164,7 @@ static bool usable(void)
 static void search_cb(lv_event_t *e)
 {
     (void)e;
-    if (!usable())
+    if (!ui_web_usable())
         return;
     ui_kbd_cfg_t cfg = {
         .title = "Chercher une radio en ligne",
@@ -170,7 +179,7 @@ static void search_cb(lv_event_t *e)
 static void top_cb(lv_event_t *e)
 {
     (void)e;
-    if (usable())
+    if (ui_web_usable())
         find_show("", true);
 }
 
@@ -199,18 +208,25 @@ static void add_row(lv_obj_t *list, bool favs, int i, const webradio_t *st)
     lv_obj_t *row = lv_obj_create(list);
     lv_obj_remove_style_all(row);
     lv_obj_set_size(row, LV_PCT(100), ROW_H);
-    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE | UI_FLAG_CLICK_ZONE);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE | UI_FLAG_CLICK_ZONE | UI_FLAG_LONG_ACTION);
     lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(row, UI_COL_BTN_PR, LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_color(row, UI_COL_LINE, 0);
     lv_obj_set_style_border_width(row, 1, 0);
-    lv_obj_add_event_cb(row, play_cb, LV_EVENT_CLICKED, (void *)u);
+    lv_obj_add_event_cb(row, play_cb, LV_EVENT_SHORT_CLICKED, (void *)u);
+    lv_obj_add_event_cb(row, long_cb, LV_EVENT_LONG_PRESSED, (void *)u);
 
-    char sub[48];
+    char sub[72];
     bool cur = !strcmp(st->url, playing_url());
     ui_web_station_text(sub, sizeof sub, st);
+    /* la touche de présélection qui la garde, comme l'étoile numérotée de la liste du DAB+ */
+    int key = webradio_preset_find(st->url);
+    if (key >= 0 && key < UI_PRESETS) {
+        size_t k = strlen(sub);
+        snprintf(sub + k, sizeof sub - k, "  ·  touche %d", key + 1);
+    }
     one_line(row, st->name, &ui_font_20, cur ? UI_COL_ACCENT : UI_COL_TEXT, 16, 8, w - 32 - STAR_W - 16);
     one_line(row, sub, &ui_font_16, UI_COL_DIM, 16, 36, w - 32 - STAR_W - 16);
 

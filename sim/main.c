@@ -177,6 +177,8 @@ static int screenshot(const char *name, const char *path)
     /* quelques radios en ligne favorites pour les captures (SIM_WEB_FAVS : sur tout écran) */
     if ((!strcmp(name, "web") || getenv("SIM_WEB_FAVS")) && !webradio_fav_count())
         replay_sim_web_favs();
+    if (getenv("SIM_WEB_PRESETS"))  /* des radios en ligne sur trois touches de présélection */
+        replay_sim_web_presets();
     if (!strcmp(name, "scan_running")) {
         radio_scan_start(false);
         run_for(150);
