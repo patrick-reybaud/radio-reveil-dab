@@ -167,7 +167,8 @@ void app_main(void)
                                        : !strncmp(cmd, "UPDATE ON ", 10) ? "UPDATE ON ..." : cmd);
         if (!strcmp(cmd, "HELLO"))
             link_hello();
-        else if (update_command(cmd) || majnet_command(cmd) || replay_command(cmd) || wifi_command(cmd))
+        else if (update_command(cmd) || update_sons_command(cmd) || majnet_command(cmd) || replay_command(cmd) ||
+                 wifi_command(cmd))
             ;
         else if (!bt_allowed && !strcmp(cmd, "BT ON"))
             link_event(nvs ? "ERR BT arrets repetes" : "ERR NVS");

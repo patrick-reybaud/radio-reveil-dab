@@ -23,6 +23,7 @@
 #include "settings.h"
 #include "sim.h"
 #include "stations.h"
+#include "sons.h"
 #include "tones.h"
 
 #include <SDL.h>
@@ -703,7 +704,7 @@ void radio_sync_time(void)
 }
 
 /* Radio et sonneries jouées sur la sortie audio du Mac (SDL) : on les entend dans le simulateur */
-static tone_gen_t snd_main, snd_ov;
+static ring_voice_t snd_main, snd_ov;      /* sonnerie du poste ou fichier de l'utilisateur (sons.h) */
 static volatile bool snd_main_on, snd_ov_on;
 static volatile float snd_ov_gain;
 static volatile uint32_t snd_ov_until;
@@ -729,11 +730,11 @@ static void audio_cb(void *ud, Uint8 *stream, int len)
             out[i] = (int16_t)((float)out[i] * g);
     }
     if (snd_main_on)
-        tone_render(&snd_main, out, frames, vol_to_gain(rs.volume ? rs.volume : 30));
+        ring_voice_render(&snd_main, out, frames, vol_to_gain(rs.volume ? rs.volume : 30));
     if (snd_ov_on && snd_ov_until && (int32_t)(platform_millis() - snd_ov_until) >= 0)
         snd_ov_on = false;
     if (snd_ov_on)
-        tone_render(&snd_ov, out, frames, snd_ov_gain);
+        ring_voice_render(&snd_ov, out, frames, snd_ov_gain);
 }
 
 static bool audio_open(void)
@@ -759,13 +760,13 @@ static bool audio_open(void)
 void radio_tone(bool on, uint8_t id)
 {
     if (on != tone && sim_verbose)
-        printf("[radio] sonnerie %s (%s)\n", on ? "MARCHE" : "arrêt", tone_name(id));
+        printf("[radio] sonnerie %s (%s)\n", on ? "MARCHE" : "arrêt", ring_name(id));
     tone = on;
     if (!audio_open())
         return;
     SDL_LockAudioDevice(audio_dev);
     if (on && !snd_main_on)
-        tone_init(&snd_main, id, 48000);
+        ring_voice_init(&snd_main, id, 48000);
     snd_main_on = on;
     SDL_UnlockAudioDevice(audio_dev);
 }
@@ -773,12 +774,12 @@ void radio_tone(bool on, uint8_t id)
 void radio_overlay(uint8_t id, uint32_t ms, uint8_t volume)
 {
     if (sim_verbose)
-        printf("[radio] son superposé %s\n", ms ? tone_name(id) : "arrêt");
+        printf("[radio] son superposé %s\n", ms ? ring_name(id) : "arrêt");
     if (!audio_open())
         return;
     SDL_LockAudioDevice(audio_dev);
     if (ms) {
-        tone_init(&snd_ov, id, 48000);
+        ring_voice_init(&snd_ov, id, 48000);
         snd_ov_gain = vol_to_gain(volume);
         snd_ov_until = ms == RADIO_OVERLAY_FOREVER ? 0 : (platform_millis() + ms) | 1;
     }

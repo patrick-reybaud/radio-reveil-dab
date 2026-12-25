@@ -35,12 +35,14 @@ set(LOGIC_SRC
   ${APP}/storage/settings.c
   ${APP}/storage/stations.c
   ${APP}/storage/blob.c)
-set(APP_INC ${APP}/audio ${APP}/radio ${APP}/storage ${APP}/clock ${APP}/app ${APP}/ui ${APP}/bt ${APP}/replay)
+set(APP_INC ${APP}/audio ${APP}/radio ${APP}/storage ${APP}/clock ${APP}/app ${APP}/ui ${APP}/bt ${APP}/replay
+  ${FW}/Middlewares/Third_Party/minimp3)
 set(WARN -Wall -Wextra -Wshadow -Wno-unused-parameter)
 
 add_executable(radio_sim
   main.c radio_sim.c bt_sim.c wifi_sim.c maj_sim.c replay_sim.c ${APP}/replay/rpcat.c ${APP}/replay/rpfav.c
   ${APP}/replay/wrcat.c ${APP}/replay/wrfav.c clock_sim.c storage_file.c
+  ${APP}/audio/sons.c ${APP}/bt/resample.c extflash_sim.c mp3_sim.c sons_sim.c
   platform_sim.c ${APP}/bt/majauto.c
   ${UI_SRC} ${FONT_SRC} ${LOGIC_SRC})
 target_include_directories(radio_sim PRIVATE ${APP_INC} ${CMAKE_CURRENT_SOURCE_DIR}/stubs)

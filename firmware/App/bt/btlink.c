@@ -17,6 +17,7 @@
 #include "majauto.h"
 #include "queue.h"
 #include "rpplayer.h"
+#include "sons.h"
 #include "stm32h7xx_hal.h"
 #include "task.h"
 #include "wifictl.h"
@@ -421,6 +422,8 @@ static void on_event(const char *msg)
     LOG("bt", "← %s", msg);
     if (!strcmp(msg, "BT OFF"))
         bt_off_seen = true;
+    if (sons_message(msg))       /* avant la mise à jour, qui prend tous les messages « FILE … » */
+        return;
     if (fwupdate_message(msg))
         return;
     majauto_event(msg);          /* mise à jour par GitHub : il note, les autres reçoivent aussi */
@@ -475,10 +478,11 @@ static bool exchange(void)
         h->flags = BL_FLAG_TEST;
         h->frames = BL_PCM_MAX_FRAMES;
         bl_test_pattern(tx_buf, h->seq);
-    } else if (fwupdate_active()) {
-        /* Mise à jour en cours : dire au modem où on en est du fichier */
+    } else if (fwupdate_active() || sons_rx_active()) {
+        /* Mise à jour, ou son de l'utilisateur, en cours de réception : dire au modem où on en est
+         * du fichier */
         h->flags = BL_FLAG_FILE;
-        bl_set_offset(h, fwupdate_offset());
+        bl_set_offset(h, fwupdate_active() ? fwupdate_offset() : sons_rx_offset());
     } else if (st.peer_spk && btctl_speaker_on()) {
         /* Son de la radio pour l'enceinte : de quoi garder ~93 ms d'avance chez le modem. Son
          * dernier relevé ne compte pas encore ce qu'on lui a mis dans le paquet précédent. */
@@ -562,9 +566,11 @@ static bool exchange(void)
         m[r->msg_len] = 0;
         on_event(m);
     }
-    /* Morceau du fichier de mise à jour */
-    if ((r->flags & BL_FLAG_FILE) && r->frames)
+    /* Morceau du fichier en cours : mise à jour ou son de l'utilisateur, chacun ne prend que le sien */
+    if ((r->flags & BL_FLAG_FILE) && r->frames) {
         fwupdate_data(bl_get_offset(r), rx_buf + BL_PCM_OFFSET, r->frames * 4u);
+        sons_rx_data(bl_get_offset(r), rx_buf + BL_PCM_OFFSET, r->frames * 4u);
+    }
     /* Données du replay : listes et MP3 */
     st.data_hot = (r->flags & BL_FLAG_DATA) && replay_link_receive(rx_buf + BL_PCM_OFFSET);
     /* Son du téléphone : la zone PCM du paquet (alignée sur 16 bits) */
@@ -798,10 +804,11 @@ static void link_task(void *arg)
             down_since = xTaskGetTickCount();
         }
         fwupdate_poll(st.up);
+        sons_poll();
         btctl_tick();
         replay_link_poll();
         wifictl_poll();
-        if (!test.on && !st.audio_hot && !st.data_hot && !fwupdate_active()) {
+        if (!test.on && !st.audio_hot && !st.data_hot && !fwupdate_active() && !sons_rx_active()) {
             /* Au repos : un échange par période, ou dès qu'une commande attend */
             TickType_t now = xTaskGetTickCount();
             if ((int32_t)(next_poll - now) > 0 && !uxQueueMessagesWaiting(out_q)) {
@@ -854,7 +861,7 @@ bool btlink_suspend(void)
     /* Mode mise à jour : le modem reçoit peut-être son propre micrologiciel par Wi-Fi, ou attend
      * la confirmation du nouveau. Le couper abandonnerait la mise à jour. power_poll() n'endort pas
      * la radio dans ce mode ; ceci couvre la commande « sleep » de la console. */
-    if (!want_sleep && fwupdate_hold())
+    if (!want_sleep && (fwupdate_hold() || sons_rx_active()))
         return true;
     if (!want_sleep) {
         want_sleep = true;

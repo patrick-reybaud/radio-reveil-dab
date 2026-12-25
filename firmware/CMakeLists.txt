@@ -119,6 +119,7 @@ set(APP_SRC
   ${APP}/audio/timeshift.c
   ${APP}/audio/faad_alloc.c
   ${APP}/audio/tones.c
+  ${APP}/audio/sons.c
   ${APP}/dab/dab_crc.c
   ${APP}/dab/dab_rs.c
   ${APP}/dab/dab_charset.c
@@ -129,6 +130,7 @@ set(APP_SRC
   ${APP}/storage/settings.c
   ${APP}/storage/stations.c
   ${APP}/storage/storage_flash.c
+  ${APP}/storage/extflash.c
   ${APP}/clock/tz_europe.c
   ${APP}/clock/clock_rtc.c
   ${APP}/power/platform_board.c
@@ -162,6 +164,9 @@ target_include_directories(radio_reveil PRIVATE ${APP}/radio ${APP}/audio ${APP}
 # Grandes zones du replay en SDRAM
 set_source_files_properties(${APP}/replay/rpcat.c ${APP}/replay/rpfav.c ${APP}/replay/wrcat.c ${APP}/replay/wrfav.c PROPERTIES
   COMPILE_DEFINITIONS "RP_BIG=__attribute__((section(\".sdram\")))")
+# Sons de l'utilisateur : tampon de relecture en SDRAM
+set_source_files_properties(${APP}/audio/sons.c PROPERTIES
+  COMPILE_DEFINITIONS "SONS_BIG=__attribute__((section(\".sdram\")))")
 # Bande des effets (4 Mio) et lignes de la réverbération en SDRAM
 set_source_files_properties(${APP}/audio/fx.c PROPERTIES COMPILE_DEFINITIONS FX_SDRAM)
 target_link_libraries(radio_reveil PRIVATE faad fonts vendor)

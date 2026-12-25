@@ -4,6 +4,7 @@
 #include "app.h"
 #include "clock.h"
 #include "settings.h"
+#include "sons.h"
 #include "stations.h"
 #include "tones.h"
 #include "ui_priv.h"
@@ -73,11 +74,11 @@ void scr_ringing_refresh(void)
         /* radio en ligne : son nom dès qu'on l'entend ; avant, elle se connecte */
         src = ui_rp.state == REPLAY_PLAYING ? ui_rp.item.show : "connexion à la radio en ligne…";
     else if (a->source == ALARM_SRC_WEB)
-        src = app_ringing_tone() ? tone_name(a->tone) : "connexion à la radio en ligne…";
+        src = app_ringing_tone() ? ring_name(a->tone) : "connexion à la radio en ligne…";
     else if (ui_rs.state == RADIO_PLAYING && ui_rs.sid)
         src = ui_rs.label;
     else if (a->source == ALARM_SRC_TONE || ui_rs.state == RADIO_OFF)
-        src = tone_name(a->tone);
+        src = ring_name(a->tone);
     else
         src = ui_state_text(ui_rs.state);
     snprintf(buf, sizeof(buf), "Réveil %d  ·  %s  ·  snooze %d min", idx + 1, src, a->snooze_min);

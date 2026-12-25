@@ -12,6 +12,10 @@
  *   WSET …         → « WSET OK » puis « WCFG … », ou « WSET ERR <cause> » ; un réseau enregistré
  *                    est aussitôt essayé, comme par « WJOIN »
  *   WJOIN          → « WJOIN OK <adresse> » ou « WJOIN FAIL <PASS|ABSENT|AUTRE|AUCUN> »
+ *   WEB ON         → page de configuration (update.h) : allume le Wi-Fi s'il le faut, lance le serveur
+ *                    et garde le tout un quart d'heure ; « WEB 1 » puis « NET STA <adresse> », ou
+ *                    « WEB 0 » tant que le réseau n'est pas rejoint. « WEB 0|1 » suit aussi « WSTAT » :
+ *                    une radio y reconnaît un module qui sert sa page hors mode mise à jour.
  *
  * Hors mode mise à jour, le Wi-Fi allumé pour une recherche ou un essai s'éteint de lui-même,
  * comme après une écoute en replay.

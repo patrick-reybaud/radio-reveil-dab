@@ -115,6 +115,12 @@ void wifictl_forget(void)
     btlink_send("WSET -");
 }
 
+void wifictl_web(void)
+{
+    if (st.modem && st.web_supported)
+        btlink_send("WEB ON");
+}
+
 void wifictl_job_clear(void)
 {
     LOCK();
@@ -198,6 +204,9 @@ void wifictl_event(const char *m)
         }
     } else if (!strncmp(m, "WKEY ", 5)) {
         st.rf_key = m[5] == '1';
+    } else if (!strncmp(m, "WEB ", 4)) {
+        st.web_supported = true;
+        st.web_on = m[4] == '1';
     } else if (!strncmp(m, "NET STA ", 8) || !strncmp(m, "UPDATE STA ", 11)) {
         const char *a = m + (m[0] == 'N' ? 8 : 11);
         st.net = is_ip(a) ? WIFICTL_NET_ON : WIFICTL_NET_FAILED;
@@ -242,6 +251,7 @@ void wifictl_event(const char *m)
         /* le modem vient de démarrer : son Wi-Fi est éteint, ou il l'annoncera */
         st.net = WIFICTL_NET_OFF;
         st.ip[0] = 0;
+        st.web_on = false;
     } else {
         UNLOCK();
         return;
@@ -259,6 +269,7 @@ void wifictl_link(bool up)
     LOCK();
     st.modem = up;
     st.supported = false;        /* jusqu'à sa réponse : le modem a pu changer de version */
+    st.web_supported = st.web_on = false;
     st.scanning = false;
     st.net = WIFICTL_NET_OFF;
     st.ip[0] = 0;

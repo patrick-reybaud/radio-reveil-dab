@@ -104,10 +104,17 @@ lv_obj_t *ui_btn(lv_obj_t *parent, const char *text, const lv_font_t *font,
                  lv_event_cb_t cb, void *user_data);
 lv_obj_t *ui_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lv_color_t color);
 lv_obj_t *ui_panel(lv_obj_t *parent);
+/* Curseur fait pour le doigt (ui_slider.c) : poignée allongée de UI_SLIDER_KNOB_W points de large, qui
+ * dépasse de moitié aux deux bouts de la piste. Laisser cette marge de chaque côté du curseur. */
+#define UI_SLIDER_KNOB_W 56
+#define UI_SLIDER_MARGIN (UI_SLIDER_KNOB_W / 2)
 void ui_style_slider(lv_obj_t *slider);
 void ui_style_switch(lv_obj_t *sw);
 void ui_style_roller(lv_obj_t *roller, const lv_font_t *font);
 void ui_style_dropdown(lv_obj_t *dd);
+/* Lignes d'une liste déroulante de sonneries : celles du poste, puis les fichiers de l'utilisateur
+ * (sons.h), une note devant leur nom, coupé s'il est long. La ligne n est la sonnerie ring_id_at(n). */
+void ui_ring_options(char *buf, size_t size);
 void ui_btn_set_checked_style(lv_obj_t *btn);
 /* Texte d'un libellé, sans redessin s'il est inchangé, même coupé par « … » (ui_text.c) */
 void ui_set_text(lv_obj_t *label, const char *text);

@@ -8,9 +8,9 @@
 #include "FreeRTOS.h"
 #include "btlink.h"
 #include "btlink_proto.h"
+#include "extflash.h"
 #include "fw_stage.h"
 #include "log.h"
-#include "stm32h747i_discovery_qspi.h"
 #include "stm32h7xx_hal.h"
 #include "task.h"
 
@@ -30,7 +30,6 @@ extern const uint8_t __image_end[];
 #endif
 
 static struct {
-    bool qspi;            /* flash externe initialisée */
     volatile bool preparing, saving;
     volatile bool active;
     uint32_t size, got;
@@ -311,51 +310,18 @@ static void mode_event(const char *m)
     }
 }
 
-/* Horloge de la flash externe. Le pilote de la carte la met à HCLK / 2, soit 100 MHz ici. Par
- * prudence, cette fonction remplace la sienne et divise par 5 : 40 MHz, bien assez pour ranger
- * 1 Mo. (Le nombre de cycles d'attente de lecture, lui, est dans CM7/Core/Inc/mt25tl01g_conf.h :
- * 10, et non les 8 du modèle de ST, avec lesquels la relecture arrivait décalée de 2 octets.) */
-HAL_StatusTypeDef MX_QSPI_Init(QSPI_HandleTypeDef *hQspi, MX_QSPI_Init_t *Config)
+/* La flash externe (storage/extflash.h) sert aussi aux sons de l'utilisateur, lus par la tâche audio :
+ * chaque accès y prend un verrou. */
+static bool erase(uint32_t addr, extflash_erase_t size)
 {
-    hQspi->Instance = QUADSPI;
-    hQspi->Init.ClockPrescaler = 4;
-    hQspi->Init.FifoThreshold = 1;
-    hQspi->Init.SampleShifting = Config->SampleShifting;
-    hQspi->Init.FlashSize = Config->FlashSize;
-    hQspi->Init.ChipSelectHighTime = QSPI_CS_HIGH_TIME_4_CYCLE;
-    hQspi->Init.ClockMode = QSPI_CLOCK_MODE_0;
-    hQspi->Init.FlashID = QSPI_FLASH_ID_1;
-    hQspi->Init.DualFlash = Config->DualFlashMode;
-    return HAL_QSPI_Init(hQspi);
-}
-
-static bool qspi_open(void)
-{
-    if (up.qspi)
-        return true;
-    BSP_QSPI_Init_t init = {
-        .InterfaceMode = BSP_QSPI_QPI_MODE,
-        .TransferRate = BSP_QSPI_STR_TRANSFER,   /* le pilote impose le mode double (deux puces) */
-    };
-    up.qspi = BSP_QSPI_Init(0, &init) == BSP_ERROR_NONE;
-    if (!up.qspi)
-        BSP_QSPI_DeInit(0);    /* sinon le pilote se croit initialisé et l'essai suivant ne refait rien */
-    return up.qspi;
-}
-
-/* Le pilote attend lui-même la fin de l'effacement, sans rendre la main (jusqu'à 1 s par bloc au
- * pire). BSP_QSPI_GetStatus() n'est pas utilisé : en mode double puce il lit deux octets dans un
- * tampon d'un seul. */
-static bool erase(uint32_t addr, BSP_QSPI_Erase_t size)
-{
-    return BSP_QSPI_EraseBlock(0, addr, size) == BSP_ERROR_NONE;
+    return extflash_erase(addr, size);
 }
 
 static bool erase_image(uint32_t addr, uint32_t size)
 {
     bool ok = true;
     for (uint32_t a = 0; ok && a < size; a += FWSTAGE_BLOCK) {
-        ok = erase(addr + a, BSP_QSPI_ERASE_128K);
+        ok = erase(addr + a, EXTFLASH_ERASE_128K);
         vTaskDelay(1);    /* entre deux blocs, l'interface et le chien de garde reprennent la main */
     }
     return ok;
@@ -363,7 +329,7 @@ static bool erase_image(uint32_t addr, uint32_t size)
 
 static bool header_read(uint32_t addr, fwstage_hdr_t *h)
 {
-    return BSP_QSPI_Read(0, (uint8_t *)h, addr, sizeof *h) == BSP_ERROR_NONE && h->magic == FWSTAGE_MAGIC &&
+    return extflash_read(addr, h, sizeof *h) && h->magic == FWSTAGE_MAGIC &&
            h->size <= FW_APP_MAX && bl_crc32(0, (const uint8_t *)h, 12) == h->hdr_crc;
 }
 
@@ -372,13 +338,13 @@ static bool header_write(uint32_t addr, uint32_t size, uint32_t crc)
 {
     fwstage_hdr_t h = {.magic = FWSTAGE_MAGIC, .size = size, .crc = crc};
     h.hdr_crc = bl_crc32(0, (const uint8_t *)&h, 12);
-    return BSP_QSPI_Write(0, (uint8_t *)&h, addr, 16) == BSP_ERROR_NONE;
+    return extflash_write(addr, &h, 16);
 }
 
 /* Écrit un champ d'état de l'image reçue (des bits de 1 à 0, sans effacement) */
 static bool state_write(size_t field, uint32_t value)
 {
-    return BSP_QSPI_Write(0, (uint8_t *)&value, FWSTAGE_HDR_ADDR + field, sizeof value) == BSP_ERROR_NONE;
+    return extflash_write(FWSTAGE_HDR_ADDR + field, &value, sizeof value);
 }
 
 static bool flash_crc(uint32_t addr, uint32_t size, uint32_t *crc)
@@ -386,7 +352,7 @@ static bool flash_crc(uint32_t addr, uint32_t size, uint32_t *crc)
     *crc = 0;
     for (uint32_t off = 0; off < size; off += CHUNK) {
         uint32_t n = size - off < CHUNK ? size - off : CHUNK;
-        if (BSP_QSPI_Read(0, chunk, addr + off, n) != BSP_ERROR_NONE)
+        if (!extflash_read(addr + off, chunk, n))
             return false;
         *crc = bl_crc32(*crc, chunk, n);
         if (off % 0x10000u == 0)
@@ -408,10 +374,10 @@ static bool backup_running(void)
         flash_crc(FWBACKUP_IMG_ADDR, size, &back) && back == crc)
         return true;      /* déjà là */
     LOG("maj", "sauvegarde de la version en place (%lu octets)", (unsigned long)size);
-    bool ok = erase(FWBACKUP_HDR_ADDR, BSP_QSPI_ERASE_8K) && erase_image(FWBACKUP_IMG_ADDR, size);
+    bool ok = erase(FWBACKUP_HDR_ADDR, EXTFLASH_ERASE_8K) && erase_image(FWBACKUP_IMG_ADDR, size);
     for (uint32_t off = 0; ok && off < size; off += 4096u) {
         uint32_t n = size - off < 4096u ? size - off : 4096u;
-        ok = BSP_QSPI_Write(0, (uint8_t *)(uintptr_t)(FW_APP_PTR + off), FWBACKUP_IMG_ADDR + off, n) == BSP_ERROR_NONE;
+        ok = extflash_write(FWBACKUP_IMG_ADDR + off, FW_APP_PTR + off, n);
         vTaskDelay(2);    /* l'écriture occupe le processeur : laisser tourner l'interface */
     }
     return ok && flash_crc(FWBACKUP_IMG_ADDR, size, &back) && back == crc &&
@@ -441,13 +407,13 @@ static void adopt(void)
 void fwupdate_init(void)
 {
     fwstage_hdr_t h, b;
-    if (!qspi_open() || !header_read(FWSTAGE_HDR_ADDR, &h) || h.state != FWSTAGE_DONE)
+    if (!extflash_open() || !header_read(FWSTAGE_HDR_ADDR, &h) || h.state != FWSTAGE_DONE)
         return;
     /* Version du fichier reçu, pour l'annoncer. Seulement tant que l'image est sûrement celle de
      * l'en-tête : un envoi ultérieur, même raté, la remplace. */
     bool announce = h.revert == FWREVERT_DONE && h.confirmed != FWSTAGE_CONFIRMED;
     if ((announce || fwstage_on_trial(&h)) &&
-        BSP_QSPI_Read(0, chunk, FWSTAGE_IMG_ADDR + FW_INFO_OFFSET, sizeof(fw_info_t)) == BSP_ERROR_NONE &&
+        extflash_read(FWSTAGE_IMG_ADDR + FW_INFO_OFFSET, chunk, sizeof(fw_info_t)) &&
         ((const fw_info_t *)chunk)->magic == FW_INFO_MAGIC) {
         char v[sizeof up.result_version];
         snprintf(v, sizeof v, "%.19s", ((const fw_info_t *)chunk)->version);
@@ -521,7 +487,7 @@ static void begin(uint32_t size)
     }
     LOG("maj", "mise à jour de %lu octets : effacement de la zone d'attente", (unsigned long)size);
     up.preparing = true;
-    bool ok = qspi_open();
+    bool ok = extflash_open();
     if (ok) {
         adopt();    /* encore à l'essai : elle sait recevoir une mise à jour, c'est ce qu'on lui demande */
         /* L'en-tête de la mise à jour précédente reste jusqu'à ce que celle-ci soit vérifiée : le
@@ -529,7 +495,7 @@ static void begin(uint32_t size)
          * qu'il croirait encore à installer doit être oubliée tout de suite. */
         fwstage_hdr_t h;
         if (header_read(FWSTAGE_HDR_ADDR, &h) && h.state != FWSTAGE_DONE)
-            ok = erase(FWSTAGE_HDR_ADDR, BSP_QSPI_ERASE_8K);
+            ok = erase(FWSTAGE_HDR_ADDR, EXTFLASH_ERASE_8K);
         ok = ok && erase_image(FWSTAGE_IMG_ADDR, size);
     }
     if (ok) {
@@ -560,7 +526,7 @@ static void end(uint32_t crc_sent)
     if (up.got != up.size) {
         err = "FILE ERR incomplet";
     } else if (!flash_crc(FWSTAGE_IMG_ADDR, up.size, &crc) ||
-               BSP_QSPI_Read(0, first, FWSTAGE_IMG_ADDR, sizeof first) != BSP_ERROR_NONE) {
+               !extflash_read(FWSTAGE_IMG_ADDR, first, sizeof first)) {
         err = "FILE ERR flash externe";
     } else if (crc != crc_sent) {
         /* reçu ≠ annoncé : le transfert a abîmé des octets ; relu ≠ reçu : la flash externe */
@@ -572,7 +538,7 @@ static void end(uint32_t crc_sent)
         err = "FILE ERR pas un micrologiciel radio";
     } else if (!backup_running()) {
         err = "FILE ERR sauvegarde impossible";
-    } else if (!erase(FWSTAGE_HDR_ADDR, BSP_QSPI_ERASE_8K) || !header_write(FWSTAGE_HDR_ADDR, up.size, crc)) {
+    } else if (!erase(FWSTAGE_HDR_ADDR, EXTFLASH_ERASE_8K) || !header_write(FWSTAGE_HDR_ADDR, up.size, crc)) {
         /* le champ state reste à l'état effacé : « à installer » */
         err = "FILE ERR flash externe";
     } else {
@@ -623,7 +589,7 @@ void fwupdate_data(uint32_t offset, const uint8_t *data, uint32_t n)
         n = up.size - up.got;   /* le dernier paquet est complété jusqu'à un multiple de 4 octets */
     if (!n)
         return;
-    if (BSP_QSPI_Write(0, (uint8_t *)data, FWSTAGE_IMG_ADDR + up.got, n) != BSP_ERROR_NONE) {
+    if (!extflash_write(FWSTAGE_IMG_ADDR + up.got, data, n)) {
         up.active = false;
         reply("FILE ERR flash externe");
         return;
@@ -676,21 +642,21 @@ void fwupdate_flash_test(void)
     static uint8_t w[1500] __attribute__((aligned(32))), r[1500] __attribute__((aligned(32)));
     const uint32_t addr = 0x800000u + 0x1F0;   /* pas au début d'une page */
     uint8_t id[6] = {0};
-    if (!qspi_open()) {
+    if (!extflash_open()) {
         printf("flash externe : initialisation impossible\n");
         return;
     }
-    BSP_QSPI_ReadID(0, id);
+    extflash_read_id(id);
     for (unsigned i = 0; i < sizeof w; i++)
         w[i] = (uint8_t)(i * 7u + (i >> 8) + 3u);
-    bool e = erase(0x800000u, BSP_QSPI_ERASE_128K);
+    bool e = erase(0x800000u, EXTFLASH_ERASE_128K);
     memset(r, 0, sizeof r);
-    bool blank = BSP_QSPI_Read(0, r, addr, sizeof r) == BSP_ERROR_NONE;
+    bool blank = extflash_read(addr, r, sizeof r);
     unsigned not_ff = 0;
     for (unsigned i = 0; i < sizeof r; i++)
         not_ff += r[i] != 0xFF;
-    bool wr = BSP_QSPI_Write(0, w, addr, sizeof w) == BSP_ERROR_NONE;
-    bool rd = BSP_QSPI_Read(0, r, addr, sizeof r) == BSP_ERROR_NONE;
+    bool wr = extflash_write(addr, w, sizeof w);
+    bool rd = extflash_read(addr, r, sizeof r);
     unsigned bad = 0, first_bad = 0;
     for (unsigned i = 0; i < sizeof r; i++)
         if (r[i] != w[i] && !bad++)

@@ -15,5 +15,7 @@ void replay_sim_start(void);
 /* Quelques radios en ligne favorites, pour les captures d'écran */
 void replay_sim_web_favs(void);
 void replay_sim_web_presets(void);
+/* Sons de l'utilisateur (sons_sim.c) : lit ceux de la flash simulée, et dépose ceux de SIM_SON */
+void sim_sons_init(void);
 
 #endif

@@ -488,7 +488,19 @@ static esp_err_t ft_wait_reply(int expected, uint32_t ms)
     return ft_reply == expected ? ESP_OK : ESP_FAIL;
 }
 
+static esp_err_t file_begin(const char *verb, uint32_t size);
+
 esp_err_t link_file_begin(uint32_t size)
+{
+    return file_begin("BEGIN", size);
+}
+
+esp_err_t link_file_begin_sound(uint32_t size)
+{
+    return file_begin("SON", size);
+}
+
+static esp_err_t file_begin(const char *verb, uint32_t size)
 {
     if (!active)
         return ESP_ERR_INVALID_STATE;
@@ -499,7 +511,7 @@ esp_err_t link_file_begin(uint32_t size)
     portEXIT_CRITICAL(&ft_mux);
     ft_err[0] = 0;
     ft_reply = FT_NONE;
-    link_event("FILE BEGIN %lu", (unsigned long)size);
+    link_event("FILE %s %lu", verb, (unsigned long)size);
     /* La radio efface sa zone d'attente : plusieurs secondes */
     esp_err_t e = ft_wait_reply(FT_GO, 60000);
     ft.active = e == ESP_OK;

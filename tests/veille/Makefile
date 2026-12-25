@@ -2,7 +2,7 @@
 ROOT := ../..
 B := build
 CFLAGS := -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
-  -Istubs -I$(ROOT)/firmware/App/power -I$(ROOT)/firmware/App/bt -I$(ROOT)/firmware/App/clock -I$(ROOT)/firmware/App/app
+  -Istubs -I$(ROOT)/firmware/App/power -I$(ROOT)/firmware/App/bt -I$(ROOT)/firmware/App/clock -I$(ROOT)/firmware/App/app -I$(ROOT)/firmware/App/audio
 
 all: $(B)/test_veille
 	$(B)/test_veille $(if $(V),-v)

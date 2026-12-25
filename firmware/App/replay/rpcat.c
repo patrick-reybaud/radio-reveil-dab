@@ -637,8 +637,8 @@ void rpcat_yield(void)
 const char *replay_error_text(const char *code)
 {
     static const struct { const char *code, *text; } t[] = {
-        {"NOKEY", "Clé Radio France absente : à coller dans la page de mise à jour"},
-        {"KEY", "Clé Radio France refusée : à recoller dans la page de mise à jour"},
+        {"NOKEY", "Clé Radio France absente : à coller dans la page de configuration (Réglages, Wi-Fi)"},
+        {"KEY", "Clé Radio France refusée : à recoller dans la page de configuration (Réglages, Wi-Fi)"},
         {"QUOTA", "Nombre de demandes du jour atteint"},
         {"NOWIFI", "Aucun réseau Wi-Fi : à régler dans Réglages, onglet Wi-Fi"},
         {"WIFI", "Réseau Wi-Fi injoignable"},

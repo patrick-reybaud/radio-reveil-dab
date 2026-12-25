@@ -91,6 +91,8 @@ static SemaphoreHandle_t have_ip;
 void net_setup(void) {}
 net_result_t net_up(uint32_t ms) { return ip[0] ? NET_OK : NET_UNREACHABLE; }
 void net_down(void) {}
+/* pas de page de configuration ici : aucun fichier n'arrive par elle (update.c) */
+bool update_installing(void) { return false; }
 
 static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {

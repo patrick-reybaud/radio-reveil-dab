@@ -80,6 +80,8 @@ esp_err_t link_file_end(uint32_t crc)
     link_event(ok ? "RADIO OK" : "MAJ ERR RADIO");
     return ok ? ESP_OK : ESP_FAIL;
 }
+/* les sons de l'utilisateur ne sont pas de cet essai (tests/pageqemu) */
+esp_err_t link_file_begin_sound(uint32_t size) { return ESP_ERR_TIMEOUT; }
 void link_file_abort(void) { printf("   radio : « FILE ABORT »\n"); }
 const char *link_file_error(void) { return ""; }
 uint32_t link_file_done(void) { return rx_got; }
@@ -100,6 +102,7 @@ net_result_t net_up(uint32_t ms) { return ip[0] ? NET_OK : NET_UNREACHABLE; }
 void net_announce_old(void) {}
 void replay_net_watch(void) {}
 void replay_net_used(void) {}
+void replay_net_hold(uint32_t ms) {}
 bool replay_key_set(const char *k) { return true; }
 void replay_key_check(void) {}
 const char *replay_key_text(void) { return "absente"; }

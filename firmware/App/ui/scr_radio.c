@@ -431,8 +431,9 @@ lv_obj_t *scr_radio_create(void)
     lv_obj_set_pos(rp_title, INFO_X, TOP_H + 92);
     rp_slider = lv_slider_create(scr);
     ui_style_slider(rp_slider);
-    lv_obj_set_size(rp_slider, INFO_W - 2 * RP_TIME_W, 10);
-    lv_obj_set_pos(rp_slider, INFO_X + RP_TIME_W, TS_Y + 17);
+    /* la poignée dépasse la piste de UI_SLIDER_MARGIN à chaque bout : elle s'arrête au ras des temps */
+    lv_obj_set_size(rp_slider, INFO_W - 2 * RP_TIME_W - 24, 10);
+    lv_obj_set_pos(rp_slider, INFO_X + RP_TIME_W + 12, TS_Y + 17);
     lv_obj_add_event_cb(rp_slider, rp_slider_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(rp_slider, rp_slider_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(rp_slider, rp_slider_cb, LV_EVENT_PRESS_LOST, NULL);

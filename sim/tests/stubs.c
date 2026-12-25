@@ -136,6 +136,9 @@ void radio_scan_cancel(void) {}
 uint8_t fake_tone_id;
 bool fake_overlay;
 void radio_tone(bool on, uint8_t tone) { fake_tone = on; fake_tone_id = tone; }
+/* Sons de l'utilisateur (audio/sons.c) : ceux que la page de configuration vient de supprimer */
+uint8_t fake_sons_deleted;
+uint8_t sons_take_deleted(void) { uint8_t d = fake_sons_deleted; fake_sons_deleted = 0; return d; }
 void radio_overlay(uint8_t tone, uint32_t ms, uint8_t volume) { (void)tone; (void)volume; fake_overlay = ms != 0; }
 void radio_sync_time(void) { fake_sync_calls++; }
 bool radio_get_slide(const uint16_t **p, uint16_t *w, uint16_t *h) { (void)p; (void)w; (void)h; return false; }

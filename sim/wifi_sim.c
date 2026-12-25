@@ -37,6 +37,7 @@ static void ensure_init(void)
     st.modem = true;
     st.supported = !(m && !strcmp(m, "ancien"));
     st.rf_key = true;
+    st.web_supported = st.supported;
     if (!(m && !strcmp(m, "aucun")))
         snprintf(st.ssid, sizeof st.ssid, "Livebox-7A3C");
     if (m && !strcmp(m, "relie")) {
@@ -113,6 +114,20 @@ int wifictl_found_list(wifictl_ap_t *out, int max)
 void wifictl_refresh(void)
 {
     ensure_init();
+}
+
+/* Page de configuration : le Wi-Fi s'allume pour elle, s'il y a un réseau */
+void wifictl_web(void)
+{
+    ensure_init();
+    if (!st.web_supported || !st.ssid[0])
+        return;
+    st.web_on = true;
+    if (st.net == WIFICTL_NET_OFF) {
+        st.net = WIFICTL_NET_ON;
+        snprintf(st.ip, sizeof st.ip, "192.168.1.42");
+    }
+    st.seq++;
 }
 
 void wifictl_scan(void)

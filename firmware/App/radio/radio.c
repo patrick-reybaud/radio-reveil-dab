@@ -33,6 +33,7 @@
 #include "stations.h"
 #include "task.h"
 #include "timeshift.h"
+#include "sons.h"
 #include "tones.h"
 #include "usbh_c100.h"
 
@@ -577,20 +578,21 @@ static void apply_volume(void)
     audio_out_volume(muted ? 0 : v);
 }
 
-/* Sonneries synthétisées (tones.c) : voie principale (réveil) et voie superposée */
-static tone_gen_t main_gen __attribute__((section(".sdram")));
-static tone_gen_t ov_gen __attribute__((section(".sdram")));
+/* Sonneries, voie principale (réveil) et voie superposée : une sonnerie du poste (tones.c) ou un
+ * fichier de l'utilisateur (sons.c), qui cède la place à la cloche s'il ne se lit pas */
+static ring_voice_t main_gen __attribute__((section(".sdram")));
+static ring_voice_t ov_gen __attribute__((section(".sdram")));
 static int16_t tone_buf[480 * 2];
 
 static void tone_fill(void)
 {
     if (tone_restart) {
         tone_restart = false;
-        tone_init(&main_gen, tone_id, audio_out_rate());
+        ring_voice_init(&main_gen, tone_id, audio_out_rate());
     }
     while (audio_out_free() > 480 && audio_out_level() < 9600) {
         memset(tone_buf, 0, sizeof tone_buf);
-        tone_render(&main_gen, tone_buf, 480, 1.0f);
+        ring_voice_render(&main_gen, tone_buf, 480, 1.0f);
         audio_out_write(tone_buf, 480);
     }
 }
@@ -604,11 +606,11 @@ static void overlay_fill(void)
     if (ov_restart) {
         ov_restart = false;
         audio_out_overlay_flush();
-        tone_init(&ov_gen, ov_tone, audio_out_rate());
+        ring_voice_init(&ov_gen, ov_tone, audio_out_rate());
     }
     while (audio_out_overlay_level() < 4800) {   /* 100 ms d'avance */
         memset(tone_buf, 0, sizeof tone_buf);
-        tone_render(&ov_gen, tone_buf, 480, 1.0f);
+        ring_voice_render(&ov_gen, tone_buf, 480, 1.0f);
         audio_out_overlay_write(tone_buf, 480);
     }
 }

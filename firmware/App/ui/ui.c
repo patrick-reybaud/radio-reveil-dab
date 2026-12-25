@@ -6,6 +6,7 @@
 #include "clock.h"
 #include "platform.h"
 #include "settings.h"
+#include "sons.h"
 #include "stations.h"
 #include "ui_priv.h"
 
@@ -169,16 +170,6 @@ void ui_btn_set_checked_style(lv_obj_t *btn)
     lv_obj_add_style(btn, &st_btn_chk, LV_STATE_CHECKED);
 }
 
-void ui_style_slider(lv_obj_t *s)
-{
-    lv_obj_set_style_bg_color(s, UI_COL_LINE, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s, UI_COL_ACCENT, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s, UI_COL_TEXT, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(s, 6, LV_PART_KNOB);
-    lv_obj_set_style_shadow_width(s, 0, LV_PART_KNOB);
-    lv_obj_set_ext_click_area(s, 16);
-}
-
 void ui_style_switch(lv_obj_t *sw)
 {
     lv_obj_set_size(sw, 72, 40);
@@ -218,6 +209,36 @@ void ui_style_dropdown(lv_obj_t *dd)
     lv_obj_set_style_bg_color(list, UI_COL_ACCENT, LV_PART_SELECTED | LV_STATE_CHECKED);
     lv_obj_set_style_text_color(list, UI_COL_ON_ACC, LV_PART_SELECTED | LV_STATE_CHECKED);
     lv_obj_set_style_bg_color(list, UI_COL_BTN_PR, LV_PART_SELECTED | LV_STATE_PRESSED);
+}
+
+void ui_ring_options(char *buf, size_t size)
+{
+    enum { SHOWN = 18 };            /* caractères d'un nom de fichier laissés dans la liste */
+    size_t len = 0;
+    buf[0] = 0;
+    for (int i = 0; i < ring_count() && len + 1 < size; i++) {
+        uint8_t id = ring_id_at(i);
+        const char *name = ring_name(id);
+        if (i)
+            buf[len++] = '\n';
+        if (id < SON_TONE_BASE) {
+            len += (size_t)snprintf(buf + len, size - len, "%s", name);
+        } else {
+            /* coupé entre deux caractères, jamais au milieu d'un caractère accentué */
+            size_t cut = 0;
+            int chars = 0;
+            while (name[cut] && chars < SHOWN) {
+                cut++;
+                while (((unsigned char)name[cut] & 0xC0) == 0x80)
+                    cut++;
+                chars++;
+            }
+            len += (size_t)snprintf(buf + len, size - len, LV_SYMBOL_AUDIO " %.*s%s", (int)cut, name, name[cut] ? "…" : "");
+        }
+        if (len >= size)
+            len = size - 1;
+    }
+    buf[len] = 0;
 }
 
 static bool local_color_is(lv_obj_t *obj, lv_style_prop_t prop, lv_color_t color)

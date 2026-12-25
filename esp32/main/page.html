@@ -1,68 +1,145 @@
 <!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tuner 1975 · mise à jour</title>
+<title>Tuner 1975 · configuration</title>
 <style>
 body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:0 auto;padding:20px;background:#111;color:#eee}
 h1{font-size:1.4rem}h2{font-size:1.05rem;margin:1.6rem 0 .4rem;border-top:1px solid #444;padding-top:1rem}
 input,button{font:inherit;padding:.45rem .6rem;border-radius:8px;border:1px solid #666;background:#222;color:#eee}
 input[type=text],input[type=password]{width:100%;box-sizing:border-box;margin:.2rem 0 .6rem}
-button{cursor:pointer;background:#2a5;border-color:#2a5;color:#fff}button:disabled{background:#444;border-color:#444}
+button{cursor:pointer;background:#2a5;border-color:#2a5;color:#fff}button:disabled{background:#444;border-color:#444;cursor:default}
+button.r{background:#633;border-color:#633}button.p{padding:.25rem .6rem;font-size:.9rem}
 progress{width:100%;height:1rem}.s{color:#aaa;font-size:.9rem}#etat{white-space:pre-line}
+#zone{display:block;border:2px dashed #666;border-radius:12px;padding:1.4rem 1rem;text-align:center;margin:.6rem 0;cursor:pointer}
+#zone.d{border-color:#fb2;background:#221c0c}#zone input{display:none}
+#liste{list-style:none;padding:0;margin:.6rem 0}#liste li{display:flex;align-items:center;gap:.6rem;padding:.45rem 0;border-bottom:1px solid #2a2a2a}
+#liste .n{flex:1;overflow-wrap:anywhere}#liste .t{color:#aaa;font-size:.9rem;white-space:nowrap}
+.off{opacity:.5}
 </style></head><body>
-<h1>Tuner 1975 · mise à jour</h1>
+<h1>Tuner 1975 · configuration</h1>
 <p class="s" id="etat">Lecture de l'état…</p>
-<label>Clé de la session, affichée sur l'écran de la radio<input type="text" id="cle" inputmode="numeric" autocomplete="off"></label>
 
-<p class="s">La radio se met aussi à jour toute seule depuis GitHub : Réglages, onglet Infos. Cette page sert de secours.</p>
-
-<h2>Micrologiciel de la radio</h2>
-<p class="s">Fichier <code>radio_reveil.bin</code>. La radio le vérifie, redémarre et l'installe en une vingtaine de secondes, écran éteint.</p>
-<input type="file" id="f-radio" accept=".bin"> <button onclick="envoyer('radio')">Envoyer à la radio</button>
-
-<h2>Micrologiciel du modem Bluetooth (ESP32)</h2>
-<p class="s">Fichier <code>bt_modem.bin</code>. Le modem redémarre sur la nouvelle version, à l'essai : il la confirme en retrouvant GitHub, ou cette page en le retrouvant, si elle reste ouverte. Sans l'un ni l'autre, l'ancienne version revient.</p>
-<input type="file" id="f-esp32" accept=".bin"> <button onclick="envoyer('esp32')">Envoyer au modem</button>
-
-<p><progress id="barre" value="0" max="1"></progress></p>
-<p id="msg"></p>
+<h2>Musiques du réveil et du minuteur</h2>
+<p class="s" id="regle">Des fichiers MP3, à faire sonner à la place des sonneries du poste.</p>
+<label id="zone">Déposez ici vos fichiers MP3, ou touchez pour les choisir<input type="file" id="f-son" accept=".mp3,audio/mpeg" multiple></label>
+<p><progress id="barre-son" value="0" max="1"></progress></p>
+<p id="msg-son"></p>
+<ul id="liste"></ul>
+<p class="s">Sur le poste : Réveils, un réveil, « Sonnerie » ; pour le minuteur, Réglages, onglet Son. Le fichier reprend au début quand il finit. Pendant un envoi, le poste doit rester allumé ; une écoute par le Wi-Fi ou depuis un téléphone peut se couper un moment, le DAB+ continue.</p>
 
 <h2>Clé Radio France, pour le replay</h2>
 <p class="s">Clé de l'Open API de Radio France (developers.radiofrance.fr), à coller ici. Elle est gardée dans le module et n'est jamais réaffichée. État : <span id="rf">…</span>.</p>
 <label>Clé<input type="password" id="rfcle" autocomplete="off" spellcheck="false"></label>
-<button onclick="rpkey(false)">Enregistrer la clé</button> <button onclick="rpkey(true)" style="background:#633;border-color:#633">Effacer la clé</button>
+<button onclick="rpkey(false)">Enregistrer la clé</button> <button class="r" onclick="rpkey(true)">Effacer la clé</button>
 <p id="msg2"></p>
 
-<p class="s">Le réseau Wi-Fi se choisit sur l'écran de la radio : Réglages, onglet Wi-Fi.</p>
+<h2>Mise à jour du poste, en secours</h2>
+<p class="s">Le poste se met à jour tout seul depuis GitHub : Réglages, onglet Infos. Envoyer un fichier d'ici reste possible, une fois la « mise à jour sans fil » lancée sur le poste, au même onglet : son écran affiche alors la clé à donner ci-dessous.</p>
+<div id="maj">
+<label>Clé de la session, affichée sur l'écran de la radio<input type="text" id="cle" inputmode="numeric" autocomplete="off"></label>
+<p class="s">Radio : fichier <code>radio_reveil.bin</code>. Elle le vérifie, redémarre et l'installe en une vingtaine de secondes, écran éteint.</p>
+<input type="file" id="f-radio" accept=".bin"> <button onclick="envoyer('radio')">Envoyer à la radio</button>
+<p class="s">Module (ESP32) : fichier <code>bt_modem.bin</code>. Il redémarre sur la nouvelle version, à l'essai : il la confirme en retrouvant GitHub, ou cette page en le retrouvant, si elle reste ouverte. Sans l'un ni l'autre, l'ancienne version revient.</p>
+<input type="file" id="f-esp32" accept=".bin"> <button onclick="envoyer('esp32')">Envoyer au module</button>
+<p><progress id="barre" value="0" max="1"></progress></p>
+<p id="msg"></p>
+</div>
+
+<p class="s">Le réseau Wi-Fi se choisit sur l'écran de la radio : Réglages, onglet Wi-Fi. L'adresse de cette page y est affichée.</p>
 <script>
 const $=i=>document.getElementById(i);
 const cle=()=>$('cle').value.trim();
+// Sons et clé Radio France : sans clé de session. Cet en-tête dit au module que la demande vient de sa page.
+const H={'X-Tuner':'1'};
 function dire(t){$('msg').textContent=t}
 function dire2(t){$('msg2').textContent=t}
-function boutons(actifs){document.querySelectorAll('button').forEach(b=>b.disabled=!actifs)}
-let envoi=false;
-// La page envoie la clé avec chaque lecture de l'état : c'est ce qui confirme une version du modem
+function dire3(t){$('msg-son').textContent=t}
+let envoi=false,maj=false,sons=null,confirme=-1;
+function boutons(){document.querySelectorAll('button').forEach(b=>b.disabled=envoi||(b.closest('#maj')&&!maj));
+ $('maj').className=maj?'':'off';$('zone').className=envoi||!sons||!sons.ok?'off':''}
+// La page envoie la clé avec chaque lecture de l'état : c'est ce qui confirme une version du module
 // à l'essai. Le serveur ne traite qu'une requête à la fois : pas de lecture pendant un envoi.
 async function etat(){if(envoi)return;try{
  const r=await fetch('/status',cle()?{headers:{'X-Update-Key':cle()}}:{});const s=await r.json();
- let t='Modem '+s.modem+(s.codec?' · codec audio de la carte '+s.codec:'')+' · radio '+(s.lien?'reliée':'non reliée')+(s.ip?' · réseau '+s.ssid+' : '+s.ip:'')+
-  (s.total?'\n'+s.quoi+' : '+Math.round(100*s.fait/s.total)+' %':'')+(s.msg?'\n'+s.msg:'');
- if(s.essai)t+=s.cle?'\nNouvelle version du modem confirmée : elle est gardée.'
-  :'\nNouvelle version du modem à l\'essai : entrez la clé ci-dessous pour la confirmer, sinon l\'ancienne revient.';
- $('etat').textContent=t;$('rf').textContent=s.rf||'inconnu (module ancien)';
-}catch(e){$('etat').textContent='Modem injoignable. S\'il redémarre, patientez quelques secondes ; '+
- 'sinon vérifiez que cet appareil est sur le même réseau Wi-Fi que la radio, et l\'adresse affichée sur son écran.'}}
-setInterval(etat,2000);etat();
+ let t='Module '+s.modem+' · radio '+(s.lien?'reliée':'non reliée')+(s.ip?' · réseau '+s.ssid+' : '+s.ip:'')+
+  (s.total&&s.fait<s.total?'\n'+s.quoi+' : '+Math.round(100*s.fait/s.total)+' %':'')+(s.msg?'\n'+s.msg:'');
+ if(s.essai)t+=s.cle?'\nNouvelle version du module confirmée : elle est gardée.'
+  :'\nNouvelle version du module à l\'essai : entrez la clé de la session, plus bas, pour la confirmer, sinon l\'ancienne revient.';
+ $('etat').textContent=t;$('rf').textContent=s.rf||'inconnu (module ancien)';maj=!!s.maj;boutons();
+}catch(e){$('etat').textContent='Module injoignable. S\'il redémarre, patientez quelques secondes ; '+
+ 'sinon vérifiez que cet appareil est sur le même réseau Wi-Fi que la radio, que la radio est allumée, et l\'adresse affichée sur son écran.'}}
+setInterval(etat,3000);etat();
+
+// ---- Sons
+const mo=n=>n<1048576?Math.max(1,Math.round(n/1024))+' Ko':(n/1048576).toFixed(1).replace('.',',')+' Mo';
+async function lister(){if(envoi)return;try{const r=await fetch('/sons',{headers:H});sons=await r.json()}catch(e){sons=null}afficher()}
+function afficher(){const l=$('liste');l.textContent='';boutons();
+ if(!sons||!sons.ok){$('regle').textContent='Le poste ne répond pas pour les sons : il faut la version 0.14.0 de la radio, et qu\'elle soit allumée.';return}
+ if(!sons.places){$('regle').textContent='La mémoire du poste ne répond pas : pas de sons.';return}
+ $('regle').textContent='Des fichiers MP3, à faire sonner à la place des sonneries du poste : '+mo(sons.max).replace(',0','')+
+  ' au plus par fichier, '+sons.sons.length+' emplacement'+(sons.sons.length>1?'s':'')+' pris sur '+sons.places+'.';
+ for(const s of sons.sons){const li=document.createElement('li'),n=document.createElement('span'),t=document.createElement('span'),b=document.createElement('button');
+  n.className='n';n.textContent='♪ '+s.nom;t.className='t';t.textContent=mo(s.octets);
+  b.className='r p';b.textContent=confirme==s.i?'Confirmer':'Supprimer';b.disabled=envoi;b.onclick=()=>supprimer(s.i);
+  li.append(n,t,b);l.append(li)}}
+async function supprimer(i){if(confirme!=i){confirme=i;afficher();setTimeout(()=>{if(confirme==i){confirme=-1;afficher()}},4000);return}
+ confirme=-1;try{const r=await fetch('/son/suppr?i='+i,{method:'POST',headers:H});dire3(await r.text())}catch(e){dire3('Pas de réponse du module.')}
+ lister()}
+// Longueur de la trame MP3 (couche III) qui commence en b[i], 0 si ce n'en est pas une
+function trame(b,i){if(i+3>=b.length||b[i]!=255||(b[i+1]&0xE6)!=0xE2||(b[i+1]&0x18)==8)return 0;
+ const v=b[i+1]>>3&3,br=b[i+2]>>4,sr=b[i+2]>>2&3;if(!br||br==15||sr==3)return 0;
+ const k=(v==3?[0,32,40,48,56,64,80,96,112,128,160,192,224,256,320]:[0,8,16,24,32,40,48,56,64,80,96,112,128,144,160])[br];
+ return Math.floor((v==3?144000:72000)*k/([44100,48000,32000][sr]>>(v==3?0:v==2?1:2)))+(b[i+2]>>1&1)}
+// Étiquettes ID3 : inutiles au poste, et l'image d'une pochette peut peser plus que la limite. Elles
+// ne sont pas envoyées. Retourne le morceau de fichier à envoyer, ou une phrase qui dit pourquoi non.
+async function preparer(f){
+ const t=new Uint8Array(await f.slice(0,10).arrayBuffer());let d=0,e=f.size;
+ if(t.length==10&&t[0]==73&&t[1]==68&&t[2]==51&&!((t[6]|t[7]|t[8]|t[9])&128))d=10+(t[6]<<21|t[7]<<14|t[8]<<7|t[9])+(t[5]&16?10:0);
+ const q=new Uint8Array(await f.slice(Math.max(0,f.size-128)).arrayBuffer());
+ if(q.length==128&&q[0]==84&&q[1]==65&&q[2]==71)e-=128;
+ if(e-d<2048)return'ce fichier est vide, ou n\'est pas un MP3.';
+ // trois trames MP3 qui se suivent dans les premiers kilo-octets ? Le poste refera ce contrôle.
+ const b=new Uint8Array(await f.slice(d,Math.min(e,d+65536)).arrayBuffer());let ok=false;
+ for(let i=0;i+3<b.length&&!ok;i++){const l=trame(b,i),m=l&&trame(b,i+l);ok=m>0&&trame(b,i+l+m)>0}
+ if(!ok)return'ce n\'est pas un MP3 : le poste ne lit que ce format (ni M4A, ni WAV, ni FLAC).';
+ if(e-d>sons.max)return'il pèse '+mo(e-d)+', pour '+mo(sons.max).replace(',0','')+' au plus.';
+ return f.slice(d,e)}
+function pousser(nom,corps){return new Promise(fin=>{const x=new XMLHttpRequest();
+ x.open('POST','/son?nom='+encodeURIComponent(nom));x.setRequestHeader('X-Tuner','1');
+ x.upload.onprogress=e=>{$('barre-son').max=e.total;$('barre-son').value=e.loaded;
+  dire3('« '+nom+' » : '+(e.loaded<e.total?'envoi au poste, '+Math.round(100*e.loaded/e.total)+' %':'vérification par le poste…'))};
+ x.onload=()=>fin([x.status==200,x.responseText]);x.onerror=()=>fin([false,'connexion perdue pendant l\'envoi : rien n\'a été gardé.']);
+ x.send(corps)})}
+async function deposer(fichiers){if(envoi||!sons||!sons.ok||!fichiers.length)return;
+ envoi=true;boutons();afficher();const bilan=[];let pris=sons.sons.length;
+ for(const f of fichiers){const nom=f.name.normalize('NFC').replace(/\.[^.]{1,5}$/,'').replace(/_+/g,' ').trim().slice(0,40)||'Son';
+  if(pris>=sons.places){bilan.push('« '+nom+' » : les '+sons.places+' emplacements sont pris, supprimez un son d\'abord.');continue}
+  dire3('« '+nom+' » : lecture…');let corps;
+  try{corps=await preparer(f)}catch(e){corps='fichier illisible.'}
+  if(typeof corps=='string'){bilan.push('« '+nom+' » : '+corps);continue}
+  const[ok,texte]=await pousser(nom,corps);if(ok)pris++;bilan.push(ok?texte:'« '+nom+' » : '+texte)}
+ envoi=false;$('barre-son').value=0;$('f-son').value='';dire3(bilan.join('\n'));$('msg-son').style.whiteSpace='pre-line';lister();etat()}
+$('f-son').onchange=e=>deposer([...e.target.files]);
+const z=$('zone');
+['dragenter','dragover'].forEach(n=>z.addEventListener(n,e=>{e.preventDefault();if(!envoi)z.classList.add('d')}));
+['dragleave','drop'].forEach(n=>z.addEventListener(n,e=>{e.preventDefault();z.classList.remove('d')}));
+z.addEventListener('drop',e=>deposer([...e.dataTransfer.files]));
+// un fichier lâché à côté de la zone ne doit pas remplacer la page
+['dragover','drop'].forEach(n=>window.addEventListener(n,e=>e.preventDefault()));
+lister();setInterval(lister,15000);
+
+// ---- Clé Radio France
+async function rpkey(effacer){const k=effacer?'':$('rfcle').value.trim();if(!effacer&&!k){dire2('Collez la clé Radio France.');return}
+ try{const r=await fetch('/rpkey',{method:'POST',headers:{...H,'Content-Type':'text/plain'},body:k});
+  dire2(await r.text());if(r.ok)$('rfcle').value='';etat()}
+ catch(e){dire2('Pas de réponse du module.')}}
+
+// ---- Micrologiciels
 function envoyer(quoi){const f=$('f-'+quoi).files[0];if(!f){dire('Choisissez un fichier.');return}
  if(!cle()){dire('Entrez la clé affichée sur l\'écran de la radio.');return}
  const x=new XMLHttpRequest();x.open('POST','/'+quoi);x.setRequestHeader('X-Update-Key',cle());
  x.upload.onprogress=e=>{$('barre').max=e.total;$('barre').value=e.loaded;
   if(e.loaded==e.total)dire('Fichier envoyé, vérification en cours…')};
- const fin=t=>{envoi=false;boutons(true);dire(t);etat()};
+ const fin=t=>{envoi=false;boutons();dire(t);etat()};
  x.onload=()=>fin(x.responseText);x.onerror=()=>fin('Connexion perdue pendant l\'envoi : rien n\'a été installé.');
- envoi=true;boutons(false);dire('Envoi en cours…');x.send(f)}
-async function rpkey(effacer){if(!cle()){dire2('Entrez d\'abord, en haut, la clé affichée sur l\'écran de la radio.');return}
- const k=effacer?'':$('rfcle').value.trim();if(!effacer&&!k){dire2('Collez la clé Radio France.');return}
- try{const r=await fetch('/rpkey',{method:'POST',headers:{'X-Update-Key':cle(),'Content-Type':'text/plain'},body:k});
-  dire2(await r.text());if(r.ok)$('rfcle').value='';etat()}
- catch(e){dire2('Pas de réponse du module.')}}
+ envoi=true;boutons();dire('Envoi en cours…');x.send(f)}
 </script></body></html>

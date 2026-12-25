@@ -52,7 +52,7 @@ static int plan_event, plan_stops;   /* événement qui terminera le n-ième Sto
 static int peeks, swallows, radio_on_calls, deep_off_calls, ignore_calls;
 static uint32_t tick_at_reset;
 
-static bool audio = true, screen = true, modem = true, lp_wanted, bt_playing, upd_busy;
+static bool audio = true, screen = true, modem = true, lp_wanted, bt_playing, upd_busy, son_rx;
 static char upd_key[12];
 static int activities, audio_on_calls, mode_off_calls;
 static radio_state_t radio = RADIO_OFF;
@@ -172,6 +172,8 @@ void display_resume(void) {}
 void display_off(void) { screen = false; }
 void display_on(void) { screen = true; }
 bool fwupdate_busy(void) { return upd_busy; }
+/* un son de l'utilisateur arrive par la page de configuration (audio/sons.c) */
+bool sons_rx_active(void) { return son_rx; }
 bool fwupdate_hold(void) { return upd_busy || upd_key[0]; }
 const char *fwupdate_key(void) { return upd_key; }
 void fwupdate_mode(bool on) { if (!on) { upd_key[0] = 0; mode_off_calls++; } }
@@ -204,7 +206,7 @@ static void reset(void)
     loop(3);                          /* laisse retomber une demande restée de l'essai précédent */
     power_enable(false);
     power_enable(true);
-    lp_wanted = bt_playing = upd_busy = button = apb4_cut = false;
+    lp_wanted = bt_playing = upd_busy = son_rx = button = apb4_cut = false;
     wut_ok = true;
     upd_key[0] = 0;
     gh_hold = false;
@@ -302,6 +304,16 @@ int main(int argc, char **argv)
     loop(100);
     CHECK(stops == 0 && audio && modem);
     bt_playing = false;
+    loop(40);
+    CHECK(stops >= 1);
+
+    title("son déposé dans la page de configuration : pas de veille avant qu'il soit rangé");
+    reset();
+    son_rx = true;
+    ask_sleep();
+    loop(100);
+    CHECK(stops == 0 && audio && modem);
+    son_rx = false;
     loop(40);
     CHECK(stops >= 1);
 

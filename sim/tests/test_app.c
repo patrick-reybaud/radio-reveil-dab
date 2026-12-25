@@ -8,6 +8,7 @@
 #include "replay.h"
 #include "settings.h"
 #include "stations.h"
+#include "sons.h"
 #include "stubs.h"
 #include "tones.h"
 
@@ -105,6 +106,28 @@ static void test_tone_fallback(void)
     CHECK(!settings_get()->alarms[1].on);   /* réveil unique désactivé */
     app_toggle();                   /* bouton Wakeup : arrêt */
     CHECK(!fake_tone && app_mode() == APP_STANDBY);
+}
+
+/* Sons de l'utilisateur (sons.h) : un réveil sonne avec le fichier choisi ; supprimé depuis la page
+ * de configuration, le fichier laisse la cloche aux réveils et au minuteur qui s'en servaient, et à eux
+ * seuls. */
+static void test_user_sounds(void)
+{
+    setup(1793079900 - 30);
+    settings_t *s = settings_get();
+    s->alarms[1] = (alarm_t){ true, 6, 45, 0x7F, ALARM_SRC_TONE, 0, 50, 10, 5, SON_TONE_BASE + 2 };
+    s->alarms[2] = (alarm_t){ false, 7, 0, 0, ALARM_SRC_TONE, 0, 50, 10, 5, SON_TONE_BASE + 5 };
+    s->alarms[3] = (alarm_t){ false, 8, 0, 0, ALARM_SRC_STATION, 0, 50, 10, 5, TONE_CHIME };
+    s->timer_tone = SON_TONE_BASE + 2;
+    fake_advance(31);
+    CHECK(app_mode() == APP_RINGING && fake_tone && fake_tone_id == SON_TONE_BASE + 2);
+    app_toggle();
+    fake_sons_deleted = 1u << 2;
+    fake_advance(1);
+    CHECK(s->alarms[1].tone == TONE_BELL && s->timer_tone == TONE_BELL);
+    CHECK(s->alarms[2].tone == SON_TONE_BASE + 5 && s->alarms[3].tone == TONE_CHIME);
+    CHECK(s->alarms[1].on && s->alarms[1].source == ALARM_SRC_TONE);    /* rien d'autre n'a bougé */
+    s->timer_tone = 0;
 }
 
 /* Un effet laissé en route sur la radio (fx.h) ne doit pas déformer un réveil */
@@ -1007,6 +1030,7 @@ int main(void)
     test_next_occurrence();
     test_ring_with_preroll();
     test_tone_fallback();
+    test_user_sounds();
     test_alarm_resets_effects();
     test_lost_reception();
     test_kitchen_timer();

@@ -4,6 +4,7 @@
 
 #include "app.h"
 #include "settings.h"
+#include "sons.h"
 #include "stations.h"
 #include "tones.h"
 #include "ui_priv.h"
@@ -31,11 +32,11 @@ static void source_text(const alarm_t *a, char *buf, size_t n)
 {
     static webradio_t web;      /* hors de la pile */
     const station_t *st = a->sid && a->source == ALARM_SRC_STATION ? stations_find(a->sid) : NULL;
-    const char *src = a->source == ALARM_SRC_TONE ? tone_name(a->tone) : st ? st->label : "Dernière station";
+    const char *src = a->source == ALARM_SRC_TONE ? ring_name(a->tone) : st ? st->label : "Dernière station";
     /* sa radio en ligne ; retirée des favorites entre-temps, le réveil sonne */
     bool online = a->source == ALARM_SRC_WEB && webradio_fav_find(a->sid, &web);
     if (a->source == ALARM_SRC_WEB)
-        src = online ? web.name : tone_name(a->tone);
+        src = online ? web.name : ring_name(a->tone);
     snprintf(buf, n, "%s%s  ·  vol. %d  ·  montée %d s", online ? LV_SYMBOL_WIFI " " : "", src, a->volume, a->fade_s);
 }
 
@@ -158,7 +159,7 @@ static void read_form(void)
     edit.on = lv_obj_has_state(sw_on, LV_STATE_CHECKED);
     uint32_t sel = lv_dropdown_get_selected(dd_src);
     if (edit.source == ALARM_SRC_TONE) {
-        edit.tone = (uint8_t)sel;
+        edit.tone = ring_id_at((int)sel);
     } else {
         /* la liste : « Dernière station », les radios en ligne favorites, puis les stations DAB+ */
         static webradio_t web;      /* hors de la pile */
@@ -185,13 +186,10 @@ static void fill_source(void)
         lv_obj_remove_state(btn_radio, LV_STATE_CHECKED);
         lv_obj_remove_flag(btn_listen, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_width(dd_src, 196);
-        src_opts[0] = 0;
-        for (int i = 0; i < TONE_COUNT; i++) {
-            size_t len = strlen(src_opts);
-            snprintf(src_opts + len, sizeof(src_opts) - len, i ? "\n%s" : "%s", tone_name((uint8_t)i));
-        }
+        /* les sonneries du poste, puis les fichiers déposés dans la page de configuration */
+        ui_ring_options(src_opts, sizeof src_opts);
         lv_dropdown_set_options(dd_src, src_opts);
-        lv_dropdown_set_selected(dd_src, edit.tone < TONE_COUNT ? edit.tone : 0);
+        lv_dropdown_set_selected(dd_src, (uint32_t)ring_index_of(edit.tone));
         return;
     }
     lv_obj_add_state(btn_radio, LV_STATE_CHECKED);
@@ -243,7 +241,7 @@ static void listen_cb(lv_event_t *e)
         listen_until = lv_tick_get();
         return;
     }
-    radio_overlay((uint8_t)lv_dropdown_get_selected(dd_src), 8000, edit.volume);
+    radio_overlay(ring_id_at((int)lv_dropdown_get_selected(dd_src)), 8000, edit.volume);
     listen_until = lv_tick_get() + 8000;
 }
 
@@ -285,8 +283,9 @@ static lv_obj_t *value_slider(lv_obj_t *scr, int y, lv_obj_t **label, int min, i
     lv_obj_t *s = lv_slider_create(scr);
     ui_style_slider(s);
     lv_slider_set_range(s, min, max);
-    lv_obj_set_size(s, UI_W - 300 - UI_PAD - 16, 12);
-    lv_obj_set_pos(s, 308, y + 34);
+    /* la poignée dépasse de UI_SLIDER_MARGIN à chaque bout de la piste */
+    lv_obj_set_size(s, UI_W - 300 - UI_PAD - 2 * UI_SLIDER_MARGIN, 12);
+    lv_obj_set_pos(s, 300 + UI_SLIDER_MARGIN, y + 34);
     lv_obj_add_event_cb(s, slider_cb, LV_EVENT_VALUE_CHANGED, NULL);
     return s;
 }

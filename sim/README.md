@@ -12,6 +12,11 @@ SIM_RADIO=1 ./build/radio_sim     # radio allumée d'emblée : on l'entend, avec
 ./screenshots.sh                  # captures de tous les écrans dans screenshots/
 ```
 
+Sons de l'utilisateur (musiques du réveil et du minuteur) : `SIM_SON=un.mp3,deux.mp3` les dépose comme
+le ferait la page de configuration, par le vrai chemin de réception ; ils restent dans la flash
+externe simulée (`~/.radio-reveil-sim/flash_externe.bin`) d'un lancement à l'autre, `SIM_SON_VIDE=1`
+les efface d'abord. Ils se choisissent et s'écoutent ensuite comme sur le poste.
+
 Capture d'une séquence : `SIM_TAP="400,412" SIM_SHOTS=0,200,400,800 ./build/radio_sim
 --screenshot timer_done f.png` touche ARRÊTER une fois le minuteur en sonnerie, puis enregistre
 `f_0000.png`, `f_0200.png`… (`SIM_TOAST=<texte>` affiche une notification, `SIM_TIMER=<s>`

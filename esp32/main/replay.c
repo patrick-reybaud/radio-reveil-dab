@@ -22,6 +22,7 @@
 #include "net.h"
 #include "nvs.h"
 #include "rpapi.h"
+#include "update.h"
 #include "wradio.h"
 
 static const char *TAG = "replay";
@@ -79,6 +80,7 @@ static QueueHandle_t job_q, play_q;      /* une place : la dernière demande rem
 static volatile uint8_t list_gen, play_gen;   /* flux voulus par la radio, 0 = aucun */
 static volatile bool listing, playing;
 static volatile TickType_t last_use;
+static volatile TickType_t hold_until;   /* page de configuration : Wi-Fi gardé jusque-là, 0 sinon */
 static char api_key[64];
 static uint32_t api_calls;
 /* Clé collée dans la page web : ce qu'en dit Radio France */
@@ -767,6 +769,11 @@ static void list_task(void *arg)
             last_use = xTaskGetTickCount();
             listing = false;
         } else if (!playing && xTaskGetTickCount() - last_use > pdMS_TO_TICKS(WIFI_IDLE_MS)) {
+            /* la page de configuration tient le Wi-Fi allumé un quart d'heure après son dernier usage */
+            TickType_t hold = hold_until;
+            if (hold && (int32_t)(xTaskGetTickCount() - hold) < 0)
+                continue;
+            hold_until = 0;
             api_close();
             net_down();
         }
@@ -1478,7 +1485,9 @@ bool replay_command(const char *cmd)
         if (!strcmp(cmd, "RP OFF")) {     /* veille : plus besoin du Wi-Fi */
             list_gen = 0;
             chan_close(BL_CH_LIST);
-            net_down();
+            hold_until = 0;
+            if (!update_installing())     /* sauf pour un son en cours de dépôt : il va au bout */
+                net_down();
         }
         return true;
     }
@@ -1634,5 +1643,12 @@ void replay_net_watch(void)
 
 void replay_net_used(void)
 {
+    last_use = xTaskGetTickCount();
+}
+
+void replay_net_hold(uint32_t ms)
+{
+    TickType_t t = xTaskGetTickCount() + pdMS_TO_TICKS(ms);
+    hold_until = t ? t : 1;
     last_use = xTaskGetTickCount();
 }

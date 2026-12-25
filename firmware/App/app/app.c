@@ -15,6 +15,7 @@
 #include "radio.h"
 #include "replay.h"
 #include "settings.h"
+#include "sons.h"
 #include "stations.h"
 
 #define PREROLL_S 90
@@ -549,10 +550,32 @@ void app_init(void)
     /* les réveils sont armés au premier app_tick, rattrapage compris (tick_alarms) */
 }
 
+/* Un son de l'utilisateur vient d'être supprimé depuis la page de configuration : les réveils et le
+ * minuteur qui le faisaient sonner reviennent à la cloche. Sans cela, le prochain fichier déposé au
+ * même emplacement sonnerait à sa place sans qu'on l'ait choisi. */
+static void tick_sons(void)
+{
+    uint8_t gone = sons_take_deleted();
+    if (!gone)
+        return;
+    settings_t *s = settings_get();
+    bool changed = false;
+    for (int i = 0; i <= ALARMS_MAX; i++) {
+        uint8_t *tone = i < ALARMS_MAX ? &s->alarms[i].tone : &s->timer_tone;
+        if (*tone >= SON_TONE_BASE && *tone < SON_TONE_BASE + SONS_MAX && (gone >> (*tone - SON_TONE_BASE) & 1u)) {
+            *tone = TONE_BELL;
+            changed = true;
+        }
+    }
+    if (changed)
+        settings_save();
+}
+
 void app_tick(void)
 {
     uint32_t now_ms = platform_millis();
     int64_t now = clock_utc();
+    tick_sons();
     settings_poll();
     tick_alarms(now);
     tick_web(now_ms);

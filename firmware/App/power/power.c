@@ -15,6 +15,7 @@
 #include "majauto.h"
 #include "platform.h"
 #include "radio.h"
+#include "sons.h"
 #include "stm32h747i_discovery_sdram.h"
 #include "task.h"
 #include "input.h"
@@ -553,7 +554,7 @@ void power_poll(void)
     /* Endormie ou arrêtée, la radio ne reçoit plus rien du modem. Fichier en cours de réception,
      * installation imminente ou nouvelle version pas encore confirmée : la demande attend. Un arrêt
      * complet ainsi retardé s'annule si l'on retouche l'écran entre-temps. */
-    if (fwupdate_busy()) {
+    if (fwupdate_busy() || sons_rx_active()) {     /* ou un son de l'utilisateur, déposé dans la page */
         if (!app_low_power_wanted())
             request = 0;
         return;

@@ -124,8 +124,8 @@ static lv_obj_t *tone_slider(int32_t x, lv_obj_t **label)
     ui_style_slider(s);
     lv_slider_set_range(s, -EQ_TONE_MAX, EQ_TONE_MAX);
     lv_slider_set_mode(s, LV_SLIDER_MODE_SYMMETRICAL);      /* la barre part du milieu, 0 dB */
-    lv_obj_set_size(s, TONE_W - 24, 12);
-    lv_obj_set_pos(s, x + 10, TONE_Y + 40);
+    lv_obj_set_size(s, TONE_W - 2 * UI_SLIDER_MARGIN, 12);
+    lv_obj_set_pos(s, x + UI_SLIDER_MARGIN, TONE_Y + 40);
     lv_obj_add_event_cb(s, tone_cb, LV_EVENT_VALUE_CHANGED, NULL);
     return s;
 }

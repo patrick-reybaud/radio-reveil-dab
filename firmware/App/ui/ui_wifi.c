@@ -4,17 +4,25 @@
  * portée, choix dans la liste (ou nom saisi pour un réseau qui ne s'annonce pas), mot de passe au
  * clavier tactile. Le modem l'essaie aussitôt et l'écran dit ce qu'il en est. Le même réseau sert
  * au replay et à la mise à jour sans fil.
+ *
+ * L'onglet donne aussi l'adresse de la page de configuration du poste, où se déposent la clé Radio
+ * France et les musiques du réveil : l'afficher demande au modem de l'ouvrir (wifictl_web).
  */
 #include <stdio.h>
 #include <string.h>
 
 #include "app.h"
+#include "sons.h"
 #include "ui_priv.h"
 
 wifictl_status_t ui_wf;
 
 /* Onglet */
 static lv_obj_t *lbl_name, *lbl_state, *btn_choose, *btn_test, *btn_forget, *lbl_forget, *lbl_key;
+static lv_obj_t *lbl_web, *lbl_web_hint;
+/* Page de configuration : demandée au modem à l'affichage de l'onglet, puis chaque minute */
+#define WEB_ASK_MS 60000
+static uint32_t web_asked, tab_seen;
 static uint32_t forget_armed;       /* premier appui sur « Oublier » : tick, 0 sinon */
 #define FORGET_CONFIRM_MS 5000
 
@@ -393,26 +401,79 @@ void ui_wifi_build_tab(lv_obj_t *tab, int32_t row_w)
     lv_obj_set_pos(lbl_state, 0, 64);
 
     btn_choose = ui_btn(tab, LV_SYMBOL_WIFI "  Choisir un réseau", &ui_font_20, choose_cb, NULL);
-    lv_obj_set_size(btn_choose, row_w, 60);
-    lv_obj_set_pos(btn_choose, 0, 118);
+    lv_obj_set_size(btn_choose, row_w, 48);
+    lv_obj_set_pos(btn_choose, 0, 92);
     btn_test = ui_btn(tab, "Essayer la connexion", &ui_font_20, test_cb, NULL);
-    lv_obj_set_size(btn_test, (row_w - 12) / 2, 52);
-    lv_obj_set_pos(btn_test, 0, 190);
+    lv_obj_set_size(btn_test, (row_w - 12) / 2, 48);
+    lv_obj_set_pos(btn_test, 0, 148);
     btn_forget = ui_btn(tab, "", &ui_font_20, forget_cb, NULL);
     lbl_forget = lv_obj_get_child(btn_forget, 0);
-    lv_obj_set_size(btn_forget, (row_w - 12) / 2, 52);
-    lv_obj_set_pos(btn_forget, (row_w - 12) / 2 + 12, 190);
+    lv_obj_set_size(btn_forget, (row_w - 12) / 2, 48);
+    lv_obj_set_pos(btn_forget, (row_w - 12) / 2 + 12, 148);
 
-    lbl_key = ui_label(tab, "", &ui_font_20, UI_COL_TEXT);
+    /* Page de configuration : son adresse, à ouvrir depuis un appareil du même réseau */
+    l = ui_label(tab, "Page de configuration", &ui_font_16, UI_COL_DIM);
+    lv_obj_set_pos(l, 0, 206);
+    lbl_web = ui_label(tab, "", &ui_font_28, UI_COL_ACCENT);
+    lv_obj_set_width(lbl_web, row_w);
+    lv_label_set_long_mode(lbl_web, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(lbl_web, 0, 226);
+    lbl_web_hint = ui_label(tab, "", &ui_font_16, UI_COL_FAINT);
+    lv_obj_set_width(lbl_web_hint, row_w);
+    lv_label_set_long_mode(lbl_web_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(lbl_web_hint, 0, 264);
+
+    lbl_key = ui_label(tab, "", &ui_font_16, UI_COL_TEXT);
     lv_obj_set_width(lbl_key, row_w);
     lv_label_set_long_mode(lbl_key, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(lbl_key, 0, 264);
-    l = ui_label(tab, "Ce réseau sert au replay et à la mise à jour sans fil ; il ne se règle qu'ici. La clé "
-                      "Radio France se colle dans la page de la mise à jour (onglet Infos).",
-                 &ui_font_16, UI_COL_FAINT);
-    lv_obj_set_width(l, row_w);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-    lv_obj_set_pos(l, 0, 298);
+    lv_obj_set_pos(lbl_key, 0, 312);
+}
+
+/* Lignes de la page de configuration. L'afficher la fait ouvrir par le modem, qui allume son Wi-Fi
+ * pour cela ; la demande est redite chaque minute tant que l'onglet est à l'écran, et le modem
+ * garde la page un quart d'heure après la dernière. */
+static void web_refresh(const wifictl_status_t *w, bool ready)
+{
+    char buf[200], name[SON_NAME_MAX];
+    uint8_t pct;
+    lv_color_t col = UI_COL_DIM;
+    /* onglet resté hors de l'écran un moment : c'est un nouvel affichage */
+    if (!tab_seen || lv_tick_elaps(tab_seen) > 3000)
+        web_asked = 0;
+    tab_seen = lv_tick_get() | 1u;
+    bool can = ready && w->ssid[0] && w->web_supported;
+    if (can && (!web_asked || lv_tick_elaps(web_asked) > WEB_ASK_MS)) {
+        wifictl_web();
+        web_asked = lv_tick_get() | 1u;
+    }
+    if (!ready || !w->ssid[0]) {
+        ui_set_text(lbl_web, "—");
+        buf[0] = 0;
+    } else if (!w->web_supported) {
+        ui_set_text(lbl_web, w->asking ? "…" : "Module à mettre à jour");
+        snprintf(buf, sizeof buf, "La page de configuration arrive avec la version 0.13.0 du module (onglet Infos).");
+    } else if (w->net == WIFICTL_NET_ON && w->ip[0]) {
+        snprintf(buf, sizeof buf, "http://%s", w->ip);
+        ui_set_text(lbl_web, buf);
+        col = UI_COL_ACCENT;
+        if (sons_rx_progress(name, sizeof name, &pct))
+            snprintf(buf, sizeof buf, "Réception de « %s » : %u %%", name, pct);
+        else if (!sons_ready())
+            snprintf(buf, sizeof buf, "À ouvrir sur un téléphone ou un ordinateur du même réseau : clé Radio France. "
+                                      "Pas de musiques : la mémoire externe du poste ne répond pas.");
+        else
+            snprintf(buf, sizeof buf, "À ouvrir sur un téléphone ou un ordinateur du même réseau, poste allumé : "
+                                      "musiques du réveil et du minuteur (%d sur %d), clé Radio France.",
+                     sons_count(), SONS_MAX);
+    } else if (w->net == WIFICTL_NET_FAILED) {
+        ui_set_text(lbl_web, "Réseau injoignable");
+        snprintf(buf, sizeof buf, "La page s'ouvrira dès que le poste aura rejoint le réseau.");
+    } else {
+        ui_set_text(lbl_web, "Connexion au réseau…");
+        snprintf(buf, sizeof buf, "Le Wi-Fi s'allume pour ouvrir la page : son adresse s'affichera ici.");
+    }
+    ui_set_text_color(lbl_web, col);
+    ui_set_text(lbl_web_hint, buf);
 }
 
 void ui_wifi_refresh_tab(void)
@@ -442,7 +503,7 @@ void ui_wifi_refresh_tab(void)
             snprintf(buf, sizeof buf, "Injoignable au dernier essai.");
             col = UI_COL_RED;
         } else {
-            snprintf(buf, sizeof buf, "Enregistré. Le Wi-Fi ne s'allume que pour le replay et la mise à jour.");
+            snprintf(buf, sizeof buf, "Enregistré. Le Wi-Fi ne s'allume que quand il sert.");
         }
     }
     ui_set_text_color(lbl_name, ready && w->ssid[0] ? UI_COL_ACCENT : UI_COL_DIM);
@@ -460,16 +521,44 @@ void ui_wifi_refresh_tab(void)
     if (!ready)
         buf[0] = 0;
     else
-        snprintf(buf, sizeof buf, UI_SYM_KEY "  Clé Radio France : %s", w->rf_key ? "enregistrée" : "absente, pas de replay");
+        snprintf(buf, sizeof buf, UI_SYM_KEY "  Clé Radio France : %s",
+                 w->rf_key ? "enregistrée" : "absente, pas de replay. Elle se colle dans cette page.");
     ui_set_text(lbl_key, buf);
-    ui_set_text_color(lbl_key, w->rf_key ? UI_COL_TEXT : UI_COL_ACCENT);
+    ui_set_text_color(lbl_key, w->rf_key ? UI_COL_DIM : UI_COL_ACCENT);
+    web_refresh(w, ready);
 }
 
 /* ---------------------------------------------------------------- suivi */
 
+/* Un fichier de l'utilisateur vient d'arriver dans le poste : on le dit, quel que soit l'écran */
+static void sons_news(void)
+{
+    static uint32_t gen;
+    static uint8_t had;
+    static bool known;          /* faux au premier passage : les fichiers déjà là ne sont pas une nouvelle */
+    if (known && gen == sons_generation())
+        return;
+    gen = sons_generation();
+    uint8_t have = 0;
+    son_info_t info;
+    for (int i = 0; i < SONS_MAX; i++) {
+        if (!sons_get(i, &info))
+            continue;
+        have |= (uint8_t)(1u << i);
+        if (known && !(had >> i & 1u)) {
+            char buf[96];
+            snprintf(buf, sizeof buf, LV_SYMBOL_AUDIO "  « %s » ajouté aux sonneries", info.name);
+            ui_toast(buf);
+        }
+    }
+    had = have;
+    known = true;
+}
+
 void ui_wifi_tick(void)
 {
     wifictl_get(&ui_wf);
+    sons_news();
     /* Ni la fenêtre ni son clavier : le poste les a fermés (réveil, délai). Le réglage s'arrête là ;
      * si l'on venait de la mise à jour, son mode tourne encore et elle le dira. */
     if (flow && !win && !ui_kbd_shown()) {

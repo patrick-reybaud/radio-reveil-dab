@@ -155,6 +155,7 @@ static int screenshot(const char *name, const char *path)
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, tap_read);
 
+    sim_sons_init();
     app_init();
     radio_init();
     ui_init();
@@ -277,10 +278,10 @@ static int screenshot(const char *name, const char *path)
         /* pour tests/test_touch.py */
         const settings_t *s = settings_get();
         fprintf(stderr, "toucher : ecran=%d fenetre=%d mode=%d sons=%u sid=%04X presel3=%04X sonnerie=%u reveil1=%d volume=%u muet=%u "
-                "ampli=%d seuil=%u redessins=%u\n",
+                "ampli=%d seuil=%u vmax=%u redessins=%u\n",
                 ui_current(), (int)lv_obj_get_child_count(lv_layer_top()), app_mode(), sim_clicks, rs.sid, s->presets[2],
                 s->timer_tone, s->alarms[0].on, s->volume, s->key_click_off, app_speaker_wanted(false, false), s->amp_cut,
-                redraws);
+                s->volume_max, redraws);
     }
     lv_refr_now(d);
     return save_png(path);
@@ -299,6 +300,7 @@ int main(int argc, char **argv)
     lv_sdl_mouse_create();
     SDL_AddEventWatch(key_watch, NULL);
 
+    sim_sons_init();
     app_init();
     radio_init();
     ui_init();

@@ -3,7 +3,7 @@
 ROOT := ../..
 B := build
 CFLAGS := -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
-  -Istubs -I$(ROOT)/firmware/App/bt -I$(ROOT)/firmware/App/replay
+  -Istubs -I$(ROOT)/firmware/App/bt -I$(ROOT)/firmware/App/replay -I$(ROOT)/firmware/App/audio
 
 all: $(B)/test_veille
 	$(B)/test_veille

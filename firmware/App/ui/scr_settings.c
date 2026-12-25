@@ -7,6 +7,7 @@
 #include "eq.h"
 #include "platform.h"
 #include "settings.h"
+#include "sons.h"
 #include "stations.h"
 #include "tones.h"
 #include "ui_priv.h"
@@ -227,8 +228,8 @@ static lv_obj_t *slider_row(lv_obj_t *tab, int y, lv_obj_t **label, int min, int
     lv_obj_t *s = lv_slider_create(tab);
     ui_style_slider(s);
     lv_slider_set_range(s, min, max);
-    lv_obj_set_size(s, ROW_W - 24, 12);
-    lv_obj_set_pos(s, 8, y + 40);
+    lv_obj_set_size(s, ROW_W - 2 * UI_SLIDER_MARGIN, 12);
+    lv_obj_set_pos(s, UI_SLIDER_MARGIN, y + 40);
     lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, NULL);
     return s;
 }
@@ -327,8 +328,21 @@ static void click_cb(lv_event_t *e)
 
 static void ttone_cb(lv_event_t *e)
 {
-    settings_get()->timer_tone = (uint8_t)lv_dropdown_get_selected(lv_event_get_target_obj(e));
+    settings_get()->timer_tone = ring_id_at((int)lv_dropdown_get_selected(lv_event_get_target_obj(e)));
     settings_save();
+}
+
+/* Liste des sonneries du minuteur : refaite quand un fichier de l'utilisateur arrive ou s'en va */
+static uint32_t ttone_gen = UINT32_MAX;
+static void ttone_fill(void)
+{
+    static char opts[TONE_COUNT * 24 + SONS_MAX * (SON_NAME_MAX + 8)];
+    if (ttone_gen != sons_generation() && !lv_dropdown_is_open(dd_ttone)) {
+        ttone_gen = sons_generation();
+        ui_ring_options(opts, sizeof opts);
+        lv_dropdown_set_options(dd_ttone, opts);
+        lv_dropdown_set_selected(dd_ttone, (uint32_t)ring_index_of(settings_get()->timer_tone));
+    }
 }
 
 static void ttone_listen_cb(lv_event_t *e)
@@ -382,15 +396,10 @@ static void build_sound(lv_obj_t *tab)
 
     l = ui_label(tab, "Sonnerie du minuteur", &ui_font_20, UI_COL_TEXT);
     lv_obj_set_pos(l, 0, 312);
-    static char opts[TONE_COUNT * 24];
-    opts[0] = 0;
-    for (int i = 0; i < TONE_COUNT; i++) {
-        size_t len = strlen(opts);
-        snprintf(opts + len, sizeof(opts) - len, i ? "\n%s" : "%s", tone_name((uint8_t)i));
-    }
+    /* Ses lignes sont posées à l'entrée dans l'écran (ttone_fill) : choisir une ligne ici ferait
+     * calculer la mise en page avec trois onglets seulement, et LVGL 9.2 garderait leur hauteur */
     dd_ttone = lv_dropdown_create(tab);
     ui_style_dropdown(dd_ttone);
-    lv_dropdown_set_options(dd_ttone, opts);
     lv_obj_set_size(dd_ttone, 240, 52);
     lv_obj_align(dd_ttone, LV_ALIGN_TOP_RIGHT, -66, 298);
     lv_obj_add_event_cb(dd_ttone, ttone_cb, LV_EVENT_VALUE_CHANGED, NULL);
@@ -584,7 +593,8 @@ void scr_settings_enter(void)
     lv_slider_set_value(sl_vmax, s->volume_max, LV_ANIM_OFF);
     cut_ref = cut_set = s->volume;
     cut_show();
-    lv_dropdown_set_selected(dd_ttone, s->timer_tone);
+    ttone_gen = UINT32_MAX;
+    ttone_fill();
     if (s->key_click_off)
         lv_obj_remove_state(sw_click, LV_STATE_CHECKED);
     else
@@ -621,8 +631,10 @@ void scr_settings_refresh(void)
         snprintf(buf, sizeof(buf), "Pas encore reçue du DAB (allumez la radio).");
     }
     ui_set_text(lbl_sync, buf);
-    if (lv_tabview_get_tab_active(tabview) == UI_TAB_SOUND)
+    if (lv_tabview_get_tab_active(tabview) == UI_TAB_SOUND) {
         eq_summary();       /* la fenêtre de l'égaliseur vient peut-être de changer le préréglage */
+        ttone_fill();
+    }
     if (lv_tabview_get_tab_active(tabview) == UI_TAB_BT)
         ui_bt_refresh_tab();
     if (lv_tabview_get_tab_active(tabview) == UI_TAB_WIFI)

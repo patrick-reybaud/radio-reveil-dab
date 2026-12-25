@@ -12,6 +12,7 @@ extern uint32_t fake_ms;
 extern radio_state_t fake_radio_state;   /* état atteint après radio_play */
 extern uint16_t fake_playing_sid;
 extern bool fake_muted, fake_tone, fake_overlay;
+extern uint8_t fake_sons_deleted;
 extern uint8_t fake_tone_id;
 extern int fake_fade_calls, fake_play_calls, fake_low_power_calls;
 extern int fake_low_power_level;     /* dernier niveau demandé (platform_lp_t) */

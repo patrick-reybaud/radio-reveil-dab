@@ -231,6 +231,12 @@ uint32_t fwupdate_offset(void) { return 0; }
 void fwupdate_data(uint32_t o, const uint8_t *d, uint32_t n) {}
 bool fwupdate_hold(void) { return upd_key[0]; }
 void fwupdate_poll(bool up) {}
+/* sons de l'utilisateur (audio/sons.c) : aucun n'arrive pendant ces essais */
+bool sons_message(const char *m) { return false; }
+bool sons_rx_active(void) { return false; }
+uint32_t sons_rx_offset(void) { return 0; }
+void sons_rx_data(uint32_t o, const uint8_t *d, uint32_t n) {}
+void sons_poll(void) {}
 void btctl_event(const char *m) {}
 void btctl_link(bool up) { ctl_up = up; }
 bool btctl_speaker_on(void) { return false; }

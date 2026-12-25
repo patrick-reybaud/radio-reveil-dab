@@ -26,6 +26,19 @@ bool update_command(const char *cmd);
  * GitHub ou si la page web est rouverte avec la clé ; sinon l'ancienne revient. */
 bool update_trial_boot(void);
 
+/* --- Page de configuration, hors mode mise à jour ---------------------------------------------- */
+
+/* La page sert aussi hors mode mise à jour, Bluetooth allumé : on y dépose la clé Radio France et
+ * les sons du réveil (sonscat.h), sans la clé de la session. La radio la demande par « WEB ON »
+ * quand son onglet Wi-Fi est affiché (wifi.c). Lance le serveur s'il ne l'est pas ; le Wi-Fi doit
+ * avoir été préparé (net_init) auparavant. */
+bool update_web_start(void);
+bool update_web_on(void);
+/* Réponse de la radio au sujet de ses sons (« SON … »). false : ce n'en est pas une. */
+bool update_sons_command(const char *cmd);
+/* Un fichier arrive, par la page ou par GitHub : le Wi-Fi ne doit pas être coupé */
+bool update_installing(void);
+
 /* --- Pour la mise à jour par GitHub (majnet.c) ------------------------------------------------- */
 
 /* Le mode mise à jour est-il en marche ? */

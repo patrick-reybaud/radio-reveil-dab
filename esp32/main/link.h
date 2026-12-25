@@ -32,6 +32,9 @@ bool link_is_up(void);
  * Retour : ESP_OK, ESP_ERR_INVALID_STATE (liaison absente), ESP_ERR_TIMEOUT, ou ESP_FAIL si la
  * radio refuse ; link_file_error() donne alors sa réponse. */
 esp_err_t link_file_begin(uint32_t size);
+/* Le même pour un son de l'utilisateur (sonscat.h), que la radio range à part : précédé de son nom,
+ * par link_event("SON NOM …"). La suite est la même. */
+esp_err_t link_file_begin_sound(uint32_t size);
 esp_err_t link_file_write(const uint8_t *data, size_t len);
 esp_err_t link_file_end(uint32_t crc);
 void link_file_abort(void);

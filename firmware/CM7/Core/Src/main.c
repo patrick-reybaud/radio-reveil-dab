@@ -26,6 +26,7 @@
 #include "rpplayer.h"
 #include "settings.h"
 #include "shell.h"
+#include "sons.h"
 #include "stations.h"
 #include "ui.h"
 
@@ -105,6 +106,7 @@ static void main_task(void *arg)
     shell_init();
     btaudio_init();
     fwupdate_init();   /* avant la tâche de liaison : une version à l'essai doit le savoir d'emblée */
+    sons_init();       /* sons de l'utilisateur, rangés dans la même flash externe */
     btlink_init();
     LOG("main", "prêt, %d stations, tas libre %u", stations_count(), (unsigned)xPortGetFreeHeapSize());
 

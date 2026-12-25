@@ -385,15 +385,15 @@ void ui_fx_open(void)
     ui_style_slider(sl_speed);
     lv_slider_set_range(sl_speed, -100, 100);
     lv_slider_set_mode(sl_speed, LV_SLIDER_MODE_SYMMETRICAL);       /* la barre part du milieu, ×1 */
-    lv_obj_set_size(sl_speed, COL_W - 28, 12);
-    lv_obj_set_pos(sl_speed, COL_X + 14, 62);
+    lv_obj_set_size(sl_speed, COL_W - 2 * UI_SLIDER_MARGIN, 12);
+    lv_obj_set_pos(sl_speed, COL_X + UI_SLIDER_MARGIN, 62);
     lv_obj_add_event_cb(sl_speed, speed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     static const char *const marks[3] = {"×0,5", "×1", "×2"};
     for (int i = 0; i < 3; i++) {
         l = ui_label(win, marks[i], &ui_font_16, UI_COL_DIM);
         lv_obj_set_width(l, 60);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(l, COL_X + 14 + i * (COL_W - 28) / 2 - 30, 82);
+        lv_obj_set_pos(l, COL_X + UI_SLIDER_MARGIN + i * (COL_W - 2 * UI_SLIDER_MARGIN) / 2 - 30, 86);
     }
 
     /* Boucle : cinq longueurs, un appui la lance, un second la relâche */
@@ -412,7 +412,7 @@ void ui_fx_open(void)
     sl_depth = lv_slider_create(win);
     ui_style_slider(sl_depth);
     lv_slider_set_range(sl_depth, 0, 100);
-    lv_obj_set_size(sl_depth, COL_W - 150 - 14, 12);
+    lv_obj_set_size(sl_depth, COL_W - 150 - UI_SLIDER_MARGIN, 12);
     lv_obj_set_pos(sl_depth, COL_X + 150, ROW_DEPTH + 17);
     lv_obj_set_style_bg_color(sl_depth, UI_COL_FAINT, LV_PART_INDICATOR | LV_STATE_DISABLED);
     lv_obj_set_style_bg_color(sl_depth, UI_COL_DIM, LV_PART_KNOB | LV_STATE_DISABLED);

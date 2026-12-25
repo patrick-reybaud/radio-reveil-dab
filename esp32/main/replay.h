@@ -7,6 +7,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 void replay_init(void);
 
@@ -27,3 +28,7 @@ const char *replay_key_text(void);
  * replay_command() ; replay_net_used() redonne ces deux minutes, de n'importe quelle tâche. */
 void replay_net_watch(void);
 void replay_net_used(void);
+/* Page de configuration ouverte (update.c) : le Wi-Fi n'est pas coupé avant `ms`, même sans écoute.
+ * Après replay_net_watch(), de n'importe quelle tâche. La mise en veille de la radio (« RP OFF »)
+ * le coupe quand même. */
+void replay_net_hold(uint32_t ms);

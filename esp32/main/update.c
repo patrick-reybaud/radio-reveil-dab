@@ -23,8 +23,10 @@
 #include "majnet.h"
 #include "mbedtls/sha256.h"
 #include "net.h"
+#include "freertos/semphr.h"
 #include "replay.h"
 #include "sdkconfig.h"
+#include "sonscat.h"
 #include "trial.h"
 
 /* Sans cette option, ni l'application ni le chargeur de l'ESP32 ne savent revenir à l'ancienne
@@ -38,7 +40,8 @@ static const char *TAG = "maj";
 #define BLOCK 4096
 
 static bool on;
-static char key[24];             /* clé de la session, demandée par la page à chaque envoi */
+static char key[24];             /* clé de la session, demandée par la page pour un micrologiciel */
+#define WEB_HOLD_MS 900000u      /* hors mode mise à jour : Wi-Fi gardé un quart d'heure après le dernier usage de la page */
 
 /* Entrée en mode mise à jour par un redémarrage : le Wi-Fi démarre alors sur un modem où le
  * Bluetooth n'a jamais été allumé, au lieu de le démonter pendant qu'un téléphone est connecté.
@@ -80,7 +83,47 @@ static esp_err_t reply(httpd_req_t *req, const char *status, const char *text)
     return httpd_resp_sendstr(req, text);
 }
 
-/* Les envois ne sont acceptés qu'avec la clé affichée sur l'écran de la radio */
+/* Hors mode mise à jour, la page tient le Wi-Fi allumé tant qu'on s'en sert (replay.h) */
+static void web_used(void)
+{
+    if (!on)
+        replay_net_hold(WEB_HOLD_MS);
+}
+
+/* Les sons du réveil et la clé Radio France se déposent sans la clé de la session : qui est sur le
+ * réseau de la maison peut le faire. Deux contrôles restent, pour que ce ne soit le cas de personne
+ * d'autre. L'en-tête « X-Tuner », que pose notre page : une page d'un autre site, ouverte dans le
+ * même navigateur, ne peut pas l'ajouter sans que le navigateur nous demande d'abord un accord que
+ * nous ne donnons pas. Et l'adresse demandée doit être la nôtre, en chiffres : pas un nom qu'un site
+ * aurait fait pointer ici. */
+static bool from_our_page(httpd_req_t *req)
+{
+    char v[8], host[48];
+    size_t n = strlen(net_ip());
+    return n && httpd_req_get_hdr_value_str(req, "X-Tuner", v, sizeof v) == ESP_OK &&
+           httpd_req_get_hdr_value_str(req, "Host", host, sizeof host) == ESP_OK && !strncmp(host, net_ip(), n) &&
+           (host[n] == 0 || host[n] == ':');
+}
+
+/* Lit et jette ce qui reste du corps d'une requête refusée : le navigateur peut alors lire la
+ * réponse, au lieu de voir la connexion se fermer sous son envoi */
+static void drain(httpd_req_t *req, size_t left)
+{
+    char *buf = malloc(1024);
+    int idle = 0;
+    while (buf && left) {
+        int n = httpd_req_recv(req, buf, left < 1024 ? left : 1024);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++idle < 3)
+            continue;
+        if (n <= 0)
+            break;
+        idle = 0;
+        left -= (size_t)n;
+    }
+    free(buf);
+}
+
+/* Un micrologiciel n'est accepté qu'avec la clé affichée sur l'écran de la radio */
 static bool authorized(httpd_req_t *req)
 {
     char k[sizeof key] = "";
@@ -115,13 +158,15 @@ static void restart_task(void *arg)
 
 static esp_err_t page_get(httpd_req_t *req)
 {
+    web_used();
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     return httpd_resp_send(req, page_html_start, page_html_end - page_html_start);
 }
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char json[640], ssid[33], msg[sizeof prog.msg];
+    char json[680], ssid[33], msg[sizeof prog.msg];
+    web_used();
     /* La page envoie la clé dès qu'elle la connaît : c'est cette requête qui confirme une version à
      * l'essai. Sans clé, l'état reste lisible. */
     bool was_trial = trial, with_key = authorized(req);
@@ -135,10 +180,10 @@ static esp_err_t status_get(httpd_req_t *req)
         if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20)
             *p = ' ';
     snprintf(json, sizeof json,
-             "{\"modem\":\"%s\",\"codec\":\"%s\",\"rf\":\"%s\",\"essai\":%s,\"cle\":%s,\"lien\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"quoi\":\"%s\",\"fait\":%lu,\"total\":%lu,\"msg\":\"%s\"}",
-             esp_app_get_description()->version, board_codec_state(), replay_key_text(), was_trial ? "true" : "false",
-             with_key ? "true" : "false", link_is_up() ? "true" : "false", ssid, net_ip(), prog.what,
-             (unsigned long)(prog.what[0] == 'r' ? link_file_done() : prog.done), (unsigned long)prog.total, msg);
+             "{\"modem\":\"%s\",\"codec\":\"%s\",\"rf\":\"%s\",\"maj\":%s,\"essai\":%s,\"cle\":%s,\"lien\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"quoi\":\"%s\",\"fait\":%lu,\"total\":%lu,\"msg\":\"%s\"}",
+             esp_app_get_description()->version, board_codec_state(), replay_key_text(), on ? "true" : "false",
+             was_trial ? "true" : "false", with_key ? "true" : "false", link_is_up() ? "true" : "false", ssid, net_ip(),
+             prog.what, (unsigned long)(prog.what[0] == 'm' ? prog.done : link_file_done()), (unsigned long)prog.total, msg);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, json);
 }
@@ -293,6 +338,124 @@ const char *update_install_radio(update_read_t rd, void *ctx, size_t total, cons
     return err;
 }
 
+/* ---------------------------------------------------------------- sons de l'utilisateur */
+
+/* Liste des sons de la radio, redemandée à chaque fois que la page la veut : `sons_now` est la
+ * dernière reçue. Les réponses de la radio arrivent par la tâche des commandes (update_sons_command),
+ * la page attend dans celle du serveur. */
+static sonscat_t sons_building, sons_now;
+static SemaphoreHandle_t sons_sem;
+static volatile int sons_reply;
+static portMUX_TYPE sons_mux = portMUX_INITIALIZER_UNLOCKED;
+
+bool update_sons_command(const char *cmd)
+{
+    int slot = -1;
+    sonscat_result_t r = sonscat_command(&sons_building, cmd, &slot);
+    if (r == SONSCAT_NOT_MINE)
+        return false;
+    if (r == SONSCAT_LIST_DONE) {
+        portENTER_CRITICAL(&sons_mux);
+        sons_now = sons_building;
+        portEXIT_CRITICAL(&sons_mux);
+        memset(&sons_building, 0, sizeof sons_building);
+    }
+    if (r != SONSCAT_MORE) {
+        sons_reply = r;
+        if (sons_sem)
+            xSemaphoreGive(sons_sem);
+    }
+    return true;
+}
+
+/* Envoie une demande à la radio et attend sa réponse `a` ou `b`, au plus `ms`. Retourne la réponse,
+ * 0 si elle n'est pas venue : radio non reliée, ou d'avant la version 0.14.0. */
+static int sons_ask(const char *demand, int a, int b, uint32_t ms)
+{
+    if (!sons_sem || !link_is_up())
+        return 0;
+    xSemaphoreTake(sons_sem, 0);
+    sons_reply = 0;
+    link_event("%s", demand);
+    TickType_t t0 = xTaskGetTickCount();
+    while (sons_reply != a && sons_reply != b) {
+        TickType_t el = xTaskGetTickCount() - t0;
+        if (el >= pdMS_TO_TICKS(ms))
+            return 0;
+        xSemaphoreTake(sons_sem, pdMS_TO_TICKS(ms) - el);
+    }
+    return sons_reply;
+}
+
+static const char NO_SOUNDS[] = "Le poste ne répond pas pour les sons : il faut la version 0.14.0 de la radio, "
+                                "et qu'elle soit allumée.";
+
+/* Passe à la radio un MP3 reçu par la page. Retourne NULL, ou la cause du refus, à afficher.
+ * `*taken` : octets du corps de la requête déjà lus. */
+static const char *install_sound(httpd_req_t *req, const char *name, size_t *taken)
+{
+    static char text[160];
+    static sonscat_t list;      /* hors de la pile ; un seul envoi à la fois (tâche du serveur) */
+    size_t total = req->content_len;
+    *taken = 0;
+    if (!link_is_up())
+        return "La radio n'est pas reliée au module.";
+    if (!sons_ask("SON ?", SONSCAT_LIST_DONE, SONSCAT_LIST_DONE, 3000))
+        return NO_SOUNDS;
+    portENTER_CRITICAL(&sons_mux);
+    list = sons_now;
+    portEXIT_CRITICAL(&sons_mux);
+    if (list.slots <= 0)
+        return "La mémoire du poste ne répond pas.";
+    if (total > list.max_bytes) {
+        snprintf(text, sizeof text, "Fichier trop grand : %u Mo au plus par son.", (unsigned)(list.max_bytes >> 20));
+        return text;
+    }
+    if (total < 2048)
+        return "Fichier trop petit pour être une musique.";
+    if (list.n >= list.slots)
+        return sonscat_error_text("plein");
+    if (sonscat_name_taken(&list, name))
+        return sonscat_error_text("nom deja pris");
+    if (!install_take("son", total))
+        return BUSY;
+    uint8_t *buf = malloc(BLOCK);
+    const char *err = NULL;
+    uint32_t crc = 0;
+    link_event("SON NOM %s", name);
+    esp_err_t e = buf ? link_file_begin_sound(total) : ESP_ERR_NO_MEM;
+    bool begun = e == ESP_OK;
+    if (e == ESP_FAIL)
+        err = sonscat_error_text(link_file_error());
+    else if (e != ESP_OK)
+        err = "Le poste ne répond pas.";
+    for (size_t got = 0; !err && got < total;) {
+        size_t n = total - got < BLOCK ? total - got : BLOCK;
+        if (!recv_full(req, buf, n)) {
+            err = "Réception interrompue.";
+        } else {
+            crc = bl_crc32(crc, buf, n);
+            e = link_file_write(buf, n);
+            if (e != ESP_OK)
+                err = e == ESP_FAIL ? sonscat_error_text(link_file_error()) : "Le poste a cessé de prendre les données.";
+        }
+        got += n;
+        prog.done = *taken = got;
+    }
+    free(buf);
+    if (!err && (e = link_file_end(crc)) != ESP_OK)
+        err = e == ESP_FAIL ? sonscat_error_text(link_file_error()) : "Le poste n'a pas confirmé le fichier.";
+    if (err && begun)
+        link_file_abort();
+    installing = false;
+    return err;
+}
+
+bool update_installing(void)
+{
+    return installing;
+}
+
 void update_restart(void)
 {
     xTaskCreate(restart_task, "restart", 2048, NULL, 5, NULL);
@@ -310,9 +473,14 @@ static bool page_read(void *ctx, uint8_t *buf, size_t want)
     return recv_full(ctx, buf, want);
 }
 
+static const char NO_UPDATE_MODE[] = "Lancez d'abord la mise à jour sans fil sur le poste (Réglages, onglet Infos) : "
+                                     "la clé à donner s'affiche sur son écran.";
+
 /* Micrologiciel du modem : écrit dans la zone de rechange, puis redémarrage */
 static esp_err_t esp32_post(httpd_req_t *req)
 {
+    if (!on)
+        return reply(req, "403 Forbidden", NO_UPDATE_MODE);
     if (!authorized(req))
         return reply(req, "403 Forbidden", "Clé absente ou fausse.");
     if (trial)
@@ -329,6 +497,8 @@ static esp_err_t esp32_post(httpd_req_t *req)
 /* Micrologiciel de la radio : passé au STM32 par la liaison, qui le range et l'installe */
 static esp_err_t radio_post(httpd_req_t *req)
 {
+    if (!on)
+        return reply(req, "403 Forbidden", NO_UPDATE_MODE);
     if (!authorized(req))
         return reply(req, "403 Forbidden", "Clé absente ou fausse.");
     const char *err = update_install_radio(page_read, req, req->content_len, NULL, NULL);
@@ -338,11 +508,13 @@ static esp_err_t radio_post(httpd_req_t *req)
 }
 
 /* Clé de l'Open API de Radio France (replay), collée dans la page : le corps de la requête est la
- * clé, rien d'autre. Un corps vide l'efface. Elle n'est jamais rendue, ni écrite dans les traces. */
+ * clé, rien d'autre. Un corps vide l'efface. Elle n'est jamais rendue, ni écrite dans les traces.
+ * Sans la clé de la session depuis la version 0.13.0 : voir from_our_page(). */
 static esp_err_t rpkey_post(httpd_req_t *req)
 {
-    if (!authorized(req))
-        return reply(req, "403 Forbidden", "Clé de la session absente ou fausse.");
+    web_used();
+    if (!from_our_page(req))
+        return reply(req, "403 Forbidden", "Requête refusée : ouvrez la page par l'adresse affichée sur le poste.");
     char body[96] = "";
     if (req->content_len >= sizeof body || !recv_full(req, (uint8_t *)body, req->content_len))
         return reply(req, "400 Bad Request", "Clé illisible ou trop longue.");
@@ -367,6 +539,63 @@ static esp_err_t rpkey_post(httpd_req_t *req)
     return reply(req, "200 OK", "Clé Radio France enregistrée. Vérification en cours : voir l'état en haut de la page.");
 }
 
+/* Liste des sons du poste, pour la page */
+static esp_err_t sons_get(httpd_req_t *req)
+{
+    static char json[SONSCAT_MAX * (2 * SONSCAT_NAME + 48) + 96];
+    static sonscat_t list;
+    web_used();
+    bool ok = sons_ask("SON ?", SONSCAT_LIST_DONE, SONSCAT_LIST_DONE, 3000) != 0;
+    portENTER_CRITICAL(&sons_mux);
+    list = sons_now;
+    portEXIT_CRITICAL(&sons_mux);
+    sonscat_json(&list, ok, json, sizeof json);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, json);
+}
+
+/* Un MP3 pour le réveil ou le minuteur : « POST /son?nom=<nom du fichier> », le corps est le fichier.
+ * Sans clé : voir from_our_page(). La radio le range et le vérifie ; sa taille est limitée par elle. */
+static esp_err_t son_post(httpd_req_t *req)
+{
+    char query[400] = "", raw[360] = "", decoded[360], name[SONSCAT_NAME];
+    web_used();
+    if (!from_our_page(req))
+        return reply(req, "403 Forbidden", "Requête refusée : ouvrez la page par l'adresse affichée sur le poste.");
+    if (httpd_req_get_url_query_str(req, query, sizeof query) == ESP_OK)
+        httpd_query_key_value(query, "nom", raw, sizeof raw);
+    sonscat_url_decode(raw, decoded, sizeof decoded);
+    sonscat_clean_name(decoded, name);
+    size_t taken;
+    const char *err = install_sound(req, name, &taken);
+    web_used();
+    if (err) {
+        drain(req, req->content_len - taken);
+        return reply(req, "400 Bad Request", err);
+    }
+    char text[160];
+    snprintf(text, sizeof text, "« %s » est dans le poste : à choisir dans un réveil ou pour le minuteur.", name);
+    return reply(req, "200 OK", text);
+}
+
+/* « POST /son/suppr?i=<emplacement> » */
+static esp_err_t son_del_post(httpd_req_t *req)
+{
+    char query[32] = "", v[8] = "", demand[24];
+    web_used();
+    if (!from_our_page(req))
+        return reply(req, "403 Forbidden", "Requête refusée : ouvrez la page par l'adresse affichée sur le poste.");
+    if (httpd_req_get_url_query_str(req, query, sizeof query) != ESP_OK ||
+        httpd_query_key_value(query, "i", v, sizeof v) != ESP_OK || v[0] < '0' || v[0] > '9')
+        return reply(req, "400 Bad Request", "Quel son ?");
+    snprintf(demand, sizeof demand, "SON DEL %d", atoi(v));
+    int r = sons_ask(demand, SONSCAT_DEL_OK, SONSCAT_DEL_ERR, 4000);
+    if (r == SONSCAT_DEL_OK)
+        return reply(req, "200 OK", "Son supprimé. Un réveil qui le faisait sonner revient à la cloche.");
+    return reply(req, r ? "500 Internal Server Error" : "504 Gateway Timeout", r ? "Le poste n'a pas pu le supprimer." : NO_SOUNDS);
+}
+
 static bool server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -374,8 +603,12 @@ static bool server_start(void)
     cfg.recv_wait_timeout = 10;
     cfg.send_wait_timeout = 10;
     cfg.lru_purge_enable = true;
+    cfg.max_uri_handlers = 12;
+    if (!sons_sem)
+        sons_sem = xSemaphoreCreateBinary();
     if (httpd_start(&server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "serveur web : démarrage impossible");
+        server = NULL;
         return false;
     }
     static const httpd_uri_t uris[] = {
@@ -384,11 +617,27 @@ static bool server_start(void)
         {.uri = "/esp32", .method = HTTP_POST, .handler = esp32_post},
         {.uri = "/radio", .method = HTTP_POST, .handler = radio_post},
         {.uri = "/rpkey", .method = HTTP_POST, .handler = rpkey_post},
+        {.uri = "/sons", .method = HTTP_GET, .handler = sons_get},
+        {.uri = "/son", .method = HTTP_POST, .handler = son_post},
+        {.uri = "/son/suppr", .method = HTTP_POST, .handler = son_del_post},
     };
     for (unsigned i = 0; i < sizeof uris / sizeof uris[0]; i++)
-        if (httpd_register_uri_handler(server, &uris[i]) != ESP_OK)
+        if (httpd_register_uri_handler(server, &uris[i]) != ESP_OK) {
+            httpd_stop(server);
+            server = NULL;
             return false;
+        }
     return true;
+}
+
+bool update_web_start(void)
+{
+    return server || server_start();
+}
+
+bool update_web_on(void)
+{
+    return server != NULL;
 }
 
 /* ---------------------------------------------------------------- mode mise à jour */
@@ -444,7 +693,7 @@ static void update_start(const char *k)
         link_event("ERR UPDATE wifi");
         return;
     }
-    if (!server_start()) {
+    if (!update_web_start()) {
         mode_failed = true;
         key[0] = 0;
         link_event("ERR UPDATE serveur web");

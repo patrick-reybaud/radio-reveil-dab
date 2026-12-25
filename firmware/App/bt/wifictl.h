@@ -39,6 +39,8 @@ typedef struct {
     bool asking;            /* la question vient de lui être posée : pas encore de réponse */
     char ssid[WIFICTL_SSID_MAX + 1];   /* réseau enregistré, vide s'il n'y en a pas */
     bool rf_key;            /* la clé de l'Open API de Radio France est enregistrée */
+    bool web_supported;     /* ce modem sert sa page de configuration hors mode mise à jour (0.13.0 ou plus) */
+    bool web_on;            /* … et elle est ouverte : à l'adresse `ip`, dès que le réseau est relié */
     wifictl_net_t net;
     char ip[16];
     bool scanning;
@@ -69,6 +71,10 @@ void wifictl_test(void);
 void wifictl_forget(void);
 /* Le résultat du dernier réglage a été lu */
 void wifictl_job_clear(void);
+/* Page de configuration du modem, sur le réseau de la maison : la clé Radio France et les sons du
+ * réveil s'y déposent. Cette demande allume le Wi-Fi s'il le faut et tient la page ouverte un quart
+ * d'heure ; à redire tant que l'onglet Wi-Fi est affiché. Sans effet si le modem ne la connaît pas. */
+void wifictl_web(void);
 
 /* --- Carte seulement (App/bt) ------------------------------------------------------------ */
 /* Événement texte reçu du modem (tâche de liaison) ; les autres modules le reçoivent aussi */
