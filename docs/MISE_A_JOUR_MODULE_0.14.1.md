@@ -6,10 +6,12 @@ mise à jour répondait « GitHub injoignable ». Le module manquait de mémoire
 
 | Fichier | Carte | Version |
 |---|---|---|
-| `outputs/maj-0.15.0/bt_modem.bin` | module (ESP32) | 0.14.1 |
-| `outputs/maj-0.15.0/radio_reveil.bin` | radio (STM32) | 0.15.0, la même qu'avant |
+| `outputs/maj-0.15.0-module-0.14.1/bt_modem.bin` | module (ESP32) | 0.14.1 |
+| `outputs/maj-0.15.0-module-0.14.1/radio_reveil.bin` | radio (STM32) | 0.15.0, le fichier publié en v0.15.0 |
 
-Seul le module change ; le poste n'installe que lui.
+Seul le module change ; le poste n'installe que lui. Étiquette de la version sur GitHub :
+`v0.15.0-module-0.14.1`. Les symboles du module (`symboles/bt_modem.elf`) sont gardés dans le même
+dossier, hors du dépôt : ils traduisent les adresses d'un arrêt sur erreur lu dans le journal.
 
 **Cela n'a pas tourné sur une carte.** La panne a été reproduite sur un ESP32 émulé, avec le
 message du journal du poste, puis la correction essayée de la même façon (voir « Essais »). Le
