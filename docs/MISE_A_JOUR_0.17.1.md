@@ -40,7 +40,7 @@ L'antenne et la fréquence des bus n'y sont pour rien dans ces deux cas.
 
 ## Essais
 
-`make -C tests/accord` : 424 contrôles, plus 9 pour la relance. Délai avant le son :
+`make -C tests/accord` : 424 contrôles, plus 9 pour la relance et 4 pour la remise à l'heure. Délai avant le son :
 
 | Récepteur simulé | 0.17.0 | 0.17.1 |
 |---|---|---|

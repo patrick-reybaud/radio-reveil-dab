@@ -600,6 +600,14 @@ static bool do_play(uint16_t sid, cmd_t *next)
     return got_cmd;
 }
 
+/* Pas quiet_idle() : scan_cancel reste vrai après une recherche annulée, jusqu'à la suivante, et la remise
+ * à l'heure s'arrêtait alors après un seul ordre d'accord */
+static bool sync_idle(uint32_t ms)
+{
+    usb_wait(ms);
+    return uxQueueMessagesWaiting(cmdq) != 0;
+}
+
 /* Lecture de l'heure seule (nuit) : on écoute le FIC jusqu'à un réglage exact */
 static void do_time_sync(void)
 {
@@ -613,7 +621,7 @@ static void do_time_sync(void)
     accord_info_t acc = {0};
     accord_result_t r = ACCORD_NOTHING;
     for (int t = 0; t < 3 && r == ACCORD_NOTHING; t++)
-        r = accord_fic(st->khz, st->bitrate, st->subch, t ? 10 : 1, true, quiet_idle, &acc);
+        r = accord_fic(st->khz, st->bitrate, st->subch, t ? 10 : 1, true, sync_idle, &acc);
     if (r != ACCORD_LOCKED) {
         LOGW("radio", "remise à l'heure : %s non verrouillé (tuner %u)", dab_channel_name(st->khz), acc.signal);
         goto off;
