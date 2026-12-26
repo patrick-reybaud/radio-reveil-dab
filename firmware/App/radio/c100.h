@@ -21,8 +21,11 @@ uint8_t c100_fw(void);
 const char *c100_ident(void);
 
 bool c100_stream(bool on);
-/* Retourne true si le multiplex est verrouillé */
+/* Retourne true si le récepteur répond « verrouillé ». false ne prouve rien : il est souvent calé quand
+ * même, et le montre dès qu'une écoute est lancée (accord.h). */
 bool c100_tune(uint32_t khz, int attempts);
+/* Fréquence où il se trouve : celle du dernier ordre auquel il a répondu, 0 si on ne sait pas */
+uint32_t c100_khz(void);
 /* Dernière réponse à un ordre d'accord, octets 1 à 4 : le premier vaut 1 si c'est verrouillé, on ne
  * connaît pas le sens des autres (écrits au journal pour l'apprendre) */
 void c100_tune_reply(uint8_t out[4]);

@@ -38,6 +38,7 @@ const int dab_channel_count = sizeof dab_channels / sizeof dab_channels[0];
 static uint8_t reply[1088] __attribute__((aligned(4)));
 static uint8_t fw;
 static char ident[4];
+static uint32_t tuned_khz;      /* dernier ordre d'accord auquel il a répondu, 0 = aucun */
 
 /* Transaction : renvoie la longueur reçue si la réponse est bien cmd | 0x80, -1 sinon. */
 static int xfer(const uint8_t *cmd, uint16_t len, uint16_t reply_len, uint32_t timeout)
@@ -74,6 +75,7 @@ static void put32(uint8_t *p, uint32_t v)
 
 bool c100_init(void)
 {
+    tuned_khz = 0;
     if (xfer4(CMD_ECHO, 0, 0, 0, 4, 8000) < 4 || memcmp(&reply[1], "DAB", 3) != 0)
         return false;
     if (xfer4(CMD_VERSION, 0, 0, 0, 4, 10000) < 4)
@@ -116,9 +118,16 @@ void c100_tune_reply(uint8_t out[4])
     memcpy(out, tune_reply, sizeof tune_reply);
 }
 
+uint32_t c100_khz(void)
+{
+    return tuned_khz;
+}
+
 bool c100_tune(uint32_t khz, int attempts)
 {
     c100_stream(false);
+    if (khz != tuned_khz)
+        tuned_khz = 0;
     memset(tune_reply, 0, sizeof tune_reply);
     for (int i = 0; i < attempts; i++) {
         uint8_t cmd[6] = {CMD_TUNE, 0};
@@ -126,6 +135,7 @@ bool c100_tune(uint32_t khz, int attempts)
         if (xfer(cmd, 6, 5, 5000) < 2)
             return false;
         memcpy(tune_reply, &reply[1], sizeof tune_reply);
+        tuned_khz = khz;
         if (reply[1] == 1)
             return true;
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -188,6 +198,7 @@ bool c100_start_audio(uint32_t khz, uint16_t bitrate, uint8_t subch)
 
 bool c100_stop(void)
 {
+    tuned_khz = 0;
     c100_stream(false);
     return xfer4(CMD_STOP, 0, 0, 0, 2, 8000) > 0;
 }
