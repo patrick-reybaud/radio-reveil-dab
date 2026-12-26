@@ -127,6 +127,8 @@ void platform_bus_set(uint32_t khz)
     LOG("main", "fréquence des bus : %lu,%lu MHz demandés, le poste redémarre", (unsigned long)(khz / 1000u),
         (unsigned long)(khz % 1000u / 100u));
     system_bus_request(khz);
+    /* le récepteur est arrêté et son 5 V coupé avant le redémarrage, plutôt qu'en plein travail */
+    radio_stop();
     journal_sync(800);
     NVIC_SystemReset();
 }

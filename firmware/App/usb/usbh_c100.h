@@ -11,6 +11,11 @@ void usb_host_init(void);
 void usb_host_poll(void);
 /* Coupe ou rétablit le 5 V du port (veille). */
 void usb_host_power(bool on);
+/* Arrêt complet : 5 V coupé, hôte et cœur USB remis à zéro, horloges coupées. Seul usb_host_init()
+ * le relance. Pour un récepteur qui ne répond plus : un simple arrêt du 5 V garde l'état du cœur USB. */
+void usb_host_shutdown(void);
+/* Un appareil est branché sur le port, prêt ou non (c100_present() dit s'il est prêt) */
+bool usb_host_attached(void);
 
 /* Dongle énumérés et prêt à recevoir des commandes */
 bool c100_present(void);

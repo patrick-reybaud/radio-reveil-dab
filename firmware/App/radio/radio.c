@@ -131,31 +131,52 @@ static void usb_wait(uint32_t ms)
     } while (xTaskGetTickCount() - t0 < pdMS_TO_TICKS(ms));
 }
 
-/* Alimente et initialise le dongle. Retourne false si absent ou muet. */
+/* Alimente et initialise le dongle. Retourne false si absent ou muet.
+ *
+ * Trois mises sous tension au plus. Poste du 26/12/2026 : le récepteur s'est tu, puis ne s'est plus
+ * annoncé au démarrage suivant, ou s'est annoncé sans jamais répondre ; le poste disait « récepteur
+ * absent » et rien ne le relançait, il fallait le débrancher. Après un échec, le 5 V est donc coupé
+ * et l'hôte USB remis à zéro, 5 s puis 20 s, avant de réessayer : boîtier fermé, c'est tout ce qu'on
+ * peut faire d'ici pour un récepteur planté. Une commande qui arrive entre-temps interrompt l'attente. */
 static bool dongle_on(void)
 {
+    static const uint16_t off_s[] = {0, 5, 20};
     if (dongle_ready && c100_present())
         return true;
     dongle_ready = false;
     set_state(RADIO_STARTING);
-    if (!usb_started) {
-        usb_host_init();
-        usb_started = true;
-    } else {
-        usb_host_power(true);
+    for (unsigned n = 0; n < sizeof off_s / sizeof off_s[0]; n++) {
+        if (n) {
+            LOGW("radio", "récepteur %s : 5 V coupé %u s, puis nouvel essai (%u sur 3)",
+                 usb_host_attached() ? "branché mais muet" : "absent", off_s[n], n + 1);
+            usb_host_shutdown();
+            usb_started = false;
+            TickType_t t0 = xTaskGetTickCount();
+            while (xTaskGetTickCount() - t0 < pdMS_TO_TICKS(off_s[n] * 1000u) && !uxQueueMessagesWaiting(cmdq))
+                vTaskDelay(pdMS_TO_TICKS(20));
+            if (uxQueueMessagesWaiting(cmdq))
+                break;
+        }
+        if (!usb_started) {
+            usb_host_init();
+            usb_started = true;
+        } else {
+            usb_host_power(true);
+        }
+        /* Énumération : jusqu'à 15 s (le dongle met plusieurs secondes à démarrer) */
+        TickType_t t0 = xTaskGetTickCount();
+        while (!c100_present() && xTaskGetTickCount() - t0 < pdMS_TO_TICKS(15000) && !(n && uxQueueMessagesWaiting(cmdq)))
+            usb_wait(10);
+        for (int i = 0; c100_present() && i < 3 && !dongle_ready; i++)
+            dongle_ready = c100_init();
+        if (dongle_ready) {
+            if (n)
+                LOG("radio", "récepteur revenu à la mise sous tension n° %u", n + 1);
+            break;
+        }
     }
-    /* Énumération : jusqu'à 15 s (le dongle met plusieurs secondes à démarrer) */
-    TickType_t t0 = xTaskGetTickCount();
-    while (!c100_present() && xTaskGetTickCount() - t0 < pdMS_TO_TICKS(15000))
-        usb_wait(10);
-    if (!c100_present()) {
-        LOGE("radio", "dongle absent");
-        set_state(RADIO_ERROR);
-        return false;
-    }
-    for (int i = 0; i < 3 && !dongle_ready; i++)
-        dongle_ready = c100_init();
     if (!dongle_ready) {
+        LOGE("radio", "dongle absent");
         set_state(RADIO_ERROR);
         return false;
     }

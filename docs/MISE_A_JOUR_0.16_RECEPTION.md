@@ -155,3 +155,40 @@ ouvrir l'onglet, on y lit presque toujours la valeur haute ; la valeur basse app
 minute sans toucher, avant le retour à l'écran radio (une minute et demie).
 
 Radio seule ; le module reste en 0.15.0.
+
+## Radio 0.16.2 : le récepteur DAB est relancé de lui-même
+
+Journal d'un poste, 26 décembre 2026, pendant l'essai des fréquences des bus :
+
+```
+16:16:29 R I radio: réception FRANCE CULTURE 8B : qualité 0/100 (tuner 8000) ; … 756 non corrigées, 15 pertes de synchro
+16:16:31 R I radio: réception FRANCE CULTURE 8B : plus de données, qualité 0/100 (tuner 8000)
+16:16:36 R I main: fréquence des bus : 197,5 MHz demandés, le poste redémarre
+16:16:53 R E radio: dongle absent
+16:18:47 R I usb: USB Device Connected / USB Device Reset Completed / connexion      puis plus rien
+16:19:45 R I main: fréquence des bus : 200,0 MHz demandés, le poste redémarre
+16:20:02 R E radio: dongle absent
+16:20:05 R I usb: USB Device Connected / USB Device Reset Completed / connexion      puis plus rien
+```
+
+Le récepteur avait cessé de donner des données cinq secondes avant le redémarrage. Ensuite il ne
+s'est plus annoncé dans les quinze secondes, ou s'est annoncé sans jamais répondre à
+l'énumération, même revenu à 200 MHz : ce n'est donc pas la fréquence des bus du moment. La cause
+n'est pas connue (récepteur planté, son alimentation, ou l'état du circuit USB de la carte après
+cinq redémarrages en quatre minutes). Ce qui est sûr : après un échec, le poste laissait le 5 V
+allumé et ne réessayait rien.
+
+Désormais :
+
+- **trois mises sous tension au lieu d'une.** Après un échec, le 5 V du récepteur est coupé et
+  l'hôte USB entièrement remis à zéro (cœur USB compris), 5 s puis 20 s, avant de réessayer. Le
+  journal le dit : « récepteur absent (ou : branché mais muet) : 5 V coupé 5 s, puis nouvel essai
+  (2 sur 3) », puis « récepteur revenu à la mise sous tension n° 2 » ou « dongle absent ». Au pire,
+  l'écran reste sur « Démarrage du récepteur » une minute dix ;
+- **avant un redémarrage pour changer la fréquence des bus, le récepteur est arrêté** et son 5 V
+  coupé, au lieu d'être interrompu en plein travail.
+
+Rien de cela n'a pu être essayé : il faut un vrai récepteur sur une vraie carte. Le premier essai
+de mise sous tension est le même qu'avant ; les deux suivants ne servent que quand il a échoué.
+
+Radio seule (`radio/radio.c`, `usb/usbh_c100.c`, `power/platform_board.c`) ; module inchangé, 0.15.0.

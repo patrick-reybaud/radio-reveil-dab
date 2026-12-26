@@ -162,6 +162,23 @@ void usb_host_power(bool on)
     }
 }
 
+void usb_host_shutdown(void)
+{
+    active = false;
+    powered = false;
+    USBH_Stop(&host);                   /* 5 V coupé, cœur arrêté */
+    USB_DriveVbus(USB1_OTG_HS, 0);
+    USBH_DeInit(&host);
+    USBH_LL_DeInit(&host);              /* interruption et horloges coupées */
+    __HAL_RCC_USB1_OTG_HS_FORCE_RESET();
+    __HAL_RCC_USB1_OTG_HS_RELEASE_RESET();
+}
+
+bool usb_host_attached(void)
+{
+    return powered && host.device.is_connected != 0U;
+}
+
 bool c100_present(void)
 {
     return active && host.gState == HOST_CLASS;
