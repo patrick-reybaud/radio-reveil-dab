@@ -114,6 +114,7 @@ set(APP_SRC
   ${APP}/radio/radio.c
   ${APP}/radio/slide.c
   ${APP}/audio/audio_out.c
+  ${APP}/audio/duo.c
   ${APP}/audio/amp.c
   ${APP}/audio/eq.c
   ${APP}/audio/fx.c

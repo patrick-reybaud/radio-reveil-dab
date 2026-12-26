@@ -1017,6 +1017,12 @@ bool ui_show_by_name(const char *name)
         ui_eq_open();
         return true;
     }
+    if (!strcmp(name, "duo")) {            /* poste et enceinte ensemble */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(UI_TAB_BT);
+        ui_duo_open();
+        return true;
+    }
     if (!strcmp(name, "fx")) {             /* effets sur la radio */
         ui_show(UI_SCR_RADIO);
         ui_fx_open();

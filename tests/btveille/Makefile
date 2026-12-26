@@ -7,6 +7,8 @@ CFLAGS := -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-paramete
 
 all: $(B)/test_veille
 	$(B)/test_veille
+	$(B)/test_veille 2147484648
+	$(B)/test_veille 4294960000
 
 $(B)/test_veille: test_veille.c $(ROOT)/firmware/App/bt/btlink.c $(wildcard stubs/*.h) | $(B)
 	$(CC) $(CFLAGS) test_veille.c -lm -lpthread -o $@

@@ -203,6 +203,12 @@ void ui_volume_notify(int delta, bool moved);
 void ui_eq_open(void);
 bool ui_eq_shown(void);
 void ui_eq_tick(void);
+
+/* Poste et enceinte ensemble (ui_duo.c) : ce que fait le haut-parleur du poste quand une enceinte
+ * joue, et son retard */
+void ui_duo_open(void);
+bool ui_duo_shown(void);
+const char *ui_duo_label(void);     /* le choix en cours, en deux mots, pour la touche qui ouvre la fenêtre */
 /* Recherche du bruit de fond du haut-parleur (ui_bruit.c) : fenêtre ouverte depuis Réglages › Infos */
 void ui_bruit_open(void);
 bool ui_bruit_shown(void);

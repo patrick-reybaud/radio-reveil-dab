@@ -11,6 +11,7 @@
 #include "btlink.h"
 #include "btspk.h"
 #include "log.h"
+#include "settings.h"
 #include "task.h"
 
 /* État écrit par la tâche de liaison (événements du modem), lu par la tâche UI : copié sous
@@ -19,6 +20,8 @@ static btctl_status_t st;
 static btctl_device_t found[BTCTL_FOUND_MAX];
 static int n_found;
 static bool muted;
+static duo_mode_t duo_mode;       /* ce qui est appliqué à la sortie audio (btctl_tick) */
+static uint16_t duo_ms;
 
 #define LOCK() taskENTER_CRITICAL()
 #define UNLOCK() taskEXIT_CRITICAL()
@@ -260,13 +263,28 @@ bool btctl_speaker_on(void)
 
 void btctl_tick(void)
 {
-    /* Enceinte en marche : le haut-parleur du poste se tait, sauf pendant un réveil (l'enceinte
-     * peut être éteinte ou hors de portée : la sonnerie doit s'entendre). */
-    bool mute = btctl_speaker_on() && app_mode() != APP_RINGING;
+    /* Enceinte en marche : le haut-parleur du poste se tait, sauf si l'on a demandé les deux
+     * (Réglages › Bluetooth, duo.h), et sauf pendant un réveil (l'enceinte peut être éteinte ou hors
+     * de portée : la sonnerie doit s'entendre). */
+    const settings_t *s = settings_get();
+    bool spk = btctl_speaker_on();
+    duo_mode_t mode = spk ? (duo_mode_t)s->spk_duo : DUO_OFF;
+    bool mute = spk && mode == DUO_OFF && app_mode() != APP_RINGING;
+    /* Quand le poste joue avec l'enceinte, réveil compris, il est retardé pour tomber avec elle */
+    uint16_t ms = spk ? duo_delay_ms(s->spk_delay) : 0;
+    if (mode != duo_mode || ms != duo_ms) {
+        audio_out_duo(mode, ms);
+        if (mode != duo_mode && (mode != DUO_OFF || duo_mode != DUO_OFF))
+            LOG("bt", "poste et enceinte : %s, poste retardé de %u ms",
+                mode == DUO_BOTH ? "les deux jouent" : mode == DUO_LEFT ? "stéréo, poste à gauche"
+                : mode == DUO_RIGHT ? "stéréo, poste à droite" : "le poste se tait", (unsigned)ms);
+        duo_mode = mode;
+        duo_ms = ms;
+    }
     if (mute != muted) {
         muted = mute;
         audio_out_mute_internal(mute);
         LOG("bt", "haut-parleur du poste %s", mute ? "coupé (enceinte Bluetooth)" : "rétabli");
     }
-    btspk_enable(btctl_speaker_on());
+    btspk_enable(spk);
 }

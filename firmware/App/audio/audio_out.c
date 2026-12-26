@@ -53,6 +53,12 @@ static volatile int32_t click_gain;     /* Q15, fixé au départ de chaque son *
  * elle, et la courbe du poste (-50 dB à 0 dB) la laissait presque muette à mi-volume. */
 static void (*volatile tap_fn)(const int16_t *, uint32_t);
 static volatile bool mute_internal;
+/* Poste et enceinte ensemble : retard du haut-parleur du poste (1 s au plus) et partage des voies */
+#define DUO_RING 65536u
+static int16_t duo_ring[DUO_RING * 2] __attribute__((section(".sdram"), aligned(32)));
+static duo_t duo;
+static duo_mode_t duo_mode;
+static uint16_t duo_ms;
 /* Ampli du haut-parleur (amp.c) : le son ne lui parvient que « porte » ouverte, en fondu */
 static volatile bool amp_open;
 static int32_t amp_gain;            /* Q15, lu et écrit dans l'interruption DMA seulement */
@@ -160,24 +166,11 @@ static void fill(int16_t *dst)
     tap_gain_cur = tgt;
     if (fn && n < DMA_FRAMES)
         memset(&tap_buf[2 * n], 0, (DMA_FRAMES - n) * 4);
-    /* mixage du son de touche, à son propre niveau (celui de l'écoute, donné par audio_out_click :
-     * il s'entend aussi radio en pause, en veille ou pendant un fondu) */
-    uint32_t cp = click_pos;
-    int32_t cg = click_gain;
-    for (uint32_t i = 0; i < n && cp < CLICK_FRAMES; i++, cp++) {
-        int32_t c = (click_wave[cp] * cg) >> 15;
-        int32_t l = dst[2 * i] + c, r = dst[2 * i + 1] + c;
-        dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
-        dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
-    }
     if (n < DMA_FRAMES) {
         memset(&dst[2 * n], 0, (DMA_FRAMES - n) * 4);
         if (had_data)
             underruns++;   /* le flux s'est tari : coupure audible */
-        for (uint32_t i = n; i < DMA_FRAMES && cp < CLICK_FRAMES; i++, cp++)
-            dst[2 * i] = dst[2 * i + 1] = (int16_t)((click_wave[cp] * cg) >> 15);
     }
-    click_pos = cp;
     had_data = n == DMA_FRAMES;
 
     /* voie superposée */
@@ -197,8 +190,25 @@ static void fill(int16_t *dst)
     }
     ov_rd = orr;
 
-    if (fn)
+    if (fn) {
+        duo_remote(&duo, tap_buf, DMA_FRAMES);     /* en stéréo, l'enceinte ne joue que sa voie */
         fn(tap_buf, DMA_FRAMES);   /* sans le son des touches : il n'a de sens que dans le poste */
+    }
+    /* Le poste joue avec l'enceinte : son haut-parleur est retardé pour tomber avec elle, et en
+     * stéréo il ne joue que sa voie. Sans enceinte, retard nul : le bloc ressort tel quel. */
+    duo_local(&duo, dst, DMA_FRAMES);
+    /* Mixage du son de touche, à son propre niveau (celui de l'écoute, donné par audio_out_click :
+     * il s'entend aussi radio en pause, en veille ou pendant un fondu). Après le retard : la touche
+     * répond tout de suite sous le doigt. */
+    uint32_t cp = click_pos;
+    int32_t cg = click_gain;
+    for (uint32_t i = 0; i < DMA_FRAMES && cp < CLICK_FRAMES; i++, cp++) {
+        int32_t c = (click_wave[cp] * cg) >> 15;
+        int32_t l = dst[2 * i] + c, r = dst[2 * i + 1] + c;
+        dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+        dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+    }
+    click_pos = cp;
     /* Dernier étage, pour le haut-parleur du poste seulement : rien ne sort tant que l'ampli n'est
      * pas démarré, et le son s'efface avant que son 12 V soit coupé */
     int32_t ag = amp_gain, agt = amp_open ? 32768 : 0;
@@ -260,6 +270,16 @@ void audio_out_mute_internal(bool mute)
     mute_internal = mute;
 }
 
+void audio_out_duo(duo_mode_t mode, uint16_t delay_ms)
+{
+    /* d'un seul tenant : la tâche de liaison l'appelle, et la tâche audio aussi quand la fréquence change */
+    taskENTER_CRITICAL();
+    duo_mode = mode;
+    duo_ms = delay_ms;
+    duo_set(&duo, (uint32_t)delay_ms * rate / 1000u, mode);
+    taskEXIT_CRITICAL();
+}
+
 void BSP_AUDIO_OUT_HalfTransfer_CallBack(uint32_t Instance)
 {
     (void)Instance;
@@ -284,6 +304,9 @@ void DMA2_Stream1_IRQHandler(void)
 
 static bool start(void)
 {
+    /* Le son gardé pour le retard du haut-parleur du poste (duo.h) date d'avant l'arrêt, peut-être
+     * d'une autre fréquence : il ne doit pas se rejouer */
+    duo_flush(&duo);
     BSP_AUDIO_Init_t init = {0};
     init.Device = AUDIO_OUT_DEVICE_HEADPHONE;
     init.SampleRate = rate;
@@ -367,6 +390,7 @@ bool audio_out_init(void)
         click_wave[i] = (int16_t)(CLICK_AMPL * expf(-t * 400.0f) * sinf(2.0f * 3.14159265f * 2000.0f * t));
     }
     ring_rd = ring_wr = 0;
+    duo_init(&duo, duo_ring, DUO_RING);
     eq_apply();     /* préréglage « Normal » en attendant les réglages (radio_eq_update) */
     /* AMP_EN (D8, PJ5) : sortie à 0, ampli éteint. Avant cela, et pendant un reset, le chargeur ou
      * une mise à jour, R4 du shield le tient éteint. */
@@ -388,6 +412,7 @@ void audio_out_set_rate(uint32_t r)
         return;
     rate = r;
     eq_apply();     /* les filtres se calculent pour une fréquence d'échantillonnage */
+    audio_out_duo(duo_mode, duo_ms);    /* le retard est en trames */
     /* Codec coupé pour la veille : il prendra cette fréquence quand il sera rallumé. Le relancer ici
      * le laisserait « en marche » avec une PLL arrêtée par le Stop suivant. */
     if (!want_on)

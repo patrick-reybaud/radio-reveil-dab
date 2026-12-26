@@ -2,6 +2,8 @@
  * (un curseur déplacé au doigt ne doit pas écrire la flash à chaque pas). */
 #include "settings.h"
 
+#include "duo.h"
+
 #include <string.h>
 
 #include "blob.h"
@@ -54,6 +56,10 @@ static void sanitize(settings_t *s)
         s->volume = s->volume_max;
     if (s->amp_cut > SETTINGS_AMP_CUT_MAX && s->amp_cut != SETTINGS_AMP_CUT_NEVER)
         s->amp_cut = 0;
+    if (s->spk_duo >= DUO_MODES)
+        s->spk_duo = DUO_OFF;
+    if (s->spk_delay > duo_delay_store(DUO_DELAY_MAX_MS))
+        s->spk_delay = 0;
     /* entre zéro et le seuil, il n'y a pas de volume : l'ampli y serait coupé */
     if (s->volume && s->volume < settings_volume_floor(s))
         s->volume = settings_volume_floor(s);

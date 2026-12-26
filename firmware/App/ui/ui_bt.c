@@ -9,6 +9,10 @@ btctl_status_t ui_bt;
 
 static lv_obj_t *lbl_phone, *lbl_phone_hint, *lbl_spk, *btn_search, *btn_disc, *lbl_note;
 static lv_obj_t *btn_retry, *btn_forget;    /* enceinte gardée mais absente : deux demi-touches */
+static lv_obj_t *btn_duo, *lbl_duo;         /* ce que fait le haut-parleur du poste quand l'enceinte joue */
+#define DUO_Y 256
+#define DUO_H 52
+#define NOTE_Y 262
 static lv_obj_t *scan_list, *lbl_scan_state;    /* fenêtre de recherche, NULL si fermée */
 static uint32_t scan_sig = UINT32_MAX;
 
@@ -196,6 +200,12 @@ static void retry_cb(lv_event_t *e)
     ui_toast(msg);
 }
 
+static void duo_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_duo_open();
+}
+
 static lv_obj_t *section(lv_obj_t *tab, const char *text, int y)
 {
     lv_obj_t *l = ui_label(tab, text, &ui_font_16, UI_COL_DIM);
@@ -239,11 +249,21 @@ void ui_bt_build_tab(lv_obj_t *tab, int32_t row_w)
     lv_obj_set_style_bg_color(btn_forget, UI_COL_RED, 0);
     lv_obj_add_flag(btn_forget, LV_OBJ_FLAG_HIDDEN);
 
+    /* Le haut-parleur du poste quand l'enceinte joue : la touche dit le choix en cours et ouvre sa
+     * fenêtre (ui_duo.c). Elle laisse sa place à la cause d'un échec, plus longue. */
+    btn_duo = ui_btn(tab, NULL, NULL, duo_cb, NULL);
+    lv_obj_set_size(btn_duo, row_w, DUO_H);
+    lv_obj_set_pos(btn_duo, 0, DUO_Y);
+    lbl_duo = ui_label(btn_duo, "", &ui_font_20, UI_COL_TEXT);
+    lv_obj_set_width(lbl_duo, row_w - 32);
+    lv_label_set_long_mode(lbl_duo, LV_LABEL_LONG_DOT);
+    lv_obj_align(lbl_duo, LV_ALIGN_LEFT_MID, 0, 0);
+
     /* note d'usage, ou ce qui a empêché de joindre l'enceinte au dernier essai (ui_bt_refresh_tab) */
     lbl_note = ui_label(tab, "", &ui_font_16, UI_COL_FAINT);
     lv_obj_set_width(lbl_note, row_w);
     lv_label_set_long_mode(lbl_note, LV_LABEL_LONG_WRAP);
-    lv_obj_set_pos(lbl_note, 0, 262);
+    lv_obj_set_pos(lbl_note, 0, NOTE_Y);
 }
 
 void ui_bt_refresh_tab(void)
@@ -297,10 +317,15 @@ void ui_bt_refresh_tab(void)
             snprintf(why + n, sizeof why - (size_t)n, " (cause %02X)", b->fail_code);
         ui_set_text(lbl_note, why);
         ui_set_text_color(lbl_note, UI_COL_ACCENT);
+        ui_set_hidden(btn_duo, true);
+        lv_obj_set_y(lbl_note, NOTE_Y);
     } else {
-        ui_set_text(lbl_note, "Téléphone et enceinte peuvent être reliés ensemble : le son du poste "
-                              "part vers l'enceinte, et son haut-parleur se tait, sauf pour les réveils.");
+        snprintf(buf, sizeof buf, LV_SYMBOL_VOLUME_MAX "  Haut-parleur du poste : %s", ui_duo_label());
+        ui_set_text(lbl_duo, buf);
+        ui_set_hidden(btn_duo, false);
+        ui_set_text(lbl_note, "Téléphone et enceinte peuvent être reliés ensemble : le son du poste part vers l'enceinte.");
         ui_set_text_color(lbl_note, UI_COL_FAINT);
+        lv_obj_set_y(lbl_note, DUO_Y + DUO_H + 10);
     }
 }
 

@@ -29,6 +29,7 @@ file(GLOB FONT_SRC CONFIGURE_DEPENDS ${APP}/ui/fonts/*.c)
 set(LOGIC_SRC
   ${APP}/audio/tones.c
   ${APP}/audio/eq.c
+  ${APP}/audio/duo.c
   ${APP}/audio/fx.c
   ${APP}/app/app.c
   ${APP}/clock/tz_europe.c

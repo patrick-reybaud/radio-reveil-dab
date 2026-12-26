@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "duo.h"
 #include "eq.h"
 
 bool audio_out_init(void);
@@ -51,6 +52,10 @@ void audio_out_click(uint8_t volume);
 void audio_out_tap(void (*fn)(const int16_t *frames, uint32_t n));
 /* Coupe le haut-parleur du poste (le son continue vers la recopie) */
 void audio_out_mute_internal(bool mute);
+/* Poste et enceinte ensemble (duo.h) : le son du haut-parleur du poste est retardé de `delay_ms`,
+ * pour tomber avec celui de l'enceinte, et en stéréo chacun ne joue que sa voie. Les sonneries
+ * suivent ; le son des touches n'est pas retardé. DUO_OFF et 0 : comme sans enceinte. */
+void audio_out_duo(duo_mode_t mode, uint16_t delay_ms);
 
 /* Égaliseur du haut-parleur du poste (eq.h) : préréglage, graves, aigus, compensation à bas volume.
  * Les deux voies y sont aussi additionnées, l'ampli étant mono. */

@@ -10,6 +10,7 @@
 #include "btctl.h"
 #include "btlink.h"
 #include "btspk.h"
+#include "settings.h"
 
 static char sent[8][48];
 static int n_sent;
@@ -31,19 +32,39 @@ void btaudio_phone_paused(bool paused)
     (void)paused;
 }
 
+static app_mode_t mode_now = APP_RADIO;
 app_mode_t app_mode(void)
 {
-    return APP_RADIO;
+    return mode_now;
 }
+
+/* Ce que btctl_tick() commande à la sortie audio */
+static bool out_muted, spk_fed;
+static duo_mode_t out_duo;
+static uint16_t out_delay;
+static int duo_calls;
 
 void audio_out_mute_internal(bool mute)
 {
-    (void)mute;
+    out_muted = mute;
+}
+
+void audio_out_duo(duo_mode_t mode, uint16_t delay_ms)
+{
+    out_duo = mode;
+    out_delay = delay_ms;
+    duo_calls++;
 }
 
 void btspk_enable(bool en)
 {
-    (void)en;
+    spk_fed = en;
+}
+
+static settings_t settings;
+settings_t *settings_get(void)
+{
+    return &settings;
 }
 
 static int fails;
@@ -118,6 +139,49 @@ int main(void)
     btctl_speaker_retry();
     CHECK(n_sent == 1 && strlen(sent[0]) <= 47 && !strncmp(sent[0], "SPK CONNECT 00:11:22:33:44:55 Une enceinte", 42),
           "nom long : la demande tient dans un message");
+
+    /* --- Qui joue quand l'enceinte est en marche (Réglages › Bluetooth, « Poste et enceinte ») */
+    printf("radio : poste et enceinte ensemble\n");
+    ev("SPK OFF");
+    btctl_tick();
+    CHECK(!out_muted && !spk_fed && out_duo == DUO_OFF && out_delay == 0, "sans enceinte : le poste joue, sans retard");
+    ev("SPK ON 00:11:22:33:44:55");
+    btctl_tick();
+    CHECK(out_muted && spk_fed && out_duo == DUO_OFF, "réglage d'origine : enceinte en marche, le poste se tait");
+    mode_now = APP_RINGING;
+    btctl_tick();
+    CHECK(!out_muted && out_duo == DUO_OFF && out_delay == DUO_DELAY_DEFAULT_MS,
+          "réveil : le poste sonne quand même, retardé pour tomber avec l'enceinte");
+    mode_now = APP_RADIO;
+    btctl_tick();
+    CHECK(out_muted, "réveil fini : le poste se tait de nouveau");
+    settings.spk_duo = DUO_BOTH;
+    btctl_tick();
+    CHECK(!out_muted && spk_fed && out_duo == DUO_BOTH && out_delay == DUO_DELAY_DEFAULT_MS,
+          "« le poste joue aussi » : les deux jouent, le poste retardé de la valeur d'origine");
+    settings.spk_delay = duo_delay_store(385);
+    btctl_tick();
+    CHECK(out_delay == 385 && out_duo == DUO_BOTH, "le retard réglé à l'écran est appliqué aussitôt");
+    int calls = duo_calls;
+    for (int i = 0; i < 50; i++)
+        btctl_tick();
+    CHECK(duo_calls == calls, "rien n'est redit à la sortie audio tant que rien ne change");
+    settings.spk_duo = DUO_LEFT;
+    btctl_tick();
+    CHECK(!out_muted && out_duo == DUO_LEFT && out_delay == 385, "stéréo, poste à gauche");
+    settings.spk_duo = DUO_RIGHT;
+    btctl_tick();
+    CHECK(!out_muted && out_duo == DUO_RIGHT, "stéréo, poste à droite");
+    ev("SPK LOST");
+    btctl_tick();
+    CHECK(!out_muted && !spk_fed && out_duo == DUO_OFF && out_delay == 0,
+          "enceinte perdue : le poste joue seul, les deux voies, sans retard");
+    ev("SPK ON 00:11:22:33:44:55");
+    btctl_tick();
+    CHECK(!out_muted && out_duo == DUO_RIGHT && out_delay == 385, "enceinte revenue : le partage et le retard reviennent");
+    btctl_link(false);
+    btctl_tick();
+    CHECK(!out_muted && out_duo == DUO_OFF && out_delay == 0, "liaison avec le module perdue : le poste joue seul");
 
     printf("%s\n", fails ? "ÉCHEC" : "radio : tout passe");
     return fails ? 1 : 0;

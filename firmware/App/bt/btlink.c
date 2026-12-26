@@ -104,12 +104,17 @@ static struct {
     uint8_t peer_ack;         /* acquittement lu dans le paquet précédent du modem */
     bool audio_hot;           /* un flux arrive : échanges sans pause, même si un paquet est vide */
     TickType_t audio_until;   /* fin du mode « flux », prolongée à chaque paquet qui porte du son */
+    bool phone_hot;           /* du son du téléphone est passé dans la demi-seconde : audio_until est à jour */
     bool last_empty;          /* le dernier paquet du flux ne portait pas de son */
     bool data_asked;          /* notre dernier paquet demandait des données (replay) */
     bool data_hot;            /* elles arrivent : échanges sans pause */
     bool peer_spk;            /* le modem envoie le son à une enceinte */
     uint16_t spk_fill, spk_space; /* son en attente chez lui pour l'enceinte, place libre */
     uint8_t spk_sent;         /* trames mises dans notre paquet précédent */
+    TickType_t spk_at;        /* heure de ce relevé : il joue 44,1 trames par milliseconde depuis */
+    TickType_t xfer_at;       /* fin de l'échange précédent */
+    bool spk_short;           /* la radio n'avait pas tout le son demandé pour ce paquet */
+    uint8_t spk_wait;         /* millisecondes à laisser passer avant le prochain échange (enceinte seule) */
     bool peer_bad_valid;
     uint16_t peer_bad_last;
     uint32_t fails;
@@ -185,7 +190,12 @@ static uint32_t bus_hz(void)
 }
 
 /* Broches du bus. drive = false : SCK et MOSI relâchées (haute impédance), pour que l'ESP32
- * puisse mesurer ses propres broches ; CS reste une sortie. */
+ * puisse mesurer ses propres broches ; CS reste une sortie.
+ *
+ * Fronts les plus doux que la puce sache faire (de l'ordre de 17 ns au lieu de 5, d'après sa fiche
+ * technique) : à 3 MHz ils suffisent, et ce sont les fronts qui rayonnent jusque dans la bande du DAB+. Sur le poste, la réception du bloc 8B
+ * (197,6 MHz) passait de zéro trame fausse à une sur deux dès que le bus travaillait sans pause :
+ * son vers une enceinte, fichier d'une mise à jour, journal lu par la page (journal du 26/12/2026). */
 static void bus_pins(bool drive)
 {
     GPIO_InitTypeDef g = {0};
@@ -194,7 +204,7 @@ static void bus_pins(bool drive)
     g.Pin = GPIO_PIN_1;
     g.Mode = GPIO_MODE_OUTPUT_PP;
     g.Pull = GPIO_NOPULL;
-    g.Speed = GPIO_SPEED_FREQ_MEDIUM;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
     HAL_GPIO_Init(GPIOK, &g);
     /* SCK (D13, PK0) */
     g.Pin = GPIO_PIN_0;
@@ -452,7 +462,7 @@ static void link_down(void)
     down_since = xTaskGetTickCount();
     st.up = false;
     st.have_prev = false;
-    st.audio_hot = st.data_hot = false;
+    st.audio_hot = st.data_hot = st.phone_hot = false;
     st.peer_bad_valid = false;
     st.peer_spk = false;
     jrnlink_link(false);
@@ -467,7 +477,7 @@ static void link_failed(void)
 {
     jrnlink_lost();     /* le sort du dernier paquet ne sera pas connu */
     st.have_prev = false;
-    st.audio_hot = st.data_hot = false;
+    st.audio_hot = st.data_hot = st.phone_hot = false;
     if (++st.fails == LOST_AFTER && st.up) {
         LOGW("bt", "liaison perdue");
         link_down();
@@ -476,6 +486,34 @@ static void link_failed(void)
      * plus tard (une seconde au repos). Pas pendant un essai de débit, qui fige la configuration. */
     if (!st.up && !test.on && st.fails % 10 == 0)
         set_roles(roles == MISO_ON_D12 ? MISO_ON_D3 : MISO_ON_D12);
+}
+
+/* Trames que le modem attend pour retrouver cette avance : son dernier relevé, qui ne compte pas ce
+ * qu'on lui a mis dans le paquet d'alors, moins ce qu'il a joué depuis */
+static uint32_t spk_need(void)
+{
+    uint32_t have = (uint32_t)st.spk_fill + st.spk_sent;
+    uint32_t ms = (uint32_t)(xTaskGetTickCount() - st.spk_at) * portTICK_PERIOD_MS;
+    if (ms > 1000u)
+        ms = 1000u;             /* relevé ancien (enceinte revenue après des jours) : tout est joué */
+    uint32_t played = ms * 441u / 10u;
+    have = have > played ? have - played : 0;
+    return have < BTSPK_PEER_AHEAD ? BTSPK_PEER_AHEAD - have : 0;
+}
+
+/* Le bus ne travaille que pour porter du son : un échange quand un paquet plein est dû, pas avant.
+ * La boucle enchaînait les échanges sans pause, près de la moitié à vide, et le bus brouille la
+ * réception du DAB+ tout le temps qu'il travaille (bus_pins()). Rend les millisecondes à attendre :
+ * le temps que le modem ait joué de quoi recevoir un paquet plein, ou, si la radio n'avait pas le
+ * son demandé, le temps qu'il lui en arrive. Jamais plus de 6 ms : l'avance du modem en vaut 93. */
+static uint8_t spk_pause(void)
+{
+    if (st.spk_short)
+        return 3;
+    uint32_t need = spk_need();
+    if (need >= BL_PCM_MAX_FRAMES)
+        return 0;
+    return (uint8_t)(((BL_PCM_MAX_FRAMES - need) * 10u + 440u) / 441u);
 }
 
 /* La page du modem lit le journal pendant que l'enceinte joue : un paquet sur deux lui est laissé,
@@ -505,24 +543,26 @@ static bool exchange(void)
         h->flags = BL_FLAG_FILE;
         bl_set_offset(h, fwupdate_active() ? fwupdate_offset() : sons_rx_offset());
     } else if (st.peer_spk && btctl_speaker_on() && !spk_yields()) {
-        /* Son de la radio pour l'enceinte : de quoi garder ~93 ms d'avance chez le modem. Son
-         * dernier relevé ne compte pas encore ce qu'on lui a mis dans le paquet précédent. */
-        uint32_t have = (uint32_t)st.spk_fill + st.spk_sent, want = 0;
-        if (have < 4096u)
-            want = 4096u - have;
+        /* Son de la radio pour l'enceinte : de quoi garder ~93 ms d'avance chez le modem */
+        uint32_t want = spk_need();
+        btspk_peer_need(want);      /* au départ, la conversion met de côté ce que le modem va prendre d'un coup */
         if (want > BL_PCM_MAX_FRAMES)
             want = BL_PCM_MAX_FRAMES;
+        /* (la place libre est celle de son relevé : ce qu'il a joué depuis est une marge) */
         if (want + st.spk_sent > st.spk_space)
             want = st.spk_space > st.spk_sent ? st.spk_space - st.spk_sent : 0;
         h->flags = BL_FLAG_SPK;
         h->rate = BL_RATE_44100;
         h->frames = (uint8_t)btspk_produce((int16_t *)(tx_buf + BL_PCM_OFFSET), want);
+        st.spk_short = h->frames < want;
     }
     /* Morceau du journal demandé par la page du modem : dans un paquet dont la zone PCM est libre */
     log_last = !h->flags && st.up && jrnlink_fill(tx_buf + BL_PCM_OFFSET, h->seq);
     if (log_last)
         h->flags = BL_FLAG_LOG;
     st.spk_sent = h->flags & BL_FLAG_SPK ? h->frames : 0;
+    if (!(h->flags & BL_FLAG_SPK))
+        st.spk_short = false;
     /* Replay : demande de données, dans les champs fill et space, libres dans ce sens */
     uint32_t grant;
     st.data_asked = st.up && !(h->flags & (BL_FLAG_TEST | BL_FLAG_FILE)) && replay_link_grant(&grant);
@@ -622,17 +662,36 @@ static bool exchange(void)
         if (st.peer_spk) {
             st.spk_space = r->space;
             st.spk_fill = (uint16_t)(r->space < BL_SPK_RING_FRAMES ? BL_SPK_RING_FRAMES - r->space : 0);
+            /* Ce relevé n'est pas de maintenant : le modem prépare son paquet dès la fin de l'échange
+             * précédent (link.c, build_tx), puis attend. Le dater d'ici lui prêterait le son qu'il a
+             * joué pendant la pause. */
+            st.spk_at = st.xfer_at;
         }
-        if (r->frames || r->fill)
-            st.audio_until = xTaskGetTickCount() + pdMS_TO_TICKS(500);
+        st.xfer_at = xTaskGetTickCount();
+        /* Son du téléphone dans la demi-seconde. L'échéance n'est comparée à l'heure que tant
+         * qu'elle est fraîche : comparée sans cela, une échéance vieille de plus de 2^31 ms (25 jours
+         * de marche sans téléphone) redevenait « à venir » pour 25 jours, et la liaison enchaînait
+         * les échanges sans pause, au repos comme avec une enceinte. */
+        TickType_t now = xTaskGetTickCount();
+        if (r->frames || r->fill) {
+            st.audio_until = now + pdMS_TO_TICKS(500);
+            st.phone_hot = true;
+        } else if (st.phone_hot && (int32_t)(now - st.audio_until) >= 0) {
+            st.phone_hot = false;
+        }
         /* enceinte à nourrir, ou téléphone qui joue : échanges en continu */
         bool spk_hot = st.peer_spk && btctl_speaker_on();
-        st.audio_hot = spk_hot || (int32_t)(st.audio_until - xTaskGetTickCount()) > 0;
+        st.audio_hot = spk_hot || st.phone_hot;
         st.last_empty = r->frames == 0 && !spk_hot;
+        /* Enceinte seule à servir (ni son du téléphone, ni journal, ni données du replay dans cet
+         * échange) : le prochain attend qu'un paquet plein soit dû */
+        st.spk_wait = spk_hot && !st.phone_hot && !log_last && !st.data_hot && !jrnlink_active() ? spk_pause() : 0;
         if (r->frames)
             btaudio_peer_fill(r->fill);
     } else {
         st.audio_hot = false;
+        st.phone_hot = false;
+        st.spk_wait = 0;
     }
     return true;
 }
@@ -849,8 +908,11 @@ static void link_task(void *arg)
         if (!test.on && !st.audio_hot && !st.data_hot && !fwupdate_active() && !sons_rx_active() && !jrnlink_active()) {
             /* Au repos : un échange par période, ou dès qu'une commande attend */
             TickType_t now = xTaskGetTickCount();
-            if ((int32_t)(next_poll - now) > 0 && !uxQueueMessagesWaiting(out_q)) {
-                ulTaskNotifyTake(pdTRUE, next_poll - now);
+            /* (une échéance à plus d'une période d'ici est une vieille échéance, d'avant un long
+             * flux : on ne l'attend pas) */
+            TickType_t left = next_poll - now;
+            if ((int32_t)left > 0 && left <= pdMS_TO_TICKS(POLL_MS) && !uxQueueMessagesWaiting(out_q)) {
+                ulTaskNotifyTake(pdTRUE, left);
                 continue;
             }
             next_poll = xTaskGetTickCount() + pdMS_TO_TICKS(st.data_asked ? DATA_POLL_MS : POLL_MS);
@@ -870,6 +932,17 @@ static void link_task(void *arg)
         }
         if (st.audio_hot && st.last_empty && !test.on)
             vTaskDelay(pdMS_TO_TICKS(3));
+        else if (st.audio_hot && st.spk_wait && !test.on) {
+            /* Une commande à envoyer abrège l'attente. Le front de PRÊT du modem, qui réveille aussi
+             * cette tâche, ne l'abrège pas : il est déjà noté dans ready_edge. */
+            TickType_t until = xTaskGetTickCount() + pdMS_TO_TICKS(st.spk_wait);
+            while (!uxQueueMessagesWaiting(out_q)) {
+                TickType_t left = until - xTaskGetTickCount();
+                if ((int32_t)left <= 0)
+                    break;
+                ulTaskNotifyTake(pdTRUE, left);
+            }
+        }
 
         if (test.on && (int32_t)(xTaskGetTickCount() - test.end) >= 0)
             test_finish();

@@ -33,6 +33,15 @@ static int32_t ppm;
 static uint32_t out_frames;
 static volatile uint32_t overruns;
 static TickType_t last_reg;
+static uint32_t wr_on;          /* trames déjà écrites quand la recopie a été lancée : avant, du vieux son */
+static uint32_t peer_need;      /* ce qui manque au module pour avoir son avance (btspk_peer_need) */
+static TickType_t settle;       /* le module finit de prendre son avance : pas de mesure avant */
+#define SETTLE_MS 500
+static bool idle;               /* le module ne demande rien (flux en pause, liaison Bluetooth encombrée) */
+static TickType_t idle_since;
+#define IDLE_MS 60              /* au-delà, il aura laissé fondre ou vidé son avance : on repart comme au départ */
+static bool emptied;            /* ce qui manque au module a bondi : il a vidé son anneau (btspk_peer_need) */
+#define EMPTIED 2048u           /* la moitié de son avance, d'une demande à la suivante */
 
 /* ---------------------------------------------------------------- recopie (interruption) */
 
@@ -97,6 +106,8 @@ void btspk_enable(bool en)
         if (!coef_ready)
             make_coefs();
         started = false;
+        idle = false;
+        wr_on = wr;
         on = true;
         audio_out_tap(tap);
         LOG("btspk", "son envoyé vers l'enceinte");
@@ -113,18 +124,35 @@ void btspk_enable(bool en)
  *
  * L'avance est moyennée sur une seconde : la sortie audio l'augmente par blocs de 480 trames
  * toutes les 10 ms, une mesure instantanée ferait sauter la correction, donc la hauteur du son.
- * Régulateur PI réglé pour une pulsation propre de 2π/120 s, amorti (ζ = 1) ; la correction
- * varie au plus de 20 ppm par seconde. Il reste un petit cycle dû aux blocs (±50 ppm au plus,
- * trois millièmes de demi-ton) : inaudible. Essai sur le poste : tests/btspk. */
+ * Régulateur PI réglé pour une pulsation propre de 2π/120 s, amorti (ζ = 1).
+ *
+ * La correction n'a plus de pente limitée (20 ppm par seconde jusqu'à la radio 0.16) : cette limite
+ * rendait la boucle instable dès qu'elle jouait, c'est-à-dire à chaque départ. Le module prenait
+ * d'un coup ses 93 ms d'avance sur celle de la radio, l'écart demandait bien plus de 20 ppm par
+ * seconde, et la correction oscillait sans fin entre ses deux butées : le retard du son vers
+ * l'enceinte allait et venait de 5 à 390 ms en quelques minutes, et l'enceinte se trouvait par
+ * moments sans son. Trois choses à la place : ce que le module prend au départ est mis de côté avant
+ * de commencer (btspk_produce), l'intégrale n'accumule pas quand la correction est en butée, et elle
+ * est gardée d'une écoute à l'autre, car l'écart d'horloge avec le module ne change pas. La hauteur
+ * du son bouge de quelques ppm par seconde en régime établi : inaudible. Essais : tests/btspk. */
 #define REG_W (2.0f * 3.14159265f / 120.0f)
+#define REG_KI (REG_W * REG_W)
+#define REG_KP (2.0f * REG_W)
 static float lvl_sum, ppm_f;
 static uint32_t lvl_n;
 
 static void regulate(uint32_t level)
 {
+    TickType_t now = xTaskGetTickCount();
+    if ((int32_t)(settle - now) > 0) {
+        /* le module prend son avance : l'avance de la radio fond d'autant, ce n'est pas une dérive */
+        last_reg = now;
+        lvl_sum = 0;
+        lvl_n = 0;
+        return;
+    }
     lvl_sum += (float)level;
     lvl_n++;
-    TickType_t now = xTaskGetTickCount();
     uint32_t dt_ms = (now - last_reg) * portTICK_PERIOD_MS;
     if (dt_ms < 1000)
         return;
@@ -135,18 +163,16 @@ static void regulate(uint32_t level)
     if (dt > 2.0f)
         dt = 2.0f;   /* reprise après une longue absence d'appels : pas d'à-coup */
     float err = (mean - (float)TARGET) / 48000.0f;    /* secondes d'avance en trop */
-    integ += err * dt;
-    const float ki = REG_W * REG_W, kp = 2.0f * REG_W, lim = MAX_PPM * 1e-6f / ki;
+    const float lim = MAX_PPM * 1e-6f / REG_KI;
+    float want = (REG_KP * err + REG_KI * integ) * 1e6f;
+    /* en butée, l'intégrale n'accumule pas dans le sens qui l'y enfonce */
+    if (!(want >= MAX_PPM && err > 0) && !(want <= -MAX_PPM && err < 0))
+        integ += err * dt;
     if (integ > lim)
         integ = lim;
     if (integ < -lim)
         integ = -lim;
-    float want = (kp * err + ki * integ) * 1e6f, d = want - ppm_f;
-    if (d > 20.0f)
-        d = 20.0f;
-    if (d < -20.0f)
-        d = -20.0f;
-    ppm_f += d;
+    ppm_f = (REG_KP * err + REG_KI * integ) * 1e6f;
     if (ppm_f > MAX_PPM)
         ppm_f = MAX_PPM;
     if (ppm_f < -MAX_PPM)
@@ -154,32 +180,73 @@ static void regulate(uint32_t level)
     ppm = (int32_t)lroundf(ppm_f);
 }
 
+void btspk_peer_need(uint32_t frames)
+{
+    if (frames > BTSPK_PEER_AHEAD)
+        frames = BTSPK_PEER_AHEAD;
+    if (frames >= peer_need + EMPTIED)
+        emptied = true;
+    peer_need = frames;
+}
+
+/* (Re)départ de la conversion à la trame `w` : la radio garde TARGET trames d'avance, plus ce que
+ * le module va prendre d'un coup pour la sienne */
+static void restart(uint32_t w, uint32_t ahead)
+{
+    ipos = w - ahead;
+    frac = 0;
+    lvl_sum = 0;
+    lvl_n = 0;
+    /* la correction repart de ce que l'écoute précédente avait trouvé : l'écart d'horloge avec le
+     * module est le même */
+    ppm_f = REG_KI * integ * 1e6f;
+    ppm = (int32_t)lroundf(ppm_f);
+    last_reg = xTaskGetTickCount();
+    settle = last_reg + pdMS_TO_TICKS(SETTLE_MS);
+}
+
 uint32_t btspk_produce(int16_t *dst, uint32_t max)
 {
     if (!on)
         return 0;
     uint32_t w = wr;
-    if (!started) {
-        /* départ : on attend TARGET trames, puis on lit avec ce retard */
-        if (w < TARGET + TAPS)
-            return 0;
-        ipos = w - TARGET;
-        frac = 0;
-        integ = 0;
-        ppm = 0;
-        ppm_f = 0;
-        lvl_sum = 0;
-        lvl_n = 0;
-        last_reg = xTaskGetTickCount();
-        started = true;
+    /* trames d'entrée que le module va prendre d'un coup pour son avance */
+    uint32_t ahead = TARGET + (uint32_t)((uint64_t)peer_need * 48000u / 44100u);
+    TickType_t now = xTaskGetTickCount();
+    if (started && w - ipos > 3 * TARGET) {
+        /* Rien n'a été pris depuis longtemps (flux en pause, liaison occupée par un fichier) :
+         * l'anneau a pu se remplir, et la recopie cesser d'y écrire. Ce qu'il contient est vieux :
+         * on repart du son joué à partir de maintenant, comme au départ. */
+        started = false;
+        wr_on = w;
     }
-    if (w - ipos > 3 * TARGET) {
-        /* la radio a joué sans que l'enceinte prenne le son (pause du flux, veille) : on
-         * repart avec le retard visé plutôt que de rattraper lentement */
-        ipos = w - TARGET;
-        frac = 0;
-        lvl_sum = 0;
-        lvl_n = 0;
+    /* Le module va reprendre son avance d'un coup : il ne demandait plus rien depuis un moment et
+     * redemande du son (flux mis en pause par l'enceinte, liaison Bluetooth encombrée), ou ce qui
+     * lui manque vient de bondir (il a vidé son anneau à la reprise du flux). On repart comme au
+     * départ, avec ce qu'il faut de côté : sinon ce serait pris sur l'avance de la radio, et la
+     * correction irait en butée une demi-minute. Le son gardé depuis `wr_on` est récent : pas
+     * d'attente. */
+    if (!max) {
+        if (!idle) {
+            idle = true;
+            idle_since = now;
+        }
+    } else {
+        if (idle && (now - idle_since) * portTICK_PERIOD_MS >= IDLE_MS)
+            started = false;
+        idle = false;
+    }
+    if (emptied) {
+        emptied = false;
+        started = false;
+    }
+    if (!started) {
+        /* départ : on attend ce son-là, joué depuis que la recopie est lancée, puis on lit avec ce
+         * retard (ce qui précède dans l'anneau date de l'écoute d'avant) */
+        if (w - wr_on < ahead + TAPS)
+            return 0;
+        restart(w, ahead);
+        started = true;
     }
     const float step = 48000.0f / 44100.0f * (1.0f + ppm_f * 1e-6f);
     uint32_t n = 0;
@@ -208,6 +275,14 @@ uint32_t btspk_produce(int16_t *dst, uint32_t max)
         frac -= (float)adv;
     }
     out_frames += n;
+    if (n < max && (int32_t)(w - (ipos + TAPS / 2 + 1)) < 0) {
+        /* À sec : la radio n'a plus de son d'avance, sa sortie audio s'est arrêtée un instant (codec
+         * relancé). On repart comme au départ dès que le son revient, plutôt que de laisser la
+         * correction refaire l'avance à sa butée, ce qui prenait plus d'une minute. */
+        started = false;
+        wr_on = w;
+        return n;
+    }
     regulate(w - ipos);
     return n;
 }

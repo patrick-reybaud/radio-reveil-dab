@@ -179,6 +179,12 @@ void traces_init(void)
         jrncat_init(&cat, ring, (uint16_t)esp_random());
         ready = true;
         serial = esp_log_set_vprintf(hook);
+        /* Redémarrage voulu (mise à jour, sortie du mode mise à jour) : les dernières lignes de
+         * l'anneau sont encore dans le cache de la mémoire externe, que le redémarrage jette. Le
+         * journal les rendait en caractères quelconques (poste du 26/12/2026, 18:17:22). L'arrêt
+         * sur erreur fait la même recopie dans son gestionnaire, plus haut. */
+        if (esp_ptr_external_ram(ring))
+            esp_register_shutdown_handler(esp_psram_extram_writeback_cache);
     }
     boot_report();
 }

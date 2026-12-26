@@ -45,9 +45,9 @@ $(B)/test_sbc: test_sbc.c $(ROOT)/esp32/main/sbclen.h | $(B)/apres
 
 # Côté radio : ce que btctl.c comprend des événements de l'enceinte, cause de l'échec comprise
 A := $(ROOT)/firmware/App
-$(B)/test_btctl: test_btctl.c $(A)/bt/btctl.c $(A)/bt/btctl.h $(wildcard stubs_radio/*.h) | $(B)/apres
+$(B)/test_btctl: test_btctl.c $(A)/bt/btctl.c $(A)/bt/btctl.h $(A)/audio/duo.c $(A)/audio/duo.h $(wildcard stubs_radio/*.h) | $(B)/apres
 	$(CC) -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Istubs_radio -I$(A)/bt -I$(A)/app -I$(A)/storage \
-	  -I$(A)/replay -I$(A)/audio -I$(A)/drivers -I$(A)/radio -I$(A)/clock test_btctl.c $(A)/bt/btctl.c -o $@
+	  -I$(A)/replay -I$(A)/audio -I$(A)/drivers -I$(A)/radio -I$(A)/clock test_btctl.c $(A)/bt/btctl.c $(A)/audio/duo.c -o $@
 
 avant: $(B)/avant/banc
 	-$(B)/avant/banc

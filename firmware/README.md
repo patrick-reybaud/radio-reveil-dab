@@ -70,6 +70,8 @@ App/audio/           audio_out.c (SAI1 → WM8994, volume numérique, dérive pa
                      eq.c (égaliseur du haut-parleur : somme des deux voies, filtres, limiteur ;
                      préréglages eq_presets.h générés par ../tools/egalisation.py ; étude : ../docs/EGALISEUR.md),
                      amp.c (commande du 12 V de l'ampli),
+                     duo.c (poste et enceinte Bluetooth ensemble : retard du haut-parleur du poste,
+                     partage des voies gauche et droite ; fenêtre ../App/ui/ui_duo.c ; essai : make -C ../tests/duo),
                      fx.c (effets sur la radio : bande des 21 dernières secondes, tête de lecture à
                      vitesse et sens variables, boucle, scratch, mode Ambient ; ../docs/EFFETS.md)
 App/clock/           clock_rtc.c (RTC en UTC), tz_europe.c (heure de Paris)
@@ -84,7 +86,8 @@ App/power/           veilles en mode Stop (heure affichée ; écran éteint, que
                      au démarrage, par son bus de gestion piloté à la main ; essai : make -C ../tests/ethernet)
 App/bt/              btlink.c (liaison SPI5 avec le modem Bluetooth ESP32, tâche « btlink »), btlink_proto.h
                      (format des paquets, commun avec ../esp32), btaudio.c et resample.c (son du téléphone),
-                     btspk.c (son vers une enceinte), btctl.c (état Bluetooth pour l'interface, API
+                     btspk.c (son vers une enceinte : conversion 48 → 44,1 kHz et régulateur qui suit l'horloge
+                     du modem ; essais : make -C ../tests/btspk), btctl.c (état Bluetooth pour l'interface, API
                      btctl.h, simulée par ../sim/bt_sim.c), wifictl.c (réseau Wi-Fi du modem, réglé sur
                      l'écran : API wifictl.h, simulée par ../sim/wifi_sim.c), fwupdate.c et fw_stage.h (mise à jour sans fil : sauvegarde de la
                      version en place, réception, mise à l'essai ; API fwupdate.h, simulée par ../sim/maj_sim.c),

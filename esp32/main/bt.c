@@ -322,13 +322,28 @@ static void tx_stop(void)
 
 void bt_stats_log(void)
 {
-    static uint32_t out, silence, packets, late;
-    if (spk.state != SPK_STREAMING) {
+    static uint32_t out, silence, packets, late, starved;
+    static bool warm;
+    if (spk.state != SPK_STREAMING || !warm) {
+        /* enceinte absente, ou reliée depuis moins de cinq secondes : le son de la radio met un
+         * quart de seconde à arriver, ce silence-là n'est pas un défaut */
+        warm = spk.state == SPK_STREAMING;
         out = spk_out_frames;
         silence = spk_silence;
         packets = spk_packets;
         late = spk_late;
+        starved = 0;
         return;
+    }
+    /* Au journal du poste seulement quand le son a manqué : c'est ce qui dit, quand l'enceinte hache,
+     * si le son n'arrive pas de la radio ou si c'est l'enceinte qui ne suit pas. Les cinq premières
+     * fois, puis une fois par minute : le journal ne s'en remplit pas. */
+    if (spk_silence != silence || spk_late != late) {
+        if (starved < 5 || starved % 12 == 0)
+            ESP_LOGW(TAG, "enceinte : en 5 s, %lu trames de silence (son non reçu de la radio), %lu sautées (enceinte en retard), tampon %lu",
+                     (unsigned long)(spk_silence - silence), (unsigned long)(spk_late - late),
+                     (unsigned long)audio_level(audio_spk));
+        starved++;
     }
     TRACE_SERIE(TAG, "enceinte : %lu trames/s, %lu paquets en 5 s, dont silence %lu trames, sautées %lu, tampon %lu",
              (unsigned long)((spk_out_frames - out) / 5u), (unsigned long)(spk_packets - packets),

@@ -1,6 +1,6 @@
 /* Essai sur le poste de la conversion 48 → 44,1 kHz vers l'enceinte (firmware/App/bt/btspk.c).
  *
- *   cc -O2 -Istubs -I../../firmware/App/bt -DBTSPK_SDRAM= test_btspk.c ../../firmware/App/bt/btspk.c -lm -o test_btspk && ./test_btspk
+ *   make -C tests/btspk      (avec test_retard.c : le retard total, module avec son anneau d'avance)
  *
  * La « sortie audio » produit un sinus à 48 kHz × (1 + dérive) par blocs de 480 trames (10 ms) ;
  * « l'ESP32 » consomme 44 100 trames par seconde par paquets de 240 au plus. On vérifie la

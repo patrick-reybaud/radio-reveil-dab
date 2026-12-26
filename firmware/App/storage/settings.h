@@ -61,7 +61,10 @@ typedef struct {
     /* --- ajout de la version 0.10 --- */
     uint8_t amp_cut;                    /* ampli coupé sous ce volume : 0 = d'origine (à zéro seulement),
                                          * 1 à SETTINGS_AMP_CUT_MAX, ou SETTINGS_AMP_CUT_NEVER */
-    uint8_t reserved[3];                /* futurs réglages sans nouvelle migration */
+    /* --- ajouts de la version 0.17 : le haut-parleur du poste pendant qu'une enceinte joue (duo.h) --- */
+    uint8_t spk_duo;                    /* duo_mode_t : 0 = le poste se tait (d'origine) */
+    uint8_t spk_delay;                  /* retard du poste : 0 = d'origine, sinon (n - 1) pas de 5 ms (duo_delay_ms) */
+    uint8_t reserved[1];                /* futur réglage sans nouvelle migration */
 } settings_t;
 
 /* Taille de la version 1 du bloc : les champs v1 ne doivent jamais bouger */
@@ -71,7 +74,8 @@ _Static_assert(__builtin_offsetof(settings_t, timer_tone) == SETTINGS_V1_SIZE, "
 /* La version 2 du bloc garde sa taille : une version antérieure du micrologiciel, remise par un
  * retour en arrière, doit pouvoir le relire */
 _Static_assert(sizeof(settings_t) == 92, "settings_t : taille du bloc v2 modifiée");
-_Static_assert(__builtin_offsetof(settings_t, maj_manual) == 83 && __builtin_offsetof(settings_t, amp_cut) == 88,
+_Static_assert(__builtin_offsetof(settings_t, maj_manual) == 83 && __builtin_offsetof(settings_t, amp_cut) == 88 &&
+                   __builtin_offsetof(settings_t, spk_duo) == 89 && __builtin_offsetof(settings_t, spk_delay) == 90,
                "settings_t : les ajouts ont changé de place");
 
 /* Volume le plus bas qui s'entend, d'après le réglage « ampli coupé sous le volume » : en dessous,

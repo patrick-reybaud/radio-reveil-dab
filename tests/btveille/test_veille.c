@@ -149,7 +149,30 @@ static struct {
     uint32_t exchanges, boots, min_hold, bt_off_cmds, hard_cuts;
     char got[64][BL_MSG_MAX + 1];
     int n_got;
+    /* Enceinte reliée : le modem garde le son de la radio dans un anneau de BL_SPK_RING_FRAMES trames
+     * et le joue à 44,1 kHz */
+    bool spk;
+    uint32_t spk_x1000;        /* trames en attente, en millièmes */
+    TickType_t spk_at;         /* dernier relevé */
+    uint32_t spk_min, spk_max, spk_frames, spk_dry;
+    uint16_t spk_space_told;   /* place libre telle qu'elle sera annoncée au prochain échange */
+    bool phone;                /* un téléphone joue : le modem annonce du son en attente */
 } md = {.bt = true};
+
+/* Le modem a joué depuis le dernier relevé */
+static void md_spk_run(void)
+{
+    uint32_t used = (now_ms - md.spk_at) * 44100u;
+    md.spk_at = now_ms;
+    if (used > md.spk_x1000) {
+        md.spk_dry += used - md.spk_x1000;      /* anneau vide : silence dans l'enceinte */
+        md.spk_x1000 = 0;
+    } else {
+        md.spk_x1000 -= used;
+    }
+    if (md.spk_x1000 / 1000u < md.spk_min)
+        md.spk_min = md.spk_x1000 / 1000u;
+}
 
 static bool md_alive(void) { return !md.held && now_ms - md.since >= BOOT_MS; }
 static void md_event(const char *m) { if (md.n_ev < 8) snprintf(md.ev[md.n_ev++], sizeof md.ev[0], "%s", m); }
@@ -178,12 +201,17 @@ GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *g, uint32_t pin)
     return g == GPIOJ && pin == GPIO_PIN_11 && md_alive() ? GPIO_PIN_RESET : GPIO_PIN_SET;
 }
 
+void TIM8_UP_TIM13_IRQHandler(void);
+void TIM1_CC_IRQHandler(void);
+
 HAL_StatusTypeDef HAL_SPI_TransmitReceive_DMA(SPI_HandleTypeDef *h, const uint8_t *tx, uint8_t *rx, uint16_t n)
 {
     static uint8_t in[BL_PACKET_SIZE];
     md.exchanges++;
     memcpy(in, tx, n);
     memset(rx, 0, n);
+    if (md.spk)
+        vTaskDelay(3);         /* sur le poste un échange prend 2,6 ms à 3125 kHz, plus l'attente de PRÊT */
     if (md_alive() && bl_check(in)) {
         const bl_header_t *c = (const bl_header_t *)in;
         bl_header_t *r = (bl_header_t *)rx;
@@ -196,6 +224,23 @@ HAL_StatusTypeDef HAL_SPI_TransmitReceive_DMA(SPI_HandleTypeDef *h, const uint8_
         r->seq = ++md.seq;
         r->ack = md.last_rx;      /* le paquet en cours n'est pas encore lu quand la réponse part */
         md.last_rx = c->seq;
+        if (md.phone)
+            r->fill = 600;
+        if (md.spk) {
+            /* La place annoncée n'est ni celle de maintenant ni celle d'après ce paquet : le vrai
+             * modem prépare sa réponse dès la fin de l'échange précédent (link.c, build_tx), puis
+             * attend. Elle date donc de là. */
+            r->flags |= BL_FLAG_SPK;
+            r->space = md.spk_space_told;
+            md_spk_run();
+            if (c->flags & BL_FLAG_SPK) {
+                md.spk_x1000 += c->frames * 1000u;
+                md.spk_frames += c->frames;
+                if (md.spk_x1000 / 1000u > md.spk_max)
+                    md.spk_max = md.spk_x1000 / 1000u;
+            }
+            md.spk_space_told = (uint16_t)(BL_SPK_RING_FRAMES - md.spk_x1000 / 1000u);
+        }
         if (md.n_ev) {
             r->msg_len = (uint8_t)strlen(md.ev[0]);
             memcpy(rx + BL_MSG_OFFSET, md.ev[0], r->msg_len);
@@ -216,6 +261,18 @@ HAL_StatusTypeDef HAL_SPI_TransmitReceive_DMA(SPI_HandleTypeDef *h, const uint8_
         }
     }
     HAL_SPI_TxRxCpltCallback(h);
+    /* Le modem se réarme aussitôt et le dit par un front de PRÊT, que la radio capte par un
+     * temporisateur : sans ce front elle attendrait 5 ms avant de regarder le niveau de la ligne */
+    if (md.spk && md_alive()) {
+        if (tim13.DIER & TIM_DIER_CC1IE) {
+            tim13.SR |= TIM_SR_CC1IF;
+            TIM8_UP_TIM13_IRQHandler();
+        }
+        if (tim1.DIER & TIM_DIER_CC2IE) {
+            tim1.SR |= TIM_SR_CC2IF;
+            TIM1_CC_IRQHandler();
+        }
+    }
     return HAL_OK;
 }
 
@@ -248,11 +305,47 @@ void jrnlink_fate(uint8_t seq, bool arrived) {}
 void jrnlink_lost(void) {}
 void btctl_event(const char *m) {}
 void btctl_link(bool up) { ctl_up = up; }
-bool btctl_speaker_on(void) { return false; }
+static bool spk_on;
+bool btctl_speaker_on(void) { return spk_on; }
 void btctl_tick(void) {}
 void btctl_get(btctl_status_t *s) { memset(s, 0, sizeof *s); }
 void btspk_stats(btspk_stats_t *s) { memset(s, 0, sizeof *s); }
-uint32_t btspk_produce(int16_t *d, uint32_t m) { return 0; }
+/* La radio a d'ordinaire 100 ms de son d'avance pour l'enceinte : elle donne ce qu'on lui demande.
+ * `spk_dry` : elle n'en a plus (c'est le cas après le départ, l'avance étant passée chez le modem) et
+ * ne peut donner que ce qu'elle vient de jouer, qui lui arrive par blocs de 10 ms, soit 441 trames. */
+static bool spk_dry;
+static uint32_t spk_have;
+static TickType_t spk_block_at;
+/* Avant chaque demande de son, la liaison dit à la conversion ce qui manque au modem : c'est ce qui
+ * lui fait mettre de côté, au départ, l'avance que le modem prend d'un coup (btspk.h) */
+static uint32_t spk_need_told, spk_need_max, spk_need_calls, spk_produce_calls, spk_unannounced;
+static bool spk_need_fresh;
+void btspk_peer_need(uint32_t frames)
+{
+    spk_need_told = frames;
+    spk_need_fresh = true;
+    spk_need_calls++;
+    if (frames > spk_need_max)
+        spk_need_max = frames;
+}
+uint32_t btspk_produce(int16_t *d, uint32_t m)
+{
+    spk_produce_calls++;
+    if (!spk_need_fresh || m > spk_need_told)
+        spk_unannounced++;
+    spk_need_fresh = false;
+    if (spk_dry) {
+        while ((int32_t)(now_ms - spk_block_at) >= 10) {
+            spk_block_at += 10;
+            spk_have += 441;
+        }
+        if (m > spk_have)
+            m = spk_have;
+        spk_have -= m;
+    }
+    memset(d, 0, m * 4u);
+    return m;
+}
 void btaudio_feed(const int16_t *p, uint32_t f, uint32_t r) {}
 void btaudio_peer_fill(uint32_t f) {}
 void btaudio_stats(btaudio_stats_t *s) { memset(s, 0, sizeof *s); }
@@ -294,8 +387,14 @@ static uint32_t suspend_wait(uint32_t max)
     return now_ms - t0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    /* Heure de départ : la radio compte les millisecondes sur 32 bits, et reste en marche des mois.
+     * Le même essai repasse à un moment où ce compteur a dépassé 2^31 : une échéance jamais remise
+     * à jour redevenait alors « à venir », et la liaison travaillait sans pause. */
+    if (argc > 1)
+        now_ms = (TickType_t)strtoul(argv[1], NULL, 0);
+    printf("heure de départ : %u ms\n", (unsigned)now_ms);
     pthread_mutex_lock(&mx);
     tk[MAIN].ready = true;
     md.min_hold = 0xFFFFFFFFu;
@@ -371,6 +470,66 @@ int main(void)
     CHECK(btlink_suspend());
     vTaskDelay(5000);
     CHECK(btlink_suspend() && !md.held && md.boots == boots && ctl_up);
+
+    printf("8. enceinte Bluetooth : la liaison ne travaille que pour porter du son\n");
+    upd_key[0] = 0;
+    md.spk = spk_on = true;
+    md.spk_x1000 = 0;
+    md.spk_space_told = BL_SPK_RING_FRAMES;
+    md.spk_at = now_ms;
+    spk_need_max = spk_need_calls = spk_produce_calls = spk_unannounced = 0;
+    vTaskDelay(2000);          /* le temps de remplir l'avance du modem */
+    /* la conversion a su que le modem partait à vide, et l'a su avant chaque demande */
+    CHECK(spk_need_max >= 4000 && spk_produce_calls > 100 && spk_need_calls == spk_produce_calls && spk_unannounced == 0);
+    for (int pass = 0; pass < 2; pass++) {
+        /* seconde passe : la radio n'a plus d'avance, le son lui arrive par blocs de 10 ms */
+        spk_dry = pass;
+        spk_have = 0;
+        spk_block_at = now_ms;
+        vTaskDelay(1000);
+        md_spk_run();
+        md.spk_min = 0xFFFFFFFFu;
+        md.spk_max = md.spk_dry = md.spk_frames = 0;
+        ex = md.exchanges;
+        vTaskDelay(20000);
+        md_spk_run();
+        uint32_t per_s = (md.exchanges - ex) / 20, busy = (md.exchanges - ex) * 3u / 200u;
+        printf("   %s : %u échanges par seconde, bus occupé %u %% du temps, avance du modem de %u à %u trames\n",
+               pass ? "radio sans avance" : "radio en avance", per_s, busy, md.spk_min, md.spk_max);
+        /* le son arrive : 44 100 trames par seconde, jamais de silence, jamais de trop-plein */
+        /* (radio en avance : à 240 trames de la cible, pas davantage. Daté de l'instant où il est
+         * lu au lieu de celui où le modem l'a fait, le relevé donnait 350 trames de moins.) */
+        CHECK(md.spk_dry == 0 && md.spk_min >= (pass ? 2048u : 3600u) && md.spk_max <= BL_SPK_RING_FRAMES);
+        CHECK(md.spk_frames >= 20 * 44100u - 500 && md.spk_frames <= 20 * 44100u + 500);
+        /* sans un échange de trop : 184 paquets pleins par seconde suffisent, la boucle sans pause en
+         * faisait 333 (le bus occupé tout le temps) */
+        CHECK(per_s >= 180 && per_s <= (pass ? 230u : 190u));
+    }
+    /* un téléphone joue en même temps : rien ne change pour lui, les échanges s'enchaînent ; il se
+     * tait : une demi-seconde plus tard la liaison ne travaille de nouveau que pour l'enceinte */
+    spk_dry = false;
+    md.phone = true;
+    vTaskDelay(1000);
+    ex = md.exchanges;
+    vTaskDelay(5000);
+    CHECK((md.exchanges - ex) / 5 >= 300);
+    md.phone = false;
+    vTaskDelay(1000);
+    ex = md.exchanges;
+    vTaskDelay(5000);
+    CHECK((md.exchanges - ex) / 5 >= 180 && (md.exchanges - ex) / 5 <= 190);
+    /* une commande n'attend pas la fin d'une pause : elle part au plus tard à l'échange qui suit
+     * celui en cours, soit 6 ms, comme avant */
+    md.n_got = 0;
+    btlink_send("ESSAI");
+    vTaskDelay(7);
+    CHECK(md.n_got == 1 && !strcmp(md.got[0], "ESSAI"));
+    md.spk = spk_on = spk_dry = false;
+    vTaskDelay(1000);
+    /* enceinte arrêtée : retour à la cadence de repos, un échange par 100 ms */
+    ex = md.exchanges;
+    vTaskDelay(5000);
+    CHECK(md.exchanges - ex >= 45 && md.exchanges - ex <= 60);
 
     printf(fails ? "%d échec(s)\n" : "tout est bon\n", fails);
     return fails != 0;

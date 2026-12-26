@@ -341,6 +341,10 @@ static esp_err_t wiring_open(const wiring_t *w)
     gpio_set_pull_mode(w->cs, GPIO_PULLUP_ONLY);
     gpio_set_pull_mode(w->sck, GPIO_PULLDOWN_ONLY);
     gpio_set_pull_mode(w->mosi, GPIO_PULLDOWN_ONLY);
+    /* MISO piloté deux fois moins fort que d'origine (10 mA au lieu de 20) : des fronts plus doux,
+     * qui rayonnent moins dans la bande du DAB+ (voir bus_pins() de la radio). À 3 MHz il reste de
+     * la marge : la radio lit la ligne une demi-période, 160 ns, après le front. */
+    gpio_set_drive_capability(w->miso, GPIO_DRIVE_CAP_1);
     return ESP_OK;
 }
 

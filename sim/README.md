@@ -32,7 +32,8 @@ simulé). Wi-Fi : `settings_wifi`, `wifi` (choix du réseau), `clavier`
 (`SIM_WIFI=aucun`, `ancien`, `relie`, `echec` ou `essai` ; `SIM_WIFI_VITE=1` : la liste des réseaux
 est là tout de suite). Déclarer un bug : `bug` (le clavier du titre ; `SIM_BUG=envoi`, `fait` ou `echec` :
 la fenêtre de suivi, en cours, ticket créé ou refusé ; `SIM_BUG=jeton`, `wifi`, `refus`, `droit` ou `muet` : ce
-qui fait échouer un envoi lancé à la main). Recherche du replay : `replay_find` ; émissions favorites : `replay_favs`.
+qui fait échouer un envoi lancé à la main). Poste et enceinte ensemble : `duo` (la fenêtre ouverte depuis
+l'onglet Bluetooth ; `SIM_BT=speaker` pour voir sa touche sous une enceinte reliée). Recherche du replay : `replay_find` ; émissions favorites : `replay_favs`.
 Radios en ligne : `web` (les favorites), `web_find` (une recherche), `web_top` (les plus écoutées) ;
 `SIM_REPLAY=web`, `web_pause` ou `web_load` : une radio en ligne en écoute sur l'écran `radio`, en
 retard sur le direct, ou en connexion ; `SIM_WEB_FAIL=WIFI` (ou `FILE`, `FORMAT`) : elle ne vient pas ;
