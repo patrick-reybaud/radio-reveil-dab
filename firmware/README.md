@@ -88,7 +88,9 @@ App/bt/              btlink.c (liaison SPI5 avec le modem Bluetooth ESP32, tâch
                      btctl.h, simulée par ../sim/bt_sim.c), wifictl.c (réseau Wi-Fi du modem, réglé sur
                      l'écran : API wifictl.h, simulée par ../sim/wifi_sim.c), fwupdate.c et fw_stage.h (mise à jour sans fil : sauvegarde de la
                      version en place, réception, mise à l'essai ; API fwupdate.h, simulée par ../sim/maj_sim.c),
-                     majauto.c (versions publiées sur GitHub : quand chercher, quand installer) ;
+                     majauto.c (versions publiées sur GitHub : quand chercher, quand installer),
+                     bugctl.c (déclarer un bug : le titre saisi à l'écran part au modem, qui en fait un ticket
+                     GitHub avec le journal ; API bugctl.h, simulée par ../sim/bug_sim.c ; essai : make -C ../tests/bug) ;
                      étude : ../docs/BLUETOOTH_ESP32.md
 App/replay/          émissions en replay : rpcat.c (catalogue, partagé avec le simulateur), rpplayer.c (MP3,
                      minimp3), rpchan.c (réception des données du modem) ; API replay.h ; étude : ../docs/REPLAY_WIFI.md

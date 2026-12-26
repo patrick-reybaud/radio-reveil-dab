@@ -14,12 +14,17 @@ idf.py -B "$B" -D SDKCONFIG="$B/sdkconfig" build > "$J" 2>&1 || { grep -E "error
 (cd "$B" && python -m esptool --chip esp32 merge_bin --fill-flash-size 4MB -o flash.bin @flash_args > /dev/null)
 C="$B/console.log"
 : > "$C"
+# Faux GitHub, pour la déclaration d'un bug : il garde chaque requête reçue dans $B/github
+GH="$B/github"
+rm -rf "$GH"
+python3 faux_github.py 8077 "$GH" > "$B/github.log" 2>&1 &
+GPID=$!
 [ -n "$SANS_EXT" ] && EXT="" || EXT="-m 4M"
 "$Q" -nographic -machine esp32 $EXT -drive file="$B/flash.bin",if=mtd,format=raw \
     -nic user,model=open_eth,hostfwd=tcp:127.0.0.1:$PORT-:80 \
     -global driver=timer.esp32.timg,property=wdt_disable,value=true -serial file:"$C" -monitor none &
 QPID=$!
-trap 'kill $QPID 2>/dev/null' EXIT
+trap 'kill $QPID $GPID 2>/dev/null' EXIT
 for i in $(seq 1 60); do grep -q "^PRÊT" "$C" && break; sleep 1; done
 grep -q "^PRÊT" "$C" || { echo "ÉCHEC : le banc n'a pas démarré"; tail -20 "$C"; exit 1; }
 
@@ -150,6 +155,133 @@ attendu 200 "banc: " "radio muette : les traces du module restent lisibles" -- -
 attendu 200 "enregistrée" "(la radio revient)" -- -H "$T" --data "radio-revient-1" "$A/rpkey"
 attendu 200 '"poste":{"version":"0.15.0"' "radio revenue : état complet" -- -H "$T" "$A/etat"
 attendu 200 "effacée" "(clé effacée)" -- -H "$T" -X POST "$A/rpkey"
+
+# ---- Déclaration d'un bug (module 0.15.0) : le vrai envoi (bug.c, bugcat.c) vers le faux GitHub. La
+# radio simulée déclare le bug quand elle reçoit la clé « bug-du-banc ».
+# evenement <motif> <n> <ce qu'on vérifie> : la console doit montrer <motif> une n-ième fois, en une minute au plus
+evenement() {
+    for i in $(seq 1 60); do
+        [ "$(grep -c -- "$1" "$C")" -ge "$2" ] && { echo "BON    $3"; return 0; }
+        sleep 1
+    done
+    echo "ÉCHEC  $3 : « $1 » attendu $2 fois dans la console, vu $(grep -c -- "$1" "$C")"; grep "BUG" "$C" | tail -4
+    fails=$((fails + 1))
+}
+# jeton <jeton> <état attendu dans /status> <ce qu'on vérifie>
+jeton() {
+    attendu 200 "enregistré" "jeton « $1 » déposé" -- -H "$T" --data "$1" "$A/ghjeton"
+    for i in $(seq 1 30); do
+        curl -s -m 10 -H "$H" "$A/status" | grep -q "\"gh\":\"$2\"" && { echo "BON    $3"; return 0; }
+        sleep 1
+    done
+    echo "ÉCHEC  $3 : $(curl -s -m 10 -H "$H" "$A/status" | sed 's/.*"gh":"\([^"]*\)".*/\1/')"; fails=$((fails + 1))
+}
+declarer() { curl -s -m 20 -H "$H" -H "$T" --data "bug-du-banc" "$A/rpkey" > /dev/null; }
+[ -n "$SANS_EXT" ] && MESSAGES=1 || MESSAGES=4
+attendu 200 '"gh":"absent","depot":"patrick-reybaud/radio-reveil-dab","ticket":0' "bug : ni jeton ni ticket au départ" -- "$A/status"
+attendu 403 "refusée" "jeton sans l'en-tête de la page : refusé" -- --data "github_pat_bon_0123456789abcdef" "$A/ghjeton"
+attendu 400 "pas un jeton" "jeton mal formé" -- -H "$T" --data "trop court" "$A/ghjeton"
+attendu 400 "pas un jeton" "jeton avec un signe interdit" -- -H "$T" --data "github_pat_bon-0123456789abcdef" "$A/ghjeton"
+declarer
+evenement "radio ← BUG ERR JETON" 1 "bug sans jeton : refusé, avec la cause"
+jeton "github_pat_bon_0123456789abcdefghijABCDEFGHIJ" "enregistré, accepté par GitHub" "jeton bon : GitHub l'accepte, sans qu'un ticket soit créé"
+[ "$(ls "$GH"/*.json 2>/dev/null | wc -l | tr -d ' ')" = 1 ] && [ "$(cat "$GH/001.json")" = "{}" ] && echo "BON    vérification du jeton : un ticket sans titre, que GitHub refuse" || { echo "ÉCHEC  vérification du jeton : requête inattendue"; fails=$((fails + 1)); }
+grep -q "github_pat_[a-z]*_0123" "$C" && { echo "ÉCHEC  le jeton est écrit dans les traces"; fails=$((fails + 1)); } || echo "BON    le jeton n'est pas écrit dans les traces"
+declarer
+evenement "radio ← BUG DONE 1 $MESSAGES" 1 "bug déclaré : ticket n° 1, $MESSAGES message(s)"
+python3 - "$GH" "$MESSAGES" <<'PY' && echo "BON    ticket relu : titre, étiquettes, état, jeton en en-tête, journal entier et dans l'ordre" || { echo "ÉCHEC  ticket reçu par GitHub différent de l'attendu"; fails=$((fails + 1)); }
+import json, re, sys, glob, os
+d, messages = sys.argv[1], int(sys.argv[2])
+def req(n):
+    return json.load(open(os.path.join(d, "%03d.meta" % n))), json.load(open(os.path.join(d, "%03d.json" % n), encoding="utf-8"))
+def ligne(seq, n):
+    t = "2026-12-25 14:00:00.000 %s %s banc: bloc %d ligne %05d " % ("R" if n % 3 else "M", "IWE"[n % 7 % 3], seq, n)
+    return (t + "." * (63 - len(t)) + "\n").encode()
+def bloc(seq, taille):
+    b = bytearray(b"".join(ligne(seq, n) for n in range(taille // 64 + 1))[:taille])
+    return bytes(x if p % 4096 not in (100, 101) else 0xFF for p, x in enumerate(b))
+brut = bloc(7, 131056) + bloc(8, 131056) + bloc(9, 40000)
+ok = True
+def controle(vrai, quoi):
+    global ok
+    if not vrai:
+        ok = False
+        print("   " + quoi)
+m, t = req(2)                    # 001 : la vérification du jeton
+controle(m["chemin"] == "/repos/essai/poste/issues" and m["code"] == 201, "ticket : chemin ou réponse (%s, %s)" % (m["chemin"], m["code"]))
+e = {k.lower(): v for k, v in m["entetes"].items()}
+controle(e.get("authorization") == "Bearer github_pat_bon_0123456789abcdefghijABCDEFGHIJ", "ticket : jeton en en-tête")
+controle(e.get("accept") == "application/vnd.github+json" and e.get("user-agent") == "radio-reveil" and e.get("content-type") == "application/json"
+         and e.get("x-github-api-version") == "2022-11-28", "ticket : en-têtes (%s)" % e)
+controle(t["title"] == 'Le réveil n\'a pas sonné : écran noir, « essai » et \\ "guillemets" (2)', "ticket : titre (%r)" % t["title"])
+controle(t["labels"] == ["bug", "poste"], "ticket : étiquettes")
+c = t["body"]
+controle(c.startswith("<!-- bug déclaré depuis le poste -->\n"), "ticket : marque en tête")
+for mot in ("- Radio : 0.15.0\n", "- Écoute : FRANCE INTER\n", "- Téléphone : aucun\n", "- Enceinte : reliée\n", "- Dernier démarrage : ",
+            "- Bluetooth : allumé\n"):
+    controle(mot in c, "ticket : « %s » manque" % mot.strip())
+controle(re.search(r"### Module\n- Version : \d+\.\d+\.\d+\n", c), "ticket : version du module")
+controle('du salon' not in c, "ticket : le nom de l'enceinte y est")
+journaux = []
+for n in range(2, 2 + messages):
+    m, x = req(n)
+    controle(m["code"] == 201 and len(x["body"].encode()) <= 65536, "message %d : code %s, %d octets" % (n - 1, m["code"], len(x["body"].encode())))
+    if n > 2:
+        controle(m["chemin"] == "/repos/essai/poste/issues/1/comments", "commentaire : chemin %s" % m["chemin"])
+        controle(x["body"].startswith("**Journal du poste, suite %d sur %d**" % (n - 2, messages - 1)), "commentaire %d : en-tête" % (n - 2))
+    journaux.append(re.findall(r"```text\n(.*?)```\n", x["body"], re.S)[0])
+lu = "".join(reversed(journaux))
+# ce que le module devait prendre : les 56 derniers Ko puis 60 Ko par commentaire, ou 8 Ko sans mémoire externe
+tailles = [56000, 60000, 60000, 60000] if messages == 4 else [8000]
+debut = len(brut) - sum(tailles)
+premier = brut.index(b"\n", debut - 2) + 1
+voulu = "".join(l.rstrip(" ") + "\n" for l in brut[premier:].replace(b"\xff", b"").decode().split("\n") if l)
+if lu != voulu:
+    a, b = lu.split("\n"), voulu.split("\n")
+    i = next((i for i, (p, q) in enumerate(zip(a, b)) if p != q), min(len(a), len(b)))
+    controle(False, "journal : %d lignes lues, %d attendues ; première différence ligne %d : %r / %r" % (len(a), len(b), i, a[i:i + 1], b[i:i + 1]))
+controle(not glob.glob(os.path.join(d, "%03d.json" % (2 + messages))), "une requête de trop")
+sys.exit(0 if ok else 1)
+PY
+attendu 200 '"ticket":1' "le numéro du ticket est gardé pour la page" -- "$A/status"
+# Le même titre redemandé aussitôt (la radio n'a pas reçu l'issue) : le même ticket, pas un second
+curl -s -m 20 -H "$H" -H "$T" --data "bug-encore-1" "$A/rpkey" > /dev/null
+evenement "radio ← BUG DONE 1 $MESSAGES" 2 "même titre redemandé : le numéro déjà donné est rendu"
+[ "$(ls "$GH"/*.json | wc -l | tr -d ' ')" = $((1 + MESSAGES)) ] && echo "BON    même titre redemandé : GitHub n'a rien reçu de plus" || { echo "ÉCHEC  même titre redemandé : un second ticket est parti"; fails=$((fails + 1)); }
+grep -q "radio ← BUG DONE 1 $MESSAGES [0-9a-f]\{4\}" "$C" && echo "BON    l'issue porte le CRC du titre" || { echo "ÉCHEC  l'issue ne porte pas le CRC du titre"; fails=$((fails + 1)); }
+# Radio sans journal (mémoire externe muette) : le ticket part avec les traces du module
+curl -s -m 20 -H "$H" -H "$T" --data "journal-absent-1" "$A/rpkey" > /dev/null
+declarer
+evenement "radio ← BUG DONE 2 1" 1 "radio sans journal : ticket n° 2, un seul message"
+N=$(ls "$GH"/*.json | wc -l | tr -d ' ')
+python3 -c "
+import json,sys
+b=json.load(open(sys.argv[1],encoding='utf-8'))['body']
+sys.exit(0 if 'pas rendu son journal (sa mémoire externe ne répond pas)' in b and 'banc: banc de la page de configuration' in b and 'bug: ticket n° 1 créé' in b else 1)" "$GH/$(printf %03d "$N").json" \
+    && echo "BON    radio sans journal : dit dans le ticket, avec les traces du module" || { echo "ÉCHEC  radio sans journal : ticket inattendu"; fails=$((fails + 1)); }
+curl -s -m 20 -H "$H" -H "$T" --data "journal-revient-1" "$A/rpkey" > /dev/null
+# Ce que GitHub peut répondre de travers
+jeton "github_pat_refus_0123456789abcdef" "enregistré, mais refusé par GitHub" "jeton faux : GitHub le refuse, la page le dit"
+declarer
+evenement "radio ← BUG ERR REFUS" 1 "bug avec un jeton refusé : la cause va à la radio"
+jeton "github_pat_droit_0123456789abcdef" "enregistré, mais sans le droit de créer un ticket" "jeton sans la permission : la page le dit"
+declarer
+evenement "radio ← BUG ERR DROIT" 1 "bug avec un jeton sans permission : la cause va à la radio"
+jeton "github_pat_erreur_0123456789abcdef" "enregistré, non vérifié (GitHub injoignable)" "GitHub en panne : jeton non vérifié"
+declarer
+evenement "radio ← BUG ERR GITHUB 500" 1 "GitHub en panne : la réponse va à la radio"
+jeton "github_pat_limite_0123456789abcdef" "enregistré, mais sans le droit de créer un ticket" "(jeton pour l'essai suivant)"
+declarer
+evenement "radio ← BUG ERR GITHUB 403" 1 "trop de demandes à GitHub : ce n'est pas le jeton qui est mis en cause"
+kill $GPID 2>/dev/null; sleep 1
+jeton "github_pat_bon_0123456789abcdefghijABCDEFGHIJ" "enregistré, non vérifié (GitHub injoignable)" "GitHub injoignable : jeton non vérifié"
+declarer
+evenement "radio ← BUG ERR NET" 1 "GitHub injoignable : la cause va à la radio"
+attendu 200 "Jeton GitHub effacé" "jeton effacé" -- -H "$T" -X POST "$A/ghjeton"
+attendu 200 '"gh":"absent"' "il n'y est plus" -- "$A/status"
+attendu 200 "effacée" "(clé effacée)" -- -H "$T" -X POST "$A/rpkey"
+marge=$(grep "^tâche maj" "$C" | tail -1 | sed 's/[^0-9]*\([0-9]*\).*/\1/')
+[ "${marge:-0}" -ge 1500 ] && echo "BON    pile de la tâche qui parle à GitHub : $marge octets de marge" || { echo "ÉCHEC  pile de la tâche qui parle à GitHub : ${marge:-?} octets de marge"; fails=$((fails + 1)); }
 
 sleep 2
 bilan=$(grep "^bilan" "$C" | tail -1)

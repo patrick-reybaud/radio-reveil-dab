@@ -30,7 +30,7 @@ static uint32_t t0;
 #define PUB_MODULE "0.98.0"
 static enum { M_NONE, M_CHECK, M_MODULE, M_REBOOT, M_PROOF, M_RADIO, M_SAVE, M_INSTALL } job;
 static uint32_t job_t0;
-static char module_version[12] = "0.8.0", was[12];
+static char module_version[12] = "0.15.0", was[12];
 static bool module_up, module_new, module_refused;
 
 static const char *gh(void)

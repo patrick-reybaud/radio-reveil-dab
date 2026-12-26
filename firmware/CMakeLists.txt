@@ -148,6 +148,7 @@ set(APP_SRC
   ${APP}/bt/btaudio.c
   ${APP}/bt/btctl.c
   ${APP}/bt/wifictl.c
+  ${APP}/bt/bugctl.c
   ${APP}/bt/btspk.c
   ${APP}/bt/resample.c
   ${APP}/replay/rpchan.c

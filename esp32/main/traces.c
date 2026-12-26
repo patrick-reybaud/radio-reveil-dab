@@ -130,11 +130,13 @@ static int hook(const char *fmt, va_list ap)
 }
 
 static SemaphoreHandle_t reply_sem;
+static SemaphoreHandle_t ask_lock;   /* une demande à la radio à la fois */
 
 void traces_init(void)
 {
     bool kept;
     reply_sem = xSemaphoreCreateBinary();
+    ask_lock = xSemaphoreCreateMutex();
     ring = memoire_garde(sizeof *ring, &kept);
     if (ring) {
         if (!kept)
@@ -198,8 +200,9 @@ size_t traces_module_read(uint32_t *pos, char *buf, size_t n)
 
 /* ---------------------------------------------------------------- demandes à la radio */
 
-/* Une demande à la fois, faite par la tâche du serveur web. Les réponses arrivent par la tâche des
- * commandes (traces_command) et, pour les octets du journal, par celle de la liaison (traces_rx). */
+/* Une demande à la fois : la page (tâche du serveur web) en fait, la déclaration d'un bug (bug.c)
+ * aussi, d'où le verrou des trois fonctions à la fin de ce fichier. Les réponses arrivent par la tâche
+ * des commandes (traces_command) et, pour les octets du journal, par celle de la liaison (traces_rx). */
 static jrncat_state_t state;
 static volatile bool state_on, state_got;
 static uint32_t block_cap;
@@ -251,7 +254,7 @@ bool traces_command(const char *cmd)
     return false;
 }
 
-traces_result_t traces_journal_state(jrncat_state_t *s)
+static traces_result_t journal_state_once(jrncat_state_t *s)
 {
     memset(s, 0, sizeof *s);
     if (!link_is_up())
@@ -275,7 +278,7 @@ uint32_t traces_block_cap(void)
     return block_cap;
 }
 
-traces_result_t traces_piece(uint32_t seq, uint32_t off, uint8_t *buf, uint32_t cap, jrncat_piece_t *out)
+static traces_result_t piece_once(uint32_t seq, uint32_t off, uint8_t *buf, uint32_t cap, jrncat_piece_t *out)
 {
     memset(out, 0, sizeof *out);
     if (!link_is_up())
@@ -311,7 +314,7 @@ traces_result_t traces_piece(uint32_t seq, uint32_t off, uint8_t *buf, uint32_t 
     return !done || out->broken ? TRACES_SILENT : out->err ? TRACES_ABSENT : TRACES_OK;
 }
 
-bool traces_etat(char *json, size_t size)
+static bool etat_once(char *json, size_t size)
 {
     if (!link_is_up())
         return false;
@@ -334,5 +337,43 @@ bool traces_etat(char *json, size_t size)
     bool ok = etat->done && etat->len < size;
     if (ok)
         memcpy(json, etat->json, etat->len + 1);
+    return ok;
+}
+
+/* ---------------------------------------------------------------- une demande à la fois */
+
+static void ask_take(void)
+{
+    if (ask_lock)
+        xSemaphoreTake(ask_lock, portMAX_DELAY);
+}
+
+static void ask_give(void)
+{
+    if (ask_lock)
+        xSemaphoreGive(ask_lock);
+}
+
+traces_result_t traces_journal_state(jrncat_state_t *s)
+{
+    ask_take();
+    traces_result_t r = journal_state_once(s);
+    ask_give();
+    return r;
+}
+
+traces_result_t traces_piece(uint32_t seq, uint32_t off, uint8_t *buf, uint32_t cap, jrncat_piece_t *out)
+{
+    ask_take();
+    traces_result_t r = piece_once(seq, off, buf, cap, out);
+    ask_give();
+    return r;
+}
+
+bool traces_etat(char *json, size_t size)
+{
+    ask_take();
+    bool ok = etat_once(json, size);
+    ask_give();
     return ok;
 }

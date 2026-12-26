@@ -30,7 +30,9 @@ la 0.7.0, avec son point d'accès). Mises à jour par GitHub :
 `github` (`SIM_GITHUB=nouvelle`, `module`, `echec`, `refus` ou `ancien` : ce que répond le module
 simulé). Wi-Fi : `settings_wifi`, `wifi` (choix du réseau), `clavier`
 (`SIM_WIFI=aucun`, `ancien`, `relie`, `echec` ou `essai` ; `SIM_WIFI_VITE=1` : la liste des réseaux
-est là tout de suite). Recherche du replay : `replay_find` ; émissions favorites : `replay_favs`.
+est là tout de suite). Déclarer un bug : `bug` (le clavier du titre ; `SIM_BUG=envoi`, `fait` ou `echec` :
+la fenêtre de suivi, en cours, ticket créé ou refusé ; `SIM_BUG=jeton`, `wifi`, `refus`, `droit` ou `muet` : ce
+qui fait échouer un envoi lancé à la main). Recherche du replay : `replay_find` ; émissions favorites : `replay_favs`.
 Radios en ligne : `web` (les favorites), `web_find` (une recherche), `web_top` (les plus écoutées) ;
 `SIM_REPLAY=web`, `web_pause` ou `web_load` : une radio en ligne en écoute sur l'écran `radio`, en
 retard sur le direct, ou en connexion ; `SIM_WEB_FAIL=WIFI` (ou `FILE`, `FORMAT`) : elle ne vient pas ;
@@ -62,6 +64,7 @@ sont gardés dans `~/.radio-reveil-sim/` (ou `$RADIO_SIM_DIR`).
 | `radio_sim.c` | API `radio.h` simulée : démarrage, accord, DLS, diaporama, différé, scan ; son de la radio par le moteur d'effets |
 | `bt_sim.c` | API `btctl.h` simulée : `SIM_BT=phone` (téléphone qui joue), `SIM_BT=speaker` (enceinte reliée), `SIM_BT=both` (les deux) ou `SIM_BT=echec` (enceinte gardée qu'on n'a pas pu joindre ; `SIM_BT_CAUSE=04`, `67`, `A3`, `F1`… : la cause) ; la recherche fait apparaître quatre appareils un à un |
 | `replay_sim.c` | faux modem pour le catalogue du replay (`App/replay/rpcat.c`, le vrai), recherche par mots comprise, et lecteur simulé ; `SIM_REPLAY_FAIL=WIFI` fait échouer les listes. Il tient aussi l'annuaire des radios en ligne (`App/replay/wrcat.c`, le vrai, face à une vingtaine de stations) et l'écoute d'un direct |
+| `bug_sim.c` | API `bugctl.h` simulée : un bug déclaré devient le ticket n° 42 en six secondes, ou échoue selon `SIM_BUG` |
 | `wifi_sim.c` | API `wifictl.h` simulée : six réseaux apparaissent un à un ; une connexion aboutit en 3 s, sauf avec le mot de passe « mauvais123 » (refusé) |
 | `clock_sim.c` | heure du Mac + réglage manuel |
 | `platform_sim.c` | temps, éclairage, journal de la basse consommation et du réveil RTC |

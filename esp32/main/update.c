@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "bt.h"
+#include "bug.h"
 #include "btlink_proto.h"
 #include "board.h"
 #include "esp_app_desc.h"
@@ -170,7 +171,7 @@ static esp_err_t page_get(httpd_req_t *req)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char json[680], ssid[33], msg[sizeof prog.msg];
+    char json[900], ssid[33], msg[sizeof prog.msg];
     web_used();
     /* La page envoie la clé dès qu'elle la connaît : c'est cette requête qui confirme une version à
      * l'essai. Sans clé, l'état reste lisible. */
@@ -185,8 +186,9 @@ static esp_err_t status_get(httpd_req_t *req)
         if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20)
             *p = ' ';
     snprintf(json, sizeof json,
-             "{\"modem\":\"%s\",\"codec\":\"%s\",\"rf\":\"%s\",\"maj\":%s,\"essai\":%s,\"cle\":%s,\"lien\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"quoi\":\"%s\",\"fait\":%lu,\"total\":%lu,\"msg\":\"%s\"}",
-             esp_app_get_description()->version, board_codec_state(), replay_key_text(), on ? "true" : "false",
+             "{\"modem\":\"%s\",\"codec\":\"%s\",\"rf\":\"%s\",\"gh\":\"%s\",\"depot\":\"" BUG_DEPOT "\",\"ticket\":%lu,\"maj\":%s,\"essai\":%s,\"cle\":%s,\"lien\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"quoi\":\"%s\",\"fait\":%lu,\"total\":%lu,\"msg\":\"%s\"}",
+             esp_app_get_description()->version, board_codec_state(), replay_key_text(), bug_token_text(),
+             (unsigned long)bug_last_number(), on ? "true" : "false",
              was_trial ? "true" : "false", with_key ? "true" : "false", link_is_up() ? "true" : "false", ssid, net_ip(),
              prog.what, (unsigned long)(prog.what[0] == 'm' ? prog.done : link_file_done()), (unsigned long)prog.total, msg);
     httpd_resp_set_type(req, "application/json");
@@ -459,7 +461,8 @@ static const char *install_sound(httpd_req_t *req, const char *name, size_t *tak
 
 bool update_installing(void)
 {
-    return installing;
+    /* … ou un ticket part vers GitHub (bug.c) : le Wi-Fi ne doit pas être coupé non plus */
+    return installing || bug_busy();
 }
 
 void update_restart(void)
@@ -543,6 +546,43 @@ static esp_err_t rpkey_post(httpd_req_t *req)
         return reply(req, "500 Internal Server Error", "Enregistrement impossible.");
     replay_key_check();
     return reply(req, "200 OK", "Clé Radio France enregistrée. Vérification en cours : son état s'affiche ci-dessus.");
+}
+
+/* Jeton d'accès GitHub, avec lequel le poste déclare un bug (bug.h), collé dans la page : le corps de
+ * la requête est le jeton, rien d'autre. Un corps vide l'efface. Comme la clé Radio France, il n'est
+ * jamais rendu ni écrit dans les traces, et se dépose sans la clé de la session : from_our_page(). */
+static esp_err_t ghjeton_post(httpd_req_t *req)
+{
+    web_used();
+    if (!from_our_page(req))
+        return reply(req, "403 Forbidden", "Requête refusée : ouvrez la page par l'adresse affichée sur le poste.");
+    char body[280] = "";
+    if (req->content_len >= sizeof body || !recv_full(req, (uint8_t *)body, req->content_len))
+        return reply(req, "400 Bad Request", "Jeton illisible ou trop long.");
+    char *k = body, *end = body + strlen(body);
+    while (*k && isspace((unsigned char)*k))
+        k++;
+    while (end > k && isspace((unsigned char)end[-1]))
+        *--end = 0;
+    if (!*k)
+        return bug_token_set("") ? reply(req, "200 OK", "Jeton GitHub effacé.")
+                                 : reply(req, "500 Internal Server Error", "Effacement impossible.");
+    size_t n = strlen(k);
+    bool ok = n >= 20 && n <= 255;
+    for (const char *p = k; *p && ok; p++)
+        ok = isalnum((unsigned char)*p) || *p == '_';
+    if (ok)
+        ok = bug_token_set(k);
+    else
+        n = 0;
+    memset(body, 0, sizeof body);    /* le jeton ne reste pas sur la pile du serveur */
+    if (!n)
+        return reply(req, "400 Bad Request", "Ce n'est pas un jeton GitHub : 20 à 255 lettres, chiffres ou tirets bas, "
+                                             "comme « github_pat_… ».");
+    if (!ok)
+        return reply(req, "500 Internal Server Error", "Enregistrement impossible.");
+    bug_token_check();
+    return reply(req, "200 OK", "Jeton GitHub enregistré. Vérification en cours : son état s'affiche ci-dessus.");
 }
 
 /* Liste des sons du poste, pour la page */
@@ -763,6 +803,7 @@ static bool server_start(void)
         {.uri = "/esp32", .method = HTTP_POST, .handler = esp32_post},
         {.uri = "/radio", .method = HTTP_POST, .handler = radio_post},
         {.uri = "/rpkey", .method = HTTP_POST, .handler = rpkey_post},
+        {.uri = "/ghjeton", .method = HTTP_POST, .handler = ghjeton_post},
         {.uri = "/sons", .method = HTTP_GET, .handler = sons_get},
         {.uri = "/son", .method = HTTP_POST, .handler = son_post},
         {.uri = "/son/suppr", .method = HTTP_POST, .handler = son_del_post},

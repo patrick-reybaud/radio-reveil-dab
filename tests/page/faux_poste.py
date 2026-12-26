@@ -4,7 +4,7 @@
     python3 tests/page/faux_poste.py [port]         # puis ouvrir http://127.0.0.1:8075/
 
 Il sert la vraie page et répond comme le module (esp32/main/update.c) : état, liste des sons, dépôt
-d'un MP3, suppression, clé Radio France, refus des micrologiciels hors mode mise à jour, état détaillé
+d'un MP3, suppression, clé Radio France, jeton GitHub, refus des micrologiciels hors mode mise à jour, état détaillé
 (« /etat »), journal du poste par blocs (« /journal ») et traces en mémoire du module
 (« /journal/module »). Les mêmes contrôles : en-tête « X-Tuner », adresse demandée en chiffres,
 taille, nom déjà pris, emplacements, trois trames MP3 de suite. Les fichiers ne sont gardés qu'en
@@ -31,7 +31,8 @@ Variables :
     FAUX_RYTHME      secondes entre deux lignes nouvelles (1.5 ; 0 : aucune)
 
 Pour changer d'état sans relancer : « POST /faux?muet=1 », « ?ancien=1 », « ?maj=1 », « ?essai=1 »
-(0 pour revenir), « ?ligne=<texte> » ajoute une ligne d'erreur de la radio au journal.
+(0 pour revenir), « ?ligne=<texte> » ajoute une ligne d'erreur de la radio au journal, « ?ticket=<n> » fait
+comme si le poste venait de créer le ticket n° <n>. Un jeton qui contient « refus » ou « droit » est mal reçu.
 """
 import json
 import os
@@ -61,6 +62,7 @@ etat = {"maj": bool(os.environ.get("FAUX_MAJ")), "ancien": bool(os.environ.get("
         "muet": bool(os.environ.get("FAUX_MUET")), "essai": False}
 sons = {}           # emplacement -> (nom, contenu)
 rf = {"cle": ""}
+gh = {"jeton": "", "ticket": 0}     # jeton GitHub et dernier ticket (module 0.15.0)
 trace = []
 T0 = time.time()
 
@@ -311,6 +313,8 @@ class Poste(BaseHTTPRequestHandler):
                         etat[k] = q[k][0] not in ("0", "")
                 if "ligne" in q:
                     ecrire(ligne_radio(datetime.now(), "R", "E", "essai", q["ligne"][0]))
+                if "ticket" in q:
+                    gh["ticket"] = int(q["ticket"][0])
             self.repondre(200, json.dumps(etat), "application/json")
             return
         self.un_seul(self.servir_post)
@@ -326,8 +330,13 @@ class Poste(BaseHTTPRequestHandler):
                 self.repondre(200, f.read(), "text/html; charset=utf-8")
         elif chemin == "/status":
             cle = "absente" if not rf["cle"] else "enregistrée, acceptée par Radio France"
+            # comme le faux GitHub du banc : le jeton décide de ce que « GitHub » en dit
+            j = gh["jeton"]
+            jeton = ("absent" if not j else "enregistré, mais refusé par GitHub" if "refus" in j
+                     else "enregistré, mais sans le droit de créer un ticket" if "droit" in j else "enregistré, accepté par GitHub")
             self.repondre(200, json.dumps({
-                "modem": "0.14.0", "codec": "en sommeil", "rf": cle, "maj": etat["maj"], "essai": etat["essai"],
+                "modem": "0.15.0", "codec": "en sommeil", "rf": cle, "gh": jeton, "depot": "patrick-reybaud/radio-reveil-dab",
+                "ticket": gh["ticket"], "maj": etat["maj"], "essai": etat["essai"],
                 "cle": self.headers.get("X-Update-Key") == CLE, "lien": not etat["muet"], "ssid": "Maison",
                 "ip": "127.0.0.1", "quoi": "", "fait": 0, "total": 0, "msg": ""}), "application/json")
         elif chemin == "/sons":
@@ -440,6 +449,14 @@ class Poste(BaseHTTPRequestHandler):
             rf["cle"] = k
             self.repondre(200, "Clé Radio France enregistrée. Vérification en cours : son état s'affiche ci-dessus."
                           if k else "Clé Radio France effacée.")
+        elif u.path == "/ghjeton":
+            k = self.lire(False).decode().strip()
+            if k and not re.fullmatch(r"[A-Za-z0-9_]{20,255}", k):
+                self.repondre(400, "Ce n'est pas un jeton GitHub : 20 à 255 lettres, chiffres ou tirets bas, comme « github_pat_… ».")
+                return
+            gh["jeton"] = k
+            self.repondre(200, "Jeton GitHub enregistré. Vérification en cours : son état s'affiche ci-dessus."
+                          if k else "Jeton GitHub effacé.")
         elif u.path == "/son":
             nom = nettoyer(q.get("nom", [""])[0])
             taille = int(self.headers.get("Content-Length", "0"))

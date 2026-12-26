@@ -29,3 +29,9 @@ bool majnet_command(const char *cmd);
  * version saura recevoir la suivante : update_proved() est appelée. Sans effet si une demande est en
  * cours. */
 void majnet_prove(void);
+
+/* Exécute `fn(arg)` dans la tâche des mises à jour, dont la pile porte une connexion chiffrée à GitHub :
+ * la déclaration d'un bug s'en sert (bug.c) plutôt que d'en créer une autre, la mémoire interne est
+ * comptée. Une seule demande à la fois, recherche de mise à jour comprise : false si la tâche est
+ * prise, ou ne peut pas être créée ; `fn` n'est alors pas appelée. */
+bool majnet_run(void (*fn)(void *arg), void *arg);

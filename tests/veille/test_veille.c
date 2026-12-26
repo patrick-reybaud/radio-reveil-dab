@@ -184,6 +184,8 @@ void fwupdate_mode(bool on) { if (!on) { upd_key[0] = 0; mode_off_calls++; } }
 static bool gh_hold;                  /* recherche ou installation d'une version publiée sur GitHub */
 static int gh_cancels;
 bool majauto_hold(void) { return gh_hold; }
+static bool bug_hold;                 /* un bug est en cours de déclaration (bt/bugctl.c) */
+bool bugctl_hold(void) { return bug_hold; }
 void majauto_cancel(void) { gh_cancels += gh_hold; gh_hold = false; }
 void i2c_bus_check(void) { rcc.APB4ENR |= RCC_APB4ENR_RTCAPBEN | RCC_APB4ENR_I2C4EN; }
 void input_ignore_press(void) { ignore_calls++; }
@@ -213,7 +215,7 @@ static void reset(void)
     lp_wanted = bt_playing = upd_busy = son_rx = button = apb4_cut = false;
     wut_ok = true;
     upd_key[0] = 0;
-    gh_hold = false;
+    gh_hold = bug_hold = false;
     gh_cancels = 0;
     radio = RADIO_OFF;
     alarm_utc = 0;
@@ -334,6 +336,16 @@ int main(int argc, char **argv)
     upd_key[0] = 0;
     loop(40);
     CHECK(stops >= 1);
+
+    title("bug en cours de déclaration : ni veille ni module coupé avant que le ticket soit parti");
+    reset();
+    bug_hold = true;
+    ask_sleep();
+    loop(100);
+    CHECK(stops == 0 && modem);
+    bug_hold = false;
+    loop(40);
+    CHECK(stops >= 1 && !modem);
 
     title("recherche d'une nouvelle version en veille : le module se rallume, le son non, puis tout se rendort");
     reset();

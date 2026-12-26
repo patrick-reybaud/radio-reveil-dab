@@ -16,6 +16,7 @@
 #include "audio.h"
 #include "board.h"
 #include "bt.h"
+#include "bug.h"
 #include "btlink_proto.h"
 #include "esp_app_desc.h"
 #include "esp_attr.h"
@@ -131,7 +132,7 @@ void app_main(void)
         if (!strcmp(cmd, "HELLO"))
             link_hello();
         else if (update_command(cmd) || update_sons_command(cmd) || majnet_command(cmd) || replay_command(cmd) ||
-                 wifi_command(cmd))
+                 wifi_command(cmd) || bug_command(cmd))
             ;
         else if (!bt_allowed && !strcmp(cmd, "BT ON"))
             link_event(nvs ? "ERR BT arrets repetes" : "ERR NVS");

@@ -65,6 +65,10 @@ main/chan.c    canaux de données sans perte vers la radio (listes, MP3)
 main/update.c  mode mise à jour : Wi-Fi, serveur web, écriture de la nouvelle version, relais vers la radio
 main/majnet.c  mise à jour depuis GitHub : lit la dernière version publiée et en télécharge les fichiers
 main/majfiche.c  sa fiche signée : lecture, contrôle de la signature (clé publique : maj_cle.pem)
+main/bug.c     déclarer un bug : le titre vient de la radio, le module en fait un ticket GitHub avec l'état et
+               le journal du poste ; jeton d'accès gardé en NVS (bug.h)
+main/bugcat.c  sa logique : assemblage du titre, texte du ticket (JSON), choix et masquage des lignes du
+               journal (code portable, essayé sur Mac : make -C ../tests/bug)
 main/trial.c   mise à l'essai d'une version reçue (logique seule, essayée sur Mac : make -C ../tests/modem)
 main/board.c   organes de la carte que le modem n'utilise pas : son codec audio (ES8388) est mis en veille
                au démarrage, par quatre écritures sur son bus I2C interne (IO33, IO32) ; depuis la version 0.6.0
@@ -115,6 +119,7 @@ affiché par la radio précédé de « ← ».
 | `WSET S <nom>`, `WSET P <morceau>`…, `WSET GO <n> <p> <crc>` | `WSET OK` puis `WCFG 1 <nom>`, ou `WSET ERR <cause>` ; ensuite comme `WJOIN` | enregistre le réseau choisi sur l'écran de la radio. Nom et mot de passe partent en plusieurs messages (`wcfg.h`) ; longueurs et CRC font refuser un envoi dont un message s'est perdu |
 | `WSET -` | `WSET OK`, `WCFG 0` | oublie le réseau |
 | `WJOIN` | `WJOIN OK <adresse>` ou `WJOIN FAIL <PASS, ABSENT, AUTRE ou AUCUN>` | essaie le réseau enregistré (30 s au plus) |
+| `BUG T <début>`, `BUG + <suite>`…, puis `BUG GO <longueur> <crc>` | `BUG OK`, puis `BUG P WIFI`, `BUG P JOURNAL`, `BUG P ENVOI`, `BUG P SUITE <k> <n>`, et `BUG DONE <numéro> <messages>` ; ou `BUG ERR <cause>` | déclare un bug (0.15.0) : crée dans le dépôt GitHub du poste un ticket qui porte ce titre, l'état du poste et les 56 derniers Ko de son journal, puis jusqu'à trois commentaires pour les 180 Ko d'avant ; le titre arrive en morceaux de 40 octets, contrôlé par sa longueur et un CRC-16. Causes : `INCOMPLET` (un morceau s'est perdu, à renvoyer), `TITRE`, `BUSY`, `MEM`, `JETON` (pas de jeton GitHub : il se colle dans la page), `NOWIFI`, `WIFI`, `NET`, `REFUS` (jeton refusé), `DROIT` (jeton sans la permission), `GITHUB <statut>` |
 | `RP FQ <mots>` puis `RP FIND <station> <flux>` | liste (voir plus bas) | émissions de la station dont le titre contient ces mots. L'API n'a pas de recherche : le modem lit la liste des émissions (cent par demande) et la garde tant qu'il reste allumé |
 | `RP U= <morceau>`, `RP U+ <morceau>`…, puis `RP SHOWU <longueur> <suite ou -> <flux>` | liste | épisodes de l'émission désignée par l'adresse de sa page (émission favorite, gardée par la radio). L'adresse part par morceaux de 40 caractères ; si sa longueur n'est pas celle annoncée, la liste répond `E GONE` |
 | `RP FQ <mots>` puis `RP WFIND <flux>` | liste de stations (voir plus bas) | radios en ligne de l'annuaire radio-browser.info dont le nom contient ces mots, les plus écoutées d'abord ; depuis la version 0.11.0 |

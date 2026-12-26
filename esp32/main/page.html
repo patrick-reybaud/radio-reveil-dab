@@ -98,6 +98,7 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
   <a id="n-sonneries" href="#sonneries"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0112 0v5l2 2H4zM10 21h4"/></svg>Sonneries</a>
   <a id="n-radio-france" href="#radio-france"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/></svg>Radio France</a>
   <a id="n-journal" href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Journal</a>
+  <a id="n-bugs" href="#bugs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h12l-2.5 4.5L17 13H5"/></svg>Bugs</a>
   <a id="n-mise-a-jour" href="#mise-a-jour"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Mise à jour</a>
  </nav>
  <div class="pied"><span class="p" id="p-page"><i></i><span>Connexion…</span></span><div id="pied-v"></div><div id="pied-ip"></div></div>
@@ -160,6 +161,18 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
  <p id="j-compte" class="note"></p>
 </section>
 
+<section id="s-bugs" aria-labelledby="t-bugs" hidden>
+ <h1 id="t-bugs">Bugs</h1>
+ <p class="chapo">Sur le poste : Réglages, onglet Infos, « Déclarer un bug ». On y saisit un titre, et le poste ouvre un ticket sur GitHub avec son état et son journal.</p>
+ <div class="carte"><h2>Jeton GitHub <span class="p" id="p-gh"><i></i><span>…</span></span></h2>
+  <p class="note">Ouvrir un ticket demande un jeton d'accès, à créer une fois sur github.com : Settings, Developer settings, Personal access tokens, Fine-grained tokens. Donnez-lui accès au seul dépôt <code id="gh-depot">du poste</code>, et la seule permission « Issues » en lecture et écriture. Collé ici, il est gardé dans le module et n'est jamais réaffiché.</p>
+  <label for="ghjeton">Jeton</label><input type="password" id="ghjeton" autocomplete="off" spellcheck="false">
+  <div class="rang"><button class="v" id="b-gh">Enregistrer le jeton</button><button class="br v" id="b-gh-x">Effacer le jeton</button></div>
+  <p id="msg-gh" class="msg" role="status" aria-live="polite"></p></div>
+ <div class="carte"><h2>Tickets</h2><dl class="kv" id="kv-bugs"></dl><p class="note" id="note-bugs" hidden></p></div>
+ <p class="note">Le dépôt est public, ses tickets aussi. Un ticket porte l'état du poste et les dernières lignes de son journal (les 56 derniers kilo-octets, et jusqu'à trois commentaires pour ce qui précède). La fin des adresses MAC, les noms de réseaux Wi-Fi (le vôtre et ceux des voisins), ceux des appareils Bluetooth et les titres joués depuis un téléphone y sont masqués ; le journal ne contient ni mot de passe ni clé. À chaque ticket du poste, GitHub prévient le propriétaire du dépôt par courriel.</p>
+</section>
+
 <section id="s-mise-a-jour" aria-labelledby="t-maj" hidden>
  <h1 id="t-maj">Mise à jour</h1>
  <p class="chapo">Les micrologiciels en place, et de quoi en envoyer un à la main si la mise à jour automatique ne suffit pas.</p>
@@ -187,7 +200,7 @@ const creer=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!
 const cle=()=>$('cle').value.trim();
 // Hors micrologiciels, tout se fait sans clé de session. Cet en-tête dit au module que la demande vient de sa page.
 const H={'X-Tuner':'1'};
-const SECT={etat:'État',sonneries:'Sonneries','radio-france':'Radio France',journal:'Journal','mise-a-jour':'Mise à jour'};
+const SECT={etat:'État',sonneries:'Sonneries','radio-france':'Radio France',journal:'Journal',bugs:'Bugs','mise-a-jour':'Mise à jour'};
 let section='etat',envoi=false,enTic=false,st=null,et=null,joignable=null,refus='',sons=null,confirme=-1;
 const du={status:0,etat:0,sons:0,jr:0};
 
@@ -245,6 +258,11 @@ function peindre(){
  if(act){$('act-t').textContent='Fichier '+(QUOI[st.quoi]||st.quoi)+' : '+Math.round(100*st.fait/st.total)+' % de '+mo(st.total);$('act-b').max=st.total;$('act-b').value=st.fait}
  // clé Radio France
  const rf=st.rf||'inconnu';pastille($('p-rf'),/accept/i.test(rf)?'ok':/refus/i.test(rf)?'er':/absente|inconnu/i.test(rf)?'':'al',rf);
+ // jeton GitHub et tickets du poste (module 0.15.0)
+ const gh=st.gh||'inconnu';pastille($('p-gh'),/accept/i.test(gh)?'ok':/refus|sans le droit/i.test(gh)?'er':/absent|inconnu/i.test(gh)?'':'al',gh);
+ if(st.depot){$('gh-depot').textContent=st.depot;const web='https://github.com/'+st.depot+'/issues',lien=(t,u)=>{const a=creer('a','',t);a.href=u;a.target='_blank';a.rel='noopener';return a};
+  kv('kv-bugs',[['Dernier ticket de ce poste',st.ticket?lien('n° '+st.ticket,web+'/'+st.ticket):'aucun pour l\'instant'],['Tous ses tickets',lien(st.depot+', étiquette « poste »',web+'?q='+encodeURIComponent('label:poste'))]])}
+ note('note-bugs',st.depot?'':'Ce module ne sait pas déclarer un bug : il faut sa version 0.15.0.');
  // mise à jour
  pastille($('p-maj'),maj?'ok':'',maj?'Mode mise à jour lancé':'Mode mise à jour arrêté');
  note('note-maj',maj?(st.essai?(st.cle?'Nouvelle version du module confirmée : elle est gardée.':'Nouvelle version du module à l\'essai : saisissez la clé de la session pour la confirmer.'):'Le poste est en mode mise à jour : saisissez la clé affichée sur son écran, puis choisissez le fichier.')
@@ -270,7 +288,7 @@ function peindre(){
  note('note-poste',p?'':!et?'Lecture…':st.lien?'La radio ne répond pas : sa version est sans doute antérieure à 0.15.0.':'La radio n\'est pas reliée au module : elle est éteinte, ou la liaison est en panne.');
  if(m){
   kv('kv-module',[['Version',m.version],['En marche depuis',duree(m.marche)],['Dernier démarrage',m.reset],['Mémoire libre',octets(m.tas)+' (au plus bas : '+octets(m.tas_min)+')'],
-   ['Mémoire externe',m.ext?octets(m.ext)+' libres':'absente'],['Bluetooth',m.bt?'allumé':'éteint'],['Mode mise à jour',m.maj?'lancé':'arrêté'],['Clé Radio France',m.rf],['Codec audio de la carte',st.codec],['Dernière réponse',st.msg]]);
+   ['Mémoire externe',m.ext?octets(m.ext)+' libres':'absente'],['Bluetooth',m.bt?'allumé':'éteint'],['Mode mise à jour',m.maj?'lancé':'arrêté'],['Clé Radio France',m.rf],['Jeton GitHub',st.gh],['Codec audio de la carte',st.codec],['Dernière réponse',st.msg]]);
   let sig=null;if(m.rssi!=null&&m.rssi<0){const q=m.rssi>=-60?4:m.rssi>=-70?3:m.rssi>=-80?2:1;sig=creer('span');const g=creer('span','sig');
    for(let i=0;i<4;i++)g.append(creer('i',i<q?'a':''));sig.append(g,String(m.rssi).replace('-','−')+' dBm, '+['très faible','faible','bon','excellent'][q-1])}
   let ad=null;if(m.ip){ad=creer('a','','http://'+m.ip);ad.href='http://'+m.ip+'/'}
@@ -356,6 +374,18 @@ async function rpkey(effacer){const dire=t=>{$('msg-rf').textContent=t},k=efface
   dire(r.corps.replace('voir l\'état en haut de la page','son état s\'affiche ci-dessus'));if(r.ok)$('rfcle').value='';du.status=0}
  catch(e){dire('Pas de réponse du module.')}}
 $('b-rf').onclick=()=>rpkey(false);$('b-rf-x').onclick=()=>rpkey(true);
+
+// ---- Jeton GitHub
+let effaceGh=0;
+async function ghjeton(effacer){const dire=t=>{$('msg-gh').textContent=t},k=effacer?'':$('ghjeton').value.trim();
+ if(!effacer&&!k){dire('Collez le jeton GitHub.');return}
+ if(effacer&&Date.now()>effaceGh){effaceGh=Date.now()+4000;$('b-gh-x').textContent='Confirmer l\'effacement';
+  setTimeout(()=>{effaceGh=0;$('b-gh-x').textContent='Effacer le jeton'},4000);return}
+ effaceGh=0;$('b-gh-x').textContent='Effacer le jeton';
+ try{const r=await appel('/ghjeton',{method:'POST',headers:{...H,'Content-Type':'text/plain'},body:k},'text');
+  dire(r.code==404?'Ce module ne sait pas déclarer un bug : il faut sa version 0.15.0.':r.corps);if(r.ok)$('ghjeton').value='';du.status=0}
+ catch(e){dire('Pas de réponse du module.')}}
+$('b-gh').onclick=()=>ghjeton(false);$('b-gh-x').onclick=()=>ghjeton(true);
 
 // ---- Micrologiciels
 function envoyer(quoi){const dire=t=>{$('msg').textContent=t},f=$('f-'+quoi).files[0];if(!f){dire('Choisissez un fichier.');return}

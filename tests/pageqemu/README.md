@@ -18,5 +18,18 @@ cd tests/pageqemu && ./lancer.sh
 ```
 
 Il construit dans `build/`, ou dans le dossier donné par `BUILD`, et finit par « N échec(s) ».
+
+## Déclaration d'un bug
+
+Le banc compile aussi le vrai envoi d'un ticket (`bug.c`, `bugcat.c`). `lancer.sh` tient un faux GitHub
+sur le Mac (`faux_github.py`, port 8077), qui répond comme l'API des tickets et garde chaque requête
+reçue dans `build/github/` : la radio simulée déclare un bug, et le ticket et ses commentaires sont relus
+tels que GitHub les aurait reçus (titre, étiquettes, jeton en en-tête, journal ligne pour ligne), puis
+chaque réponse de travers est essayée (jeton refusé, sans permission, panne, GitHub injoignable, radio
+sans journal). `SANS_EXT=1` : le même sur un module sans mémoire externe, qui n'envoie qu'un message.
+
+`github_vrai.sh` construit le banc sans le faux GitHub et dépose un jeton inventé : la connexion chiffrée
+à `api.github.com` doit aboutir avec les autorités de certification du module, et GitHub refuser le jeton.
+Rien n'est créé ; il faut un accès à Internet.
 `SANS_EXT=1 ./lancer.sh` refait l'essai sur un module sans mémoire externe : l'anneau des traces est
 alors en mémoire interne (`esp32/main/memoire.c`).

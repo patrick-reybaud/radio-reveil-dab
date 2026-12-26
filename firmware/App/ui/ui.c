@@ -864,6 +864,7 @@ void ui_tick(void)
     ui_wifi_tick();
     ui_maj_tick();
     ui_github_tick();
+    ui_bug_tick();
     ui_eq_tick();
     ui_bruit_tick();
     ui_fx_tick();
@@ -897,7 +898,7 @@ void ui_tick(void)
      * Wi-Fi et le clavier, où l'on va chercher un mot de passe avant de le taper. Tant qu'une de ces deux-là est
      * ouverte, le menu qui est dessous ne revient pas à l'accueil : il la refermerait avant l'heure. */
     bool slow_modal = modal && (ui_bt_scan_shown() || ui_bruit_shown() || ui_wifi_shown() || ui_kbd_shown());
-    bool updating = ui_maj_shown() || ui_github_busy();
+    bool updating = ui_maj_shown() || ui_github_busy() || ui_bug_busy();
     if (modal && !updating && inactive > (slow_modal ? MODAL_TIMEOUT_SCAN_MS : limit))
         ui_modal_close();
     bool menu = current != UI_SCR_RADIO && current != UI_SCR_STANDBY && current != UI_SCR_RINGING;
@@ -1025,6 +1026,12 @@ bool ui_show_by_name(const char *name)
         ui_show(UI_SCR_SETTINGS);
         scr_settings_tab(UI_TAB_INFO);
         ui_github_open();
+        return true;
+    }
+    if (!strcmp(name, "bug")) {            /* déclarer un bug : le clavier, ou la fenêtre de suivi */
+        ui_show(UI_SCR_SETTINGS);
+        scr_settings_tab(UI_TAB_INFO);
+        ui_bug_start();
         return true;
     }
     if (!strcmp(name, "maj")) {            /* mise à jour sans fil */

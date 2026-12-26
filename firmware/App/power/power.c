@@ -7,6 +7,7 @@
 #include "audio_out.h"
 #include "btctl.h"
 #include "btlink.h"
+#include "bugctl.h"
 #include "clock.h"
 #include "cpuclk.h"
 #include "display.h"
@@ -614,6 +615,9 @@ void power_poll(void)
     }
     /* Mode mise à jour lancé : pas de veille, le modem doit pouvoir passer un fichier */
     if (fwupdate_hold())
+        return;
+    /* Bug en cours de déclaration : le module lit le journal et envoie le ticket */
+    if (bugctl_hold())
         return;
     /* Le téléphone joue sur le poste : la veille couperait le Bluetooth, donc la musique */
     btctl_status_t bt;

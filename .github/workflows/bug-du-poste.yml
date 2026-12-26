@@ -1,0 +1,33 @@
+# Un bug déclaré depuis l'écran du poste (Réglages, onglet Infos) arrive ici en ticket, créé par le
+# module avec le jeton du propriétaire du dépôt (esp32/main/bug.h). Or GitHub ne prévient personne de
+# ce qu'il fait lui-même : sans ce flux, aucun courriel ne partirait. Il ajoute donc au ticket un
+# commentaire qui nomme le propriétaire, écrit par « github-actions » : GitHub lui envoie alors un
+# courriel, comme pour toute mention (réglage « Participating, @mentions » de ses notifications).
+name: Bug déclaré depuis le poste
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  prevenir:
+    # L'étiquette « poste », ou la marque que le module écrit en tête du ticket si l'étiquette n'a pas
+    # pu être posée. Un ticket ouvert à la main n'a ni l'une ni l'autre.
+    if: >-
+      contains(github.event.issue.labels.*.name, 'poste') ||
+      startsWith(github.event.issue.body, '<!-- bug déclaré depuis le poste -->')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prévenir le propriétaire du dépôt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPOT: ${{ github.repository }}
+          NUMERO: ${{ github.event.issue.number }}
+          QUI: ${{ github.repository_owner }}
+        # Rien de ce que contient le ticket (titre, texte) n'entre dans cette commande
+        run: |
+          gh issue comment "$NUMERO" --repo "$DEPOT" \
+            --body "@$QUI un bug vient d'être déclaré depuis le poste. Son état et son journal sont dans ce ticket."

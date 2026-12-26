@@ -224,6 +224,12 @@ bool ui_github_busy(void);      /* fenêtre ouverte sur une recherche ou une ins
 void ui_github_tick(void);
 /* « Version 0.9.1 disponible » ; false s'il n'y a rien de nouveau */
 bool ui_github_offer(char *buf, size_t n);
+/* Déclarer un bug (ui_bug.c) : bouton de Réglages › Infos. Ouvre le clavier pour le titre, puis la
+ * fenêtre qui suit l'envoi du ticket ; ou cette fenêtre tout de suite, si une déclaration est en cours
+ * ou n'a pas abouti. */
+void ui_bug_start(void);
+bool ui_bug_busy(void);         /* fenêtre ouverte sur une déclaration en cours */
+void ui_bug_tick(void);
 /* Clavier tactile (ui_kbd.c) : fenêtre de saisie d'une ligne. Le rappel reçoit le texte validé, ou
  * NULL si la fenêtre a été fermée par sa croix ; il n'est pas appelé si c'est le poste qui l'a
  * fermée (réveil, délai). Le texte n'est valable que pendant le rappel. */

@@ -263,6 +263,9 @@ void replay_link_poll(void) {}
 void wifictl_event(const char *m) { (void)m; }
 void wifictl_link(bool up) { (void)up; }
 void wifictl_poll(void) {}
+void bugctl_event(const char *m) { (void)m; }
+void bugctl_link(bool up) { (void)up; }
+void bugctl_poll(void) {}
 void majauto_event(const char *m) { (void)m; }
 void majauto_link(bool up) { (void)up; }
 bool replay_link_grant(uint32_t *g) { return false; }

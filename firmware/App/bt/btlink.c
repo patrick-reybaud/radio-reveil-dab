@@ -9,6 +9,7 @@
 #include "FreeRTOS.h"
 #include "btaudio.h"
 #include "btctl.h"
+#include "bugctl.h"
 #include "btspk.h"
 #include "btlink_proto.h"
 #include "fwupdate.h"
@@ -435,6 +436,7 @@ static void on_event(const char *msg)
         return;
     majauto_event(msg);          /* mise à jour par GitHub : il note, les autres reçoivent aussi */
     wifictl_event(msg);          /* Wi-Fi : il regarde, les autres reçoivent aussi */
+    bugctl_event(msg);           /* déclaration d'un bug : de même */
     if (replay_link_event(msg))
         return;
     btctl_event(msg);
@@ -457,6 +459,7 @@ static void link_down(void)
     btctl_link(false);
     replay_link_up(false);
     wifictl_link(false);
+    bugctl_link(false);
     majauto_link(false);
 }
 
@@ -572,6 +575,7 @@ static bool exchange(void)
         fwupdate_link_up();
         jrnlink_link(true);
         wifictl_link(true);
+        bugctl_link(true);
         majauto_link(true);
     }
     st.rx_seq = r->seq;
@@ -841,6 +845,7 @@ static void link_task(void *arg)
         btctl_tick();
         replay_link_poll();
         wifictl_poll();
+        bugctl_poll();
         if (!test.on && !st.audio_hot && !st.data_hot && !fwupdate_active() && !sons_rx_active() && !jrnlink_active()) {
             /* Au repos : un échange par période, ou dès qu'une commande attend */
             TickType_t now = xTaskGetTickCount();

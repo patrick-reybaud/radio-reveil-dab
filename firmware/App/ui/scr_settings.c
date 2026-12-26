@@ -460,6 +460,14 @@ static void maj_cb(lv_event_t *e)
     ui_github_open();
 }
 
+static void bug_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_bug_start();
+}
+
+#define BUG_W 236            /* largeur du bouton « Déclarer un bug » */
+
 static void build_info(lv_obj_t *tab)
 {
     lbl_diag_k = ui_label(tab, "", &ui_font_16, UI_COL_DIM);
@@ -471,10 +479,15 @@ static void build_info(lv_obj_t *tab)
     lv_obj_set_style_text_line_space(lbl_diag_v, 5, 0);
     lv_label_set_text(lbl_diag_k, "État\nStation\nFormat\nSignal\nAU décodées\nAU en erreur\n"
                                   "Reed-Solomon\nPertes de synchro\nRécepteur\nLogiciel\nProcesseur\nHeure");
+    /* Deux boutons en bas : les mises à jour, dont le libellé annonce une nouvelle version, et la
+     * déclaration d'un bug */
     lv_obj_t *b = ui_btn(tab, "", &ui_font_20, maj_cb, NULL);
     lbl_maj = lv_obj_get_child(b, 0);
-    lv_obj_set_size(b, ROW_W, 52);
+    lv_obj_set_size(b, ROW_W - BUG_W - 12, 52);
     lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    b = ui_btn(tab, LV_SYMBOL_WARNING "  Déclarer un bug", &ui_font_20, bug_cb, NULL);
+    lv_obj_set_size(b, BUG_W, 52);
+    lv_obj_align(b, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 }
 
 static void refresh_info(void)

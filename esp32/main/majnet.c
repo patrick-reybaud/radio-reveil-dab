@@ -36,10 +36,12 @@ static const char *TAG = "majnet";
 extern const unsigned char cle_start[] asm("_binary_maj_cle_pem_start");
 extern const unsigned char cle_end[] asm("_binary_maj_cle_pem_end");
 
-enum { JOB_CHECK = 1, JOB_MODULE, JOB_RADIO, JOB_PROVE };
+enum { JOB_CHECK = 1, JOB_MODULE, JOB_RADIO, JOB_PROVE, JOB_RUN };
 typedef struct {
     uint8_t what;
     char have[MAJ_VERSION_MAX];  /* version de la radio en place */
+    void (*fn)(void *arg);       /* JOB_RUN : travail d'un autre module (majnet_run) */
+    void *arg;
 } job_t;
 
 static QueueHandle_t jobs;
@@ -290,6 +292,11 @@ static void maj_task(void *arg)
     job_t j;
     for (;;) {
         xQueueReceive(jobs, &j, portMAX_DELAY);
+        if (j.what == JOB_RUN) {         /* il s'occupe lui-même du réseau et de ses réponses */
+            j.fn(j.arg);
+            release();
+            continue;
+        }
         const char *err = net_ready();
         if (!err)
             err = j.what == JOB_CHECK ? check(&f) : j.what == JOB_MODULE ? get_module(&f)
@@ -354,4 +361,9 @@ bool majnet_command(const char *cmd)
 void majnet_prove(void)
 {
     post(&(job_t){.what = JOB_PROVE});
+}
+
+bool majnet_run(void (*fn)(void *arg), void *arg)
+{
+    return post(&(job_t){.what = JOB_RUN, .fn = fn, .arg = arg});
 }

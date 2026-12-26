@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "bt.h"
+#include "bug.h"
 #include "board.h"
 #include "btlink_proto.h"
 #include "esp_eth.h"
@@ -55,6 +56,7 @@ static bool rx_mp3;
 static uint8_t head[4];
 static bool radio_old;                  /* radio d'avant la version 0.14.0 : elle ne répond pas */
 static bool radio_mute;                 /* demandé par l'essai (clé « radio-muette-1 ») */
+static bool journal_absent;             /* de même (« journal-absent-1 ») : sa mémoire externe ne répond pas */
 
 /* Journal de la radio simulée : trois blocs, numéros 7 à 9, le dernier rempli à 40 000 octets. Des
  * lignes de 64 octets, et deux octets de flash effacée (0xFF) tous les 4 096 : lancer.sh refait le
@@ -132,11 +134,42 @@ static void journal_get(const char *args)
 }
 
 
+/* La radio déclare un bug, comme le fait bugctl.c : le titre en morceaux de 40 octets au plus, puis de
+ * quoi vérifier qu'il est arrivé entier. Les commandes vont au module comme par sa boucle (main.c). */
+static char BUG_TITLE[96];
+static int bug_count;
+
+/* `again` : le même titre que la fois d'avant (la radio n'a pas reçu l'issue et redemande) ; sinon un
+ * titre neuf, numéroté */
+static void declare_bug(bool again)
+{
+    char m[BL_MSG_MAX];
+    if (!again)
+        snprintf(BUG_TITLE, sizeof BUG_TITLE, "Le réveil n'a pas sonné : écran noir, « essai » et \\ \"guillemets\" (%d)", ++bug_count);
+    size_t len = strlen(BUG_TITLE);
+    for (size_t at = 0; at < len;) {
+        size_t n = len - at < 40 ? len - at : 40;
+        while (n > 1 && at + n < len && ((unsigned char)BUG_TITLE[at + n] & 0xC0) == 0x80)
+            n--;
+        snprintf(m, sizeof m, "BUG %c %.*s", at ? '+' : 'T', (int)n, BUG_TITLE + at);
+        printf("   radio → %s\n", m);
+        bug_command(m);
+        at += n;
+    }
+    snprintf(m, sizeof m, "BUG GO %u %04x", (unsigned)len, bl_crc16((const uint8_t *)BUG_TITLE, len));
+    printf("   radio → %s\n", m);
+    bug_command(m);
+}
+
 static void radio_task(void *arg)
 {
     char m[BL_MSG_MAX];
     for (;;) {
         xQueueReceive(to_radio, m, portMAX_DELAY);
+        if (!strncmp(m, "@BUG", 4)) {           /* demandé par l'essai (clés « bug-du-banc », « bug-encore-1 ») */
+            declare_bug(m[4] == '+');
+            continue;
+        }
         if (radio_old || radio_mute)
             continue;
         vTaskDelay(pdMS_TO_TICKS(30));          /* un échange de la liaison */
@@ -152,7 +185,10 @@ static void radio_task(void *arg)
                 }
             answer("SON FIN %d %d %lu", n, SLOTS, (unsigned long)MAX_BYTES);
         } else if (!strcmp(m, "JRN ?")) {
-            answer("JRN = %u %u %u %u", J_FIRST, J_LAST, J_FILL, J_CAP);
+            if (journal_absent)
+                answer("JRN = -");
+            else
+                answer("JRN = %u %u %u %u", J_FIRST, J_LAST, J_FILL, J_CAP);
         } else if (!strncmp(m, "JRN GET ", 8)) {
             journal_get(m + 8);
         } else if (!strcmp(m, "ETAT ?")) {
@@ -287,6 +323,14 @@ bool replay_key_set(const char *k)
         radio_mute = true;
     else if (!strcmp(k, "radio-revient-1"))
         radio_mute = false;
+    else if (!strcmp(k, "journal-absent-1"))
+        journal_absent = true;
+    else if (!strcmp(k, "journal-revient-1"))
+        journal_absent = false;
+    else if (!strcmp(k, "bug-du-banc"))
+        xQueueSend(to_radio, "@BUG", 0);        /* la radio déclare un bug : radio_task */
+    else if (!strcmp(k, "bug-encore-1"))
+        xQueueSend(to_radio, "@BUG+", 0);       /* … le même une seconde fois */
     else if (!strcmp(k, "plantage-du-banc")) {
         ESP_LOGW("banc", "plantage demandé par l'essai");
         /* QEMU ne remet pas à zéro le temporisateur d'esp_timer au redémarrage qui suit un arrêt sur
@@ -303,6 +347,39 @@ bool replay_key_set(const char *k)
 void replay_key_check(void) {}
 const char *replay_key_text(void) { return rf_key[0] ? "enregistrée" : "absente"; }
 void majnet_prove(void) {}
+
+/* Comme majnet.c : une tâche de 8 Ko, créée à la première demande, un travail à la fois. C'est dans
+ * elle que bug.c parle à GitHub ; le bilan dit ce qu'il reste de sa pile. */
+typedef struct {
+    void (*fn)(void *arg);
+    void *arg;
+} maj_job_t;
+static QueueHandle_t maj_q;
+static volatile bool maj_busy;
+
+static void maj_task(void *arg)
+{
+    maj_job_t j;
+    for (;;) {
+        xQueueReceive(maj_q, &j, portMAX_DELAY);
+        j.fn(j.arg);
+        maj_busy = false;
+    }
+}
+
+bool majnet_run(void (*fn)(void *arg), void *arg)
+{
+    maj_job_t j = {fn, arg};
+    if (maj_busy)
+        return false;
+    if (!maj_q) {
+        maj_q = xQueueCreate(1, sizeof j);
+        if (xTaskCreate(maj_task, "maj", 8192, NULL, 4, NULL) != pdPASS)
+            return false;
+    }
+    maj_busy = true;
+    return xQueueSend(maj_q, &j, 0) == pdTRUE;
+}
 
 static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -354,6 +431,9 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(1000));
         radio_old = s >= 0 && cat[SLOTS - 1].used && !strcmp(cat[SLOTS - 1].name, "radio ancienne");
         TaskHandle_t h = xTaskGetHandle("httpd");
+        TaskHandle_t mj = xTaskGetHandle("maj");
+        if (mj)
+            printf("tâche maj : %u octets de pile en marge\n", (unsigned)uxTaskGetStackHighWaterMark(mj));
         memoire_poll();
         printf("bilan : %d anomalie(s), pile du serveur %u octets de marge, mémoire libre au plus bas %u, gardes %d\n", fails,
                h ? (unsigned)uxTaskGetStackHighWaterMark(h) : 0, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
