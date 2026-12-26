@@ -23,6 +23,9 @@ const char *c100_ident(void);
 bool c100_stream(bool on);
 /* Retourne true si le multiplex est verrouillé */
 bool c100_tune(uint32_t khz, int attempts);
+/* Dernière réponse à un ordre d'accord, octets 1 à 4 : le premier vaut 1 si c'est verrouillé, on ne
+ * connaît pas le sens des autres (écrits au journal pour l'apprendre) */
+void c100_tune_reply(uint8_t out[4]);
 bool c100_status(c100_status_t *st);
 bool c100_read_fic(uint8_t fic[C100_FIC_LEN]);
 /* Lit au plus n octets de MSC (n <= C100_MSC_MAX). Retourne le nombre lu, -1 si erreur. */

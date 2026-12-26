@@ -193,37 +193,61 @@ de mise sous tension est le même qu'avant ; les deux suivants ne servent que qu
 
 Radio seule (`radio/radio.c`, `usb/usbh_c100.c`, `power/platform_board.c`) ; module inchangé, 0.15.0.
 
-## Radio 0.16.3 : le récepteur cherche en écoutant
+## Radio 0.16.3 : l'accord du récepteur refait
 
-« Pas de réception, nouvel essai… » : par réception faible, il fallait souvent plusieurs essais avant
-que la station parte. La radio envoyait l'ordre d'accord, attendait deux secondes que le récepteur
-annonce le multiplex verrouillé, et sinon recommençait tout : un nouvel ordre d'accord, donc un
-récepteur qui repart de zéro. Il n'y arrivait qu'au hasard d'un essai (journal du 26 décembre :
-« verrouillé au 12e essai », 47 secondes).
+Signalé le 26 décembre 2026 : « il m'était impossible de capter et à force d'éteindre rallumer d'un coup
+exactement dans les mêmes circonstances je suis passé à 92 sur 100 ». Le journal le confirme :
 
-Le même journal montre que le récepteur, une fois à l'écoute, se resynchronise seul après une perte :
-qualité 0 à 16:15:25, 64 à 16:15:40, sans nouvel accord entre les deux. La radio lance donc
-l'écoute même quand l'accord n'a pas verrouillé, et guette l'arrivée des données :
+| Heure | Ce que dit le journal (multiplex 8B, même endroit, bus à 200 MHz sauf la première ligne) |
+|---|---|
+| 17:08:44 | cinq essais de 9,5 s chacun, le récepteur détecte un signal sans le verrouiller ; puis verrouillé, qualité **96** (bus à 170 MHz) |
+| 17:11:47 | verrouillé en moins d'une seconde |
+| 17:12:00 | douze secondes plus tard, neuf essais : **rien** |
+| ensuite | coupure du secteur, puis quatre fois radio éteinte et rallumée : **rien** pendant deux minutes et demie |
+| 17:16:08 | un autre choix de station, sans rien redémarrer : verrouillé au premier essai, qualité **93** ; puis sept minutes d'écoute, presque sans défaut |
 
-- un essai sur deux, deux secondes comme avant ;
-- l'autre, douze secondes, pour laisser au récepteur le temps de se caler.
+Deux choses en ressortent. **Ce n'est pas l'éteindre-rallumer qui débloque** : quatre fois de suite il n'a
+rien changé, et le déblocage est venu sans lui. Et **un signal noté 96 n'était pas verrouillé** pendant 47
+secondes : ce n'est pas un signal faible, c'est l'accroche qui échoue.
 
-Le journal dit laquelle des deux façons a marché : « verrouillé en écoutant, 7 s après l'accord n° 2,
-sans nouvel accord », ou la ligne habituelle « verrouillé au 3e essai ». Si la première ne paraît
-jamais, c'est que ce récepteur ne cherche pas tant qu'il n'a pas verrouillé à l'accord, et il faudra
-revenir aux essais rapprochés : dans ce cas les essais sont deux fois plus espacés qu'avant en
-moyenne.
+### Le défaut trouvé dans la radio
 
-Rien de cela n'a pu être essayé sans le récepteur. Radio seule ; module inchangé, 0.15.0.
+L'ordre d'accord était donné **dix fois de suite, toutes les 0,19 s**, puis la radio attendait deux secondes
+**sans regarder le récepteur**, et recommençait. S'il lui faut plus de 0,2 s pour se caler, chaque ordre
+l'interrompt ; et s'il se calait pendant l'attente, personne ne le voyait. (La notice de la version
+préparée juste avant celle-ci, jamais publiée, parlait de « deux secondes » laissées au récepteur : c'était
+faux, il n'avait que 0,19 s.)
 
-### Fréquence des bus : rien ne montre qu'elle aide
+Ce que fait maintenant la radio (`radio/accord.c`) :
 
-Essais du 26 décembre sur 8B, moins de trois minutes chacun : 22 accords sans verrouiller à 200 MHz,
-verrouillé au 12e à 165 MHz, au 1er à 162,5 MHz, avec des centaines de trames fausses dans les deux
-cas. L'utilisateur trouve que 200 MHz reste ce qui marche le mieux. Le réglage d'origine est gardé ;
-la fenêtre d'essai reste là, sans conséquence tant qu'on n'y touche pas.
+- elle alterne trois façons : les dix ordres rapprochés, comme avant ; un seul ordre, puis cinq secondes
+  sans y toucher ; l'écoute lancée sans ordre, puis cinq secondes ;
+- elle **regarde l'état du récepteur pendant toutes les attentes**, et se lance dès que des données arrivent ;
+- la remise à l'heure et la recherche des stations (canaux déjà connus) font de même ;
+- un récepteur branché qui ne répond plus est réinitialisé, puis remis sous tension.
 
-Une raison possible, non mesurée : la liaison avec le module est cadencée par l'horloge des bus
-divisée par 64. À 200 MHz ses harmoniques proches tombent à 193,75 MHz (7D), 196,875 MHz (juste entre
-8A et 8B) et 200 MHz (8C) : aucune dans 8A ni dans 8B. À 170 MHz l'une tombe à 196,56 MHz, dans 8A ;
-à 165 MHz, à 195,94 MHz, au milieu de 8A ; à 162,5 MHz, à 195,5 MHz (8A) et 198,05 MHz (8B).
+Le journal décrit les huit premiers essais manqués, puis un sur dix, et dit laquelle des façons a verrouillé :
+
+```
+R I radio: essai 1 sur 8B sans verrouiller (ordres répétés) : 2900 ms, dont ordres 1880 ms ; réponse 00 .. .. .., tuner 8000
+R I radio: réception FIP 8B : verrouillé au 2e essai (un ordre puis attente, pendant l'attente, 3200 ms), qualité 93/100
+```
+
+(chiffres inventés pour l'exemple.)
+
+### Ce qui est prouvé, et ce qui ne l'est pas
+
+`make -C tests/accord` : face à un récepteur simulé à qui il faut de 0,5 à 4 s de recherche sans
+interruption, l'ancienne façon ne verrouille **jamais**, la nouvelle en 2 à 7 s. Mais on ne sait pas si le
+vrai récepteur est ainsi fait : il n'est pas documenté. S'il n'accroche qu'au hasard d'un ordre, la nouvelle
+façon est environ deux fois plus lente que l'ancienne. Le prochain journal le dira.
+
+Restent possibles, et le logiciel n'y peut rien : un **contact d'antenne** intermittent (la fiche du câble côté
+récepteur n'a jamais été identifiée avec certitude, SMB ou MCX), et un défaut propre à ce type de récepteur :
+un projet libre qui pilote une clé de la même famille note qu'elle échouait parfois au démarrage, puis
+remarchait « toute seule » au bout de 50 secondes à 9 minutes, sans en connaître la cause.
+
+### Fréquence des bus
+
+Rien ne montre que l'abaisser aide : à 200 MHz la qualité a tenu entre 65 et 98 pendant sept minutes. Le
+réglage d'origine est gardé ; la fenêtre d'essai reste là, sans conséquence tant qu'on n'y touche pas.

@@ -109,14 +109,23 @@ bool c100_stream(bool on)
     return xfer(cmd, 5, 4, 2000) > 0;
 }
 
+static uint8_t tune_reply[4];
+
+void c100_tune_reply(uint8_t out[4])
+{
+    memcpy(out, tune_reply, sizeof tune_reply);
+}
+
 bool c100_tune(uint32_t khz, int attempts)
 {
     c100_stream(false);
+    memset(tune_reply, 0, sizeof tune_reply);
     for (int i = 0; i < attempts; i++) {
         uint8_t cmd[6] = {CMD_TUNE, 0};
         put32(&cmd[2], khz);
         if (xfer(cmd, 6, 5, 5000) < 2)
             return false;
+        memcpy(tune_reply, &reply[1], sizeof tune_reply);
         if (reply[1] == 1)
             return true;
         vTaskDelay(pdMS_TO_TICKS(20));

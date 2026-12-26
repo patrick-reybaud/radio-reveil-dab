@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "FreeRTOS.h"
+#include "accord.h"
 #include "audio_out.h"
 #include "btaudio.h"
 #include "c100.h"
@@ -284,6 +285,13 @@ typedef struct {
 } scan_ens_t;
 static scan_ens_t scan_found[SCAN_MAX_ENS] __attribute__((section(".sdram")));
 
+/* Hors écoute : la commande qui attend reste dans la file */
+static bool quiet_idle(uint32_t ms)
+{
+    usb_wait(ms);
+    return scan_cancel || uxQueueMessagesWaiting(cmdq);
+}
+
 /* Une station connue est-elle sur ce canal ? */
 static bool known_channel(uint32_t khz)
 {
@@ -293,20 +301,22 @@ static bool known_channel(uint32_t khz)
     return false;
 }
 
-/* Accord d'un canal pendant la recherche. Un canal sans station connue a une seconde pour répondre.
- * Un canal où l'on a déjà capté des stations en a six : quand la réception est faible, un multiplex
- * met plusieurs essais à verrouiller (poste du 25/12/2026 : France Inter au troisième), et une
- * recherche trop pressée le croyait disparu. */
+/* Accord d'un canal pendant la recherche. Un canal sans station connue a une seconde pour répondre. Un
+ * canal où l'on a déjà capté des stations a trois essais, chacun suivi d'une attente sans ordre où l'on
+ * regarde si le récepteur se cale (accord.h) : une recherche trop pressée le croyait disparu. */
 static bool scan_tune(uint32_t khz)
 {
     if (!known_channel(khz))
         return c100_tune(khz, 5);
+    accord_info_t acc = {0};
     for (int t = 0; t < 3 && !scan_cancel; t++) {
-        if (c100_tune(khz, 10))
+        if (c100_tune(khz, t == 1 ? 1 : 10))
             return true;
-        cmd_t c;
-        if (xQueuePeek(cmdq, &c, 0) == pdTRUE)
-            break;                       /* annulation, ou autre commande : la recherche s'arrête */
+        accord_result_t r = accord_wait(t == 1 ? 4000 : 1000, 0, quiet_idle, &acc);
+        if (r == ACCORD_LOCKED)
+            return true;
+        if (r != ACCORD_NOTHING)
+            break;                       /* annulation, autre commande, ou récepteur muet */
     }
     return false;
 }
@@ -399,6 +409,15 @@ static void do_scan(bool reset)
     set_state(RADIO_OFF);
 }
 
+/* Attente entre deux regards sur l'état du récepteur, pendant un accord (accord.h) */
+#define STEP_BETWEEN_MS 50u
+static cmd_t *accord_next;
+static bool accord_idle(uint32_t ms)
+{
+    usb_wait(ms);
+    return pending_cmd(accord_next);
+}
+
 /* Lecture d'une station : boucle jusqu'à la prochaine commande, rendue dans *next (true),
  * ou abandon sur erreur (false). */
 static bool do_play(uint16_t sid, cmd_t *next)
@@ -433,43 +452,36 @@ static bool do_play(uint16_t sid, cmd_t *next)
     last_time_seq = 0;
     last_utc = 0;
 
-    /* Accord. L'ordre d'accord dit si le multiplex est verrouillé ; s'il ne l'est pas au bout de deux
-     * secondes, on recommençait tout : nouvel ordre d'accord, qui fait repartir le récepteur de zéro.
-     * Par réception faible il lui faut plus longtemps, et il n'y arrivait qu'au hasard d'un essai
-     * (« verrouillé au 12e essai », poste du 26/12/2026). Or, une fois à l'écoute, il se resynchronise
-     * de lui-même après une perte (même journal : qualité 0 puis 64 sans nouvel accord). On lance donc
-     * l'écoute même sans verrouillage et on guette les données : deux secondes un essai sur deux, comme
-     * avant, douze secondes l'autre, pour lui laisser le temps. Le journal dit laquelle des deux
-     * façons a verrouillé. */
-    unsigned tries = 0, late_s = 0;
+    /* Accord : des essais de trois façons, l'une après l'autre (accord.h) */
+    unsigned tries = 0;
+    accord_info_t acc;
+    LOG("radio", "accord %s %s (%lu kHz), sous-canal %u, %u kbit/s", s.label, dab_channel_name(s.khz), (unsigned long)s.khz,
+        s.subch, s.bitrate);
+    accord_next = next;
+    set_state(RADIO_TUNING);
     for (;;) {
-        set_state(RADIO_TUNING);
-        LOG("radio", "accord %s %s (%lu kHz), sous-canal %u, %u kbit/s", s.label, dab_channel_name(s.khz),
-            (unsigned long)s.khz, s.subch, s.bitrate);
         tries++;
-        bool tuned = c100_tune(s.khz, 10);
-        bool started = c100_start_audio(s.khz, s.bitrate, s.subch);
-        if (tuned && started)
+        accord_result_t r = accord_try(s.khz, s.bitrate, s.subch, accord_how(tries), accord_idle, &acc);
+        if (r == ACCORD_LOCKED)
             break;
+        if (r == ACCORD_CANCELLED)
+            return true;
+        /* les huit premiers essais manqués en détail, puis un sur dix */
+        if (tries <= 8 || tries % 10 == 0)
+            LOG("radio", "essai %u sur %s sans verrouiller (%s) : %lu ms, dont ordres %lu ms ; réponse %02x %02x %02x %02x, tuner %u%s",
+                tries, dab_channel_name(s.khz), accord_name(acc.how), (unsigned long)acc.ms, (unsigned long)acc.orders_ms,
+                acc.reply[0], acc.reply[1], acc.reply[2], acc.reply[3], acc.signal,
+                r == ACCORD_MUTE ? " ; il ne répond plus" : "");
         set_state(RADIO_NO_SIGNAL);
-        bool data = false;
-        unsigned steps = started && tries % 2 == 0 ? 240 : 40;      /* de 50 ms */
-        for (unsigned i = 0; i < steps && !data; i++) {
-            if (pending_cmd(next))
-                return true;
-            usb_wait(50);
-            c100_status_t cs;
-            if (started && i % 4 == 3 && c100_status(&cs) && cs.msc >= s.bitrate * 3u) {
-                data = true;
-                late_s = (i + 1) / 20 + 2;      /* l'ordre d'accord a pris deux secondes */
-            }
+        if (accord_idle(STEP_BETWEEN_MS))
+            return true;
+        if (r == ACCORD_MUTE)
+            dongle_ready = false;       /* branché mais muet : dongle_on() le réinitialise, ou le relance */
+        if (!dongle_ready || !c100_present()) {
+            if (!dongle_on())
+                return false;
+            set_state(RADIO_NO_SIGNAL);
         }
-        if (data) {
-            LOG("radio", "verrouillé en écoutant, %u s après l'accord n° %u, sans nouvel accord", late_s, tries);
-            break;
-        }
-        if (!c100_present() && !dongle_on())
-            return false;
     }
 
     dab_sf_init(&sf, s.bitrate, on_au, NULL);
@@ -545,8 +557,9 @@ static bool do_play(uint16_t sid, cmd_t *next)
             bool flipped = rx.quality >= 0 && no_signal != rx.lost;
             if (first || moved || flipped || (rx.quality >= 0 && now - rx.at >= pdMS_TO_TICKS(600000))) {
                 if (first)
-                    LOG("radio", "réception %s %s : verrouillé au %u%s essai, qualité %d/100 (chiffre du tuner %u, 0 = parfait)",
-                        s.label, dab_channel_name(s.khz), tries, tries == 1 ? "er" : "e", q, cs.signal);
+                    LOG("radio", "réception %s %s : verrouillé au %u%s essai (%s%s, %lu ms), qualité %d/100 (chiffre du tuner %u, 0 = parfait)",
+                        s.label, dab_channel_name(s.khz), tries, tries == 1 ? "er" : "e", accord_name(acc.how),
+                        acc.waited ? ", pendant l'attente" : "", (unsigned long)acc.ms, q, cs.signal);
                 else
                     LOG("radio", "réception %s %s : %squalité %d/100 (tuner %u) ; depuis la dernière ligne, trames %lu bonnes, %lu fausses, "
                         "%lu non corrigées, %lu pertes de synchro",
@@ -577,8 +590,9 @@ static void do_time_sync(void)
     if (!st || !dongle_on())
         goto off;
     set_state(RADIO_TUNING);
-    if (!c100_tune(st->khz, 10)) {
-        LOGW("radio", "remise à l'heure : %s non verrouillé", dab_channel_name(st->khz));
+    accord_info_t acc = {0};
+    if (!c100_tune(st->khz, 10) && accord_wait(8000, 0, quiet_idle, &acc) != ACCORD_LOCKED) {
+        LOGW("radio", "remise à l'heure : %s non verrouillé (tuner %u)", dab_channel_name(st->khz), acc.signal);
         goto off;
     }
     dab_fic_init(&ens);

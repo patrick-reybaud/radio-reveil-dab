@@ -109,6 +109,7 @@ set(APP_SRC
   ${APP}/drivers/i2c_bus.c
   ${APP}/usb/usbh_conf.c
   ${APP}/usb/usbh_c100.c
+  ${APP}/radio/accord.c
   ${APP}/radio/c100.c
   ${APP}/radio/radio.c
   ${APP}/radio/slide.c
