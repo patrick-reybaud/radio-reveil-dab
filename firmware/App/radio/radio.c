@@ -433,20 +433,40 @@ static bool do_play(uint16_t sid, cmd_t *next)
     last_time_seq = 0;
     last_utc = 0;
 
-    unsigned tries = 0;
+    /* Accord. L'ordre d'accord dit si le multiplex est verrouillé ; s'il ne l'est pas au bout de deux
+     * secondes, on recommençait tout : nouvel ordre d'accord, qui fait repartir le récepteur de zéro.
+     * Par réception faible il lui faut plus longtemps, et il n'y arrivait qu'au hasard d'un essai
+     * (« verrouillé au 12e essai », poste du 26/12/2026). Or, une fois à l'écoute, il se resynchronise
+     * de lui-même après une perte (même journal : qualité 0 puis 64 sans nouvel accord). On lance donc
+     * l'écoute même sans verrouillage et on guette les données : deux secondes un essai sur deux, comme
+     * avant, douze secondes l'autre, pour lui laisser le temps. Le journal dit laquelle des deux
+     * façons a verrouillé. */
+    unsigned tries = 0, late_s = 0;
     for (;;) {
         set_state(RADIO_TUNING);
         LOG("radio", "accord %s %s (%lu kHz), sous-canal %u, %u kbit/s", s.label, dab_channel_name(s.khz),
             (unsigned long)s.khz, s.subch, s.bitrate);
         tries++;
-        bool locked = c100_tune(s.khz, 10) && c100_start_audio(s.khz, s.bitrate, s.subch);
-        if (locked)
+        bool tuned = c100_tune(s.khz, 10);
+        bool started = c100_start_audio(s.khz, s.bitrate, s.subch);
+        if (tuned && started)
             break;
         set_state(RADIO_NO_SIGNAL);
-        for (int i = 0; i < 40; i++) {
+        bool data = false;
+        unsigned steps = started && tries % 2 == 0 ? 240 : 40;      /* de 50 ms */
+        for (unsigned i = 0; i < steps && !data; i++) {
             if (pending_cmd(next))
                 return true;
             usb_wait(50);
+            c100_status_t cs;
+            if (started && i % 4 == 3 && c100_status(&cs) && cs.msc >= s.bitrate * 3u) {
+                data = true;
+                late_s = (i + 1) / 20 + 2;      /* l'ordre d'accord a pris deux secondes */
+            }
+        }
+        if (data) {
+            LOG("radio", "verrouillé en écoutant, %u s après l'accord n° %u, sans nouvel accord", late_s, tries);
+            break;
         }
         if (!c100_present() && !dongle_on())
             return false;

@@ -192,3 +192,38 @@ Rien de cela n'a pu être essayé : il faut un vrai récepteur sur une vraie car
 de mise sous tension est le même qu'avant ; les deux suivants ne servent que quand il a échoué.
 
 Radio seule (`radio/radio.c`, `usb/usbh_c100.c`, `power/platform_board.c`) ; module inchangé, 0.15.0.
+
+## Radio 0.16.3 : le récepteur cherche en écoutant
+
+« Pas de réception, nouvel essai… » : par réception faible, il fallait souvent plusieurs essais avant
+que la station parte. La radio envoyait l'ordre d'accord, attendait deux secondes que le récepteur
+annonce le multiplex verrouillé, et sinon recommençait tout : un nouvel ordre d'accord, donc un
+récepteur qui repart de zéro. Il n'y arrivait qu'au hasard d'un essai (journal du 26 décembre :
+« verrouillé au 12e essai », 47 secondes).
+
+Le même journal montre que le récepteur, une fois à l'écoute, se resynchronise seul après une perte :
+qualité 0 à 16:15:25, 64 à 16:15:40, sans nouvel accord entre les deux. La radio lance donc
+l'écoute même quand l'accord n'a pas verrouillé, et guette l'arrivée des données :
+
+- un essai sur deux, deux secondes comme avant ;
+- l'autre, douze secondes, pour laisser au récepteur le temps de se caler.
+
+Le journal dit laquelle des deux façons a marché : « verrouillé en écoutant, 7 s après l'accord n° 2,
+sans nouvel accord », ou la ligne habituelle « verrouillé au 3e essai ». Si la première ne paraît
+jamais, c'est que ce récepteur ne cherche pas tant qu'il n'a pas verrouillé à l'accord, et il faudra
+revenir aux essais rapprochés : dans ce cas les essais sont deux fois plus espacés qu'avant en
+moyenne.
+
+Rien de cela n'a pu être essayé sans le récepteur. Radio seule ; module inchangé, 0.15.0.
+
+### Fréquence des bus : rien ne montre qu'elle aide
+
+Essais du 26 décembre sur 8B, moins de trois minutes chacun : 22 accords sans verrouiller à 200 MHz,
+verrouillé au 12e à 165 MHz, au 1er à 162,5 MHz, avec des centaines de trames fausses dans les deux
+cas. L'utilisateur trouve que 200 MHz reste ce qui marche le mieux. Le réglage d'origine est gardé ;
+la fenêtre d'essai reste là, sans conséquence tant qu'on n'y touche pas.
+
+Une raison possible, non mesurée : la liaison avec le module est cadencée par l'horloge des bus
+divisée par 64. À 200 MHz ses harmoniques proches tombent à 193,75 MHz (7D), 196,875 MHz (juste entre
+8A et 8B) et 200 MHz (8C) : aucune dans 8A ni dans 8B. À 170 MHz l'une tombe à 196,56 MHz, dans 8A ;
+à 165 MHz, à 195,94 MHz, au milieu de 8A ; à 162,5 MHz, à 195,5 MHz (8A) et 198,05 MHz (8B).
