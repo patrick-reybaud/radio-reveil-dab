@@ -163,7 +163,14 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
 
 <section id="s-bugs" aria-labelledby="t-bugs" hidden>
  <h1 id="t-bugs">Bugs</h1>
- <p class="chapo">Sur le poste : Réglages, onglet Infos, « Déclarer un bug ». On y saisit un titre, et le poste ouvre un ticket sur GitHub avec son état et son journal.</p>
+ <p class="chapo">Copiez le journal du poste, puis collez-le dans votre message.</p>
+ <div class="carte"><h2>Journal à joindre</h2>
+  <label for="bug-txt">Que s'est-il passé ? (facultatif)</label><input type="text" id="bug-txt" maxlength="300" autocomplete="off" placeholder="Le son s'est coupé à 22 h 43">
+  <div class="rang"><button id="b-copie" disabled>Copier le journal</button><button class="b2" id="b-part" hidden>Partager…</button><button class="b2 w" id="b-tout">Télécharger tout le journal</button></div>
+  <p id="msg-bug" class="msg" role="status" aria-live="polite"></p>
+  <p class="note" id="note-copie">La copie contient l'état du poste et les dernières lignes de son journal. Elle ne contient ni mot de passe ni clé, mais les noms de réseaux Wi-Fi et d'appareils Bluetooth y figurent.</p></div>
+ <h2>Autre voie : un ticket sur GitHub</h2>
+ <p class="note">Sur le poste : Réglages, onglet Infos, « Déclarer un bug », « Envoyer un ticket GitHub ». On y saisit un titre, et le poste ouvre un ticket avec son état et son journal. Il lui faut un jeton, donné une fois.</p>
  <div class="carte"><h2>Jeton GitHub <span class="p" id="p-gh"><i></i><span>…</span></span></h2>
   <p class="note">Ouvrir un ticket demande un jeton d'accès, à créer une fois sur github.com : Settings, Developer settings, Personal access tokens, Fine-grained tokens. Donnez-lui accès au seul dépôt <code id="gh-depot">du poste</code>, et la seule permission « Issues » en lecture et écriture. Collé ici, il est gardé dans le module et n'est jamais réaffiché.</p>
   <label for="ghjeton">Jeton</label><input type="password" id="ghjeton" autocomplete="off" spellcheck="false">
@@ -410,7 +417,7 @@ const J={mode:'poste',secours:false,pret:false,charge:false,tele:false,suivi:tru
  rT:null,rQ:VIDE,brut:true, // débuts de ligne en attente : celui qui précède la première ligne chargée, celui qui suit la dernière
  premier:0,dernier:0,cap:0,aJour:0,muet:'',reessai:0,perBloc:-1,perDate:''};
 const F={R:true,M:true,E:true,W:true,I:true,q:''};
-const direJ=t=>{$('j-msg').textContent=t||''};
+const direJ=t=>{$('j-msg').textContent=$('msg-bug').textContent=t||''};
 // Ce qu'un échec veut dire : délai dépassé ou réseau coupé (le navigateur le dit en anglais), sinon le texte du module
 const pourquoi=e=>!e||e.name=='AbortError'||e instanceof TypeError||!e.message?'pas de réponse du module.':e.message;
 const norm=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
@@ -563,11 +570,26 @@ let tq=0;$('j-q').oninput=e=>{clearTimeout(tq);tq=setTimeout(()=>{F.q=norm(e.tar
 $('jr').addEventListener('scroll',()=>{const el=$('jr');J.colle=J.fin>=J.nVus&&el.scrollHeight-el.scrollTop-el.clientHeight<28;if(J.colle){J.pos=null;$('j-bas').hidden=true}else if(J.pos==null)J.pos=J.deb});
 $('j-bas').onclick=()=>{J.colle=true;J.pos=null;rendre()};
 $('j-ancien').onclick=plusAncien;
-$('j-copier').onclick=async()=>{const l=source().filter(passe),t=l.map(x=>x.b).join('\n')+'\n';let ok=false;
+async function copier(t){let ok=false;
  // hors HTTPS le presse-papiers moderne est fermé aux pages : on passe par une zone de texte
  try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(t);ok=true}}catch(e){}
- if(!ok){const a=creer('textarea');a.value=t;a.style.cssText='position:fixed;top:0;left:0;opacity:0';document.body.append(a);a.select();try{ok=document.execCommand('copy')}catch(e){}a.remove()}
- direJ(ok?nb(l.length)+' lignes copiées (celles que laissent passer les filtres).':'La copie a été refusée par le navigateur : utilisez « Télécharger ».')};
+ if(!ok){const a=creer('textarea');a.value=t;a.style.cssText='position:fixed;top:0;left:0;opacity:0';document.body.append(a);a.focus();a.select();a.setSelectionRange(0,t.length);
+  try{ok=document.execCommand('copy')}catch(e){}a.remove()}
+ return ok}
+const NONCOPIE='La copie a été refusée par le navigateur : utilisez « Télécharger ».';
+$('j-copier').onclick=async()=>{const l=source().filter(passe),ok=await copier(l.map(x=>x.b).join('\n')+'\n');
+ direJ(ok?nb(l.length)+' lignes copiées (celles que laissent passer les filtres).':NONCOPIE)};
+// Section Bugs : ce que le journal a chargé (la fin, une cinquantaine de kilo-octets), avec l'état du poste. Le texte
+// est prêt avant l'appui : hors HTTPS, le navigateur n'accepte la copie que pendant le geste.
+function texteBug(){const d=new Date(),q=$('bug-txt').value.trim(),l=J.mode=='module'?J.Lm:J.L;
+ return{n:l.length,t:'Bug du Tuner 1975, copié le '+jour(d)+' à '+heure(d).slice(0,8)+'\n'+(q?'Ce qui s\'est passé : '+q+'\n':'')+
+  '\n===== État =====\n'+JSON.stringify(et)+'\n\n===== '+(J.mode=='module'?'Traces du module':'Fin du journal')+' =====\n'+l.map(x=>x.b).join('\n')+'\n'}}
+function vueBug(){const n=(J.mode=='module'?J.Lm:J.L).length,b=$('b-copie');b.disabled=!n||J.charge;b.textContent=n?'Copier le journal':'Lecture du journal…'}
+$('b-copie').onclick=async()=>{const x=texteBug();direJ(await copier(x.t)?'Copié : '+nb(x.n)+' lignes. Collez-les dans votre message.':NONCOPIE)};
+const fichierBug=()=>new File([texteBug().t],'bug-tuner.txt',{type:'text/plain'});
+try{$('b-part').hidden=!(navigator.canShare&&navigator.canShare({files:[fichierBug()]}))}catch(e){}
+$('b-part').onclick=async()=>{try{await navigator.share({title:'Bug du Tuner 1975',files:[fichierBug()]})}catch(e){if(e.name!='AbortError')direJ('Le partage a été refusé par le navigateur : utilisez « Copier ».')}};
+$('b-tout').onclick=()=>$('j-tele').onclick();
 // Tout le journal dans un fichier : l'état, tous les blocs du poste du plus ancien au plus récent, puis le tampon du module
 $('j-tele').onclick=async()=>{if(J.tele||J.charge)return;J.tele=true;verrou();const barre=$('j-barre');barre.hidden=false;barre.value=0;
  const d=new Date(),parts=[],titre=t=>'\n===== '+t+' =====\n';let fait=0,ko=0,rate='';
@@ -616,7 +638,8 @@ async function tic(){if(enTic||envoi)return;enTic=true;
   if(document.hidden||J.tele||envoi)return;
   if(t>=du.etat&&(section=='etat'||section=='mise-a-jour'||!et)){du.etat=t+(section=='etat'?5000:20000);await lireEtat();if(section=='etat')await periode()}
   if(section=='sonneries'&&t>=du.sons){du.sons=t+15000;await lister()}
-  if(section=='journal'&&t>=du.jr&&(J.suivi||!J.pret&&!J.secours)){du.jr=t+2000;await suivre()}}
+  if(section=='journal'&&t>=du.jr&&(J.suivi||!J.pret&&!J.secours)){du.jr=t+2000;await suivre()}
+  if(section=='bugs'){if(t>=du.jr){du.jr=t+10000;await suivre()}vueBug()}}
  catch(e){}
  finally{enTic=false}}
 aller();tic();setInterval(tic,400);

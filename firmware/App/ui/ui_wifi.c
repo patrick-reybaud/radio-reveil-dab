@@ -21,16 +21,14 @@ wifictl_status_t ui_wf;
 /* Onglet */
 static lv_obj_t *lbl_name, *lbl_state, *btn_choose, *btn_test, *btn_forget, *lbl_forget, *lbl_key;
 static lv_obj_t *lbl_web, *lbl_web_hint;
-/* QR code : « http:// » et une adresse IPv4 tiennent toujours en 25 modules de côté. 7 pixels par module
- * (0,75 mm sur cette dalle, 19 mm en tout) et le bord clair que demande la norme, réduit à 2 modules. */
+static lv_obj_t *qr;
+/* 7 pixels par module : 19 mm en tout sur cette dalle */
 #define QR_PX 7
-#define QR_EDGE (2 * QR_PX)
-#define QR_BOX (25 * QR_PX + 2 * QR_EDGE)
-static lv_obj_t *qr_box, *qr;
-static char qr_url[32];    /* celle qui est dessinée */
-/* Page de configuration : demandée au modem à l'affichage de l'onglet, puis chaque minute */
+#define QR_BOX UI_QR_SIZE(UI_QR_MODULES, QR_PX)
+/* Page de configuration : demandée au modem dès que quelque chose à l'écran donne son adresse, puis
+ * chaque minute */
 #define WEB_ASK_MS 60000
-static uint32_t web_asked, tab_seen;
+static uint32_t web_asked, web_seen;
 static uint32_t forget_armed;       /* premier appui sur « Oublier » : tick, 0 sinon */
 #define FORGET_CONFIRM_MS 5000
 
@@ -439,32 +437,30 @@ void ui_wifi_build_tab(lv_obj_t *tab, int32_t row_w)
     lv_label_set_long_mode(lbl_key, LV_LABEL_LONG_WRAP);
     lv_obj_align(lbl_key, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
-    qr_box = lv_obj_create(tab);
-    lv_obj_remove_style_all(qr_box);
-    lv_obj_set_size(qr_box, QR_BOX, QR_BOX);
-    lv_obj_align(qr_box, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
-    lv_obj_remove_flag(qr_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(qr_box, UI_COL_TEXT, 0);
-    lv_obj_set_style_bg_opa(qr_box, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(qr_box, 8, 0);
-    qr = lv_qrcode_create(qr_box);
-    lv_qrcode_set_size(qr, 25 * QR_PX);
-    lv_qrcode_set_dark_color(qr, UI_COL_BG);
-    lv_qrcode_set_light_color(qr, UI_COL_TEXT);
-    lv_obj_center(qr);
-    lv_obj_add_flag(qr_box, LV_OBJ_FLAG_HIDDEN);
-    qr_url[0] = 0;
+    qr = ui_qr_create(tab, UI_QR_MODULES, QR_PX);
+    lv_obj_align(qr, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 }
 
-/* Montre l'adresse en QR code, ou le retire (NULL). Redessiné seulement si elle a changé. */
-static void qr_show(const char *url)
+ui_page_t ui_wifi_page(void)
 {
-    if (url && strcmp(url, qr_url)) {
-        snprintf(qr_url, sizeof qr_url, "%s", url);
-        if (lv_qrcode_update(qr, url, (uint32_t)strlen(url)) != LV_RESULT_OK)
-            url = NULL, qr_url[0] = 0;
+    const wifictl_status_t *w = &ui_wf;
+    /* rien ne la montrait depuis un moment : c'est un nouvel affichage */
+    if (!web_seen || lv_tick_elaps(web_seen) > 3000)
+        web_asked = 0;
+    web_seen = lv_tick_get() | 1u;
+    if (!w->modem)
+        return UI_PAGE_NO_MODULE;
+    if (!w->supported || !w->web_supported)
+        return w->asking ? UI_PAGE_COMING : UI_PAGE_OLD_MODULE;
+    if (!w->ssid[0])
+        return UI_PAGE_NO_WIFI;
+    if (!web_asked || lv_tick_elaps(web_asked) > WEB_ASK_MS) {
+        wifictl_web();
+        web_asked = lv_tick_get() | 1u;
     }
-    ui_set_hidden(qr_box, !url);
+    if (w->net == WIFICTL_NET_ON && w->ip[0])
+        return UI_PAGE_READY;
+    return w->net == WIFICTL_NET_FAILED ? UI_PAGE_UNREACHABLE : UI_PAGE_COMING;
 }
 
 /* Lignes de la page de configuration. L'afficher la fait ouvrir par le modem, qui allume son Wi-Fi
@@ -475,16 +471,7 @@ static void web_refresh(const wifictl_status_t *w, bool ready)
     char buf[200], name[SON_NAME_MAX];
     uint8_t pct;
     lv_color_t col = UI_COL_DIM;
-    bool page = false;
-    /* onglet resté hors de l'écran un moment : c'est un nouvel affichage */
-    if (!tab_seen || lv_tick_elaps(tab_seen) > 3000)
-        web_asked = 0;
-    tab_seen = lv_tick_get() | 1u;
-    bool can = ready && w->ssid[0] && w->web_supported;
-    if (can && (!web_asked || lv_tick_elaps(web_asked) > WEB_ASK_MS)) {
-        wifictl_web();
-        web_asked = lv_tick_get() | 1u;
-    }
+    bool page = ui_wifi_page() == UI_PAGE_READY;
     if (!ready || !w->ssid[0]) {
         ui_set_text(lbl_web, "—");
         buf[0] = 0;
@@ -494,8 +481,7 @@ static void web_refresh(const wifictl_status_t *w, bool ready)
     } else if (w->net == WIFICTL_NET_ON && w->ip[0]) {
         snprintf(buf, sizeof buf, "http://%s", w->ip);
         ui_set_text(lbl_web, buf);
-        qr_show(buf);
-        page = true;
+        ui_qr_set(qr, buf);
         col = UI_COL_ACCENT;
         if (sons_rx_progress(name, sizeof name, &pct))
             snprintf(buf, sizeof buf, "Réception de « %s » : %u %%", name, pct);
@@ -514,7 +500,7 @@ static void web_refresh(const wifictl_status_t *w, bool ready)
         snprintf(buf, sizeof buf, "Le Wi-Fi s'allume pour ouvrir la page : son adresse s'affichera ici.");
     }
     if (!page)
-        qr_show(NULL);
+        ui_qr_set(qr, NULL);
     ui_set_text_color(lbl_web, col);
     ui_set_text(lbl_web_hint, buf);
 }

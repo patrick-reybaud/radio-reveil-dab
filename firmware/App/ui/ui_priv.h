@@ -230,9 +230,10 @@ bool ui_github_busy(void);      /* fenêtre ouverte sur une recherche ou une ins
 void ui_github_tick(void);
 /* « Version 0.9.1 disponible » ; false s'il n'y a rien de nouveau */
 bool ui_github_offer(char *buf, size_t n);
-/* Déclarer un bug (ui_bug.c) : bouton de Réglages › Infos. Ouvre le clavier pour le titre, puis la
- * fenêtre qui suit l'envoi du ticket ; ou cette fenêtre tout de suite, si une déclaration est en cours
- * ou n'a pas abouti. */
+/* Déclarer un bug (ui_bug.c) : bouton de Réglages › Infos. Ouvre une fenêtre avec le QR code de la page
+ * du poste, où le journal se copie d'un bouton ; de là, l'envoi d'un ticket sur GitHub (clavier du titre,
+ * puis fenêtre de suivi). La fenêtre de suivi s'ouvre tout de suite si un envoi est en cours ou n'a pas
+ * abouti. */
 void ui_bug_start(void);
 bool ui_bug_busy(void);         /* fenêtre ouverte sur une déclaration en cours */
 void ui_bug_tick(void);
@@ -257,6 +258,25 @@ void ui_wifi_refresh_tab(void);
 void ui_wifi_open(bool back_to_update);
 bool ui_wifi_shown(void);
 void ui_wifi_tick(void);
+/* Page de configuration du poste, à l'adresse http://<ui_wf.ip>. À appeler à chaque rafraîchissement par ce
+ * qui donne son adresse à l'écran : c'est ce qui la fait ouvrir par le modem, puis la garde ouverte. */
+typedef enum {
+    UI_PAGE_READY,          /* ouverte */
+    UI_PAGE_COMING,         /* le Wi-Fi s'allume */
+    UI_PAGE_UNREACHABLE,    /* le réseau ne répond pas */
+    UI_PAGE_NO_WIFI,        /* aucun réseau réglé */
+    UI_PAGE_OLD_MODULE, UI_PAGE_NO_MODULE,
+} ui_page_t;
+ui_page_t ui_wifi_page(void);
+
+/* Adresse en QR code (ui_qr.c), sur un carré clair, caché tant qu'il n'y a pas d'adresse. `modules` : côté du
+ * code, bord non compris ; 25 pour 26 caractères au plus, 29 pour 42. `px` : pixels par module. */
+#define UI_QR_MODULES 25
+#define UI_QR_MODULES_LONG 29
+#define UI_QR_SIZE(modules, px) (((modules) + 4) * (px))
+#define UI_QR_URL_MAX 48
+lv_obj_t *ui_qr_create(lv_obj_t *parent, int32_t modules, int32_t px);
+void ui_qr_set(lv_obj_t *qr, const char *url);     /* NULL : le cache */
 /* Replay (scr_replay.c) : les listes, la recherche, les favoris, et les notifications de fin ou d'échec */
 lv_obj_t *scr_replay_create(void);
 lv_obj_t *scr_replay_show_create(void);

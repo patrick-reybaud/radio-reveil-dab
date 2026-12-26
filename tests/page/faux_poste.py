@@ -28,6 +28,9 @@ Variables :
     FAUX_MORCEAU     octets rendus au plus par « /journal » (4096 ; 16384 sur le poste)
     FAUX_PREMIER     numéro du plus ancien bloc au départ (12)
     FAUX_BLOCS       blocs remplis au départ (4,5), FAUX_GARDE : blocs gardés au plus (7)
+    FAUX_ADRESSE     adresse où écouter (127.0.0.1). Celle du Mac sur le réseau local, pour essayer la page
+                     comme sur le poste : le navigateur n'y tient plus la page pour sûre (ni partage, ni
+                     presse-papiers moderne, ni micro)
     FAUX_RYTHME      secondes entre deux lignes nouvelles (1.5 ; 0 : aucune)
 
 Pour changer d'état sans relancer : « POST /faux?muet=1 », « ?ancien=1 », « ?maj=1 », « ?essai=1 »
@@ -492,4 +495,4 @@ if __name__ == "__main__":
     remplir()
     threading.Thread(target=vivre, daemon=True).start()
     print("Faux poste : http://127.0.0.1:%d/" % port)
-    ThreadingHTTPServer(("127.0.0.1", port), Poste).serve_forever()
+    ThreadingHTTPServer((os.environ.get("FAUX_ADRESSE", "127.0.0.1"), port), Poste).serve_forever()
