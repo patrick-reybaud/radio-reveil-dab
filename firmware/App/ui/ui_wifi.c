@@ -6,7 +6,8 @@
  * au replay et à la mise à jour sans fil.
  *
  * L'onglet donne aussi l'adresse de la page de configuration du poste, où se déposent la clé Radio
- * France et les musiques du réveil : l'afficher demande au modem de l'ouvrir (wifictl_web).
+ * France et les musiques du réveil, en clair et en QR code : l'afficher demande au modem de l'ouvrir
+ * (wifictl_web).
  */
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +21,13 @@ wifictl_status_t ui_wf;
 /* Onglet */
 static lv_obj_t *lbl_name, *lbl_state, *btn_choose, *btn_test, *btn_forget, *lbl_forget, *lbl_key;
 static lv_obj_t *lbl_web, *lbl_web_hint;
+/* QR code : « http:// » et une adresse IPv4 tiennent toujours en 25 modules de côté. 7 pixels par module
+ * (0,75 mm sur cette dalle, 19 mm en tout) et le bord clair que demande la norme, réduit à 2 modules. */
+#define QR_PX 7
+#define QR_EDGE (2 * QR_PX)
+#define QR_BOX (25 * QR_PX + 2 * QR_EDGE)
+static lv_obj_t *qr_box, *qr;
+static char qr_url[32];    /* celle qui est dessinée */
 /* Page de configuration : demandée au modem à l'affichage de l'onglet, puis chaque minute */
 #define WEB_ASK_MS 60000
 static uint32_t web_asked, tab_seen;
@@ -401,32 +409,62 @@ void ui_wifi_build_tab(lv_obj_t *tab, int32_t row_w)
     lv_obj_set_pos(lbl_state, 0, 64);
 
     btn_choose = ui_btn(tab, LV_SYMBOL_WIFI "  Choisir un réseau", &ui_font_20, choose_cb, NULL);
-    lv_obj_set_size(btn_choose, row_w, 48);
+    int32_t side_w = (row_w - 252 - 2 * 12) / 2;
+    lv_obj_set_size(btn_choose, 252, 48);
     lv_obj_set_pos(btn_choose, 0, 92);
-    btn_test = ui_btn(tab, "Essayer la connexion", &ui_font_20, test_cb, NULL);
-    lv_obj_set_size(btn_test, (row_w - 12) / 2, 48);
-    lv_obj_set_pos(btn_test, 0, 148);
+    btn_test = ui_btn(tab, "Essayer", &ui_font_20, test_cb, NULL);
+    lv_obj_set_size(btn_test, side_w, 48);
+    lv_obj_set_pos(btn_test, 252 + 12, 92);
     btn_forget = ui_btn(tab, "", &ui_font_20, forget_cb, NULL);
     lbl_forget = lv_obj_get_child(btn_forget, 0);
-    lv_obj_set_size(btn_forget, (row_w - 12) / 2, 48);
-    lv_obj_set_pos(btn_forget, (row_w - 12) / 2 + 12, 148);
+    lv_obj_set_size(btn_forget, side_w, 48);
+    lv_obj_set_pos(btn_forget, 252 + 2 * 12 + side_w, 92);
 
-    /* Page de configuration : son adresse, à ouvrir depuis un appareil du même réseau */
+    /* Page de configuration : son adresse, à ouvrir depuis un appareil du même réseau, et à droite la
+     * même en QR code */
+    int32_t text_w = row_w - QR_BOX - 16;
     l = ui_label(tab, "Page de configuration", &ui_font_16, UI_COL_DIM);
-    lv_obj_set_pos(l, 0, 206);
+    lv_obj_set_pos(l, 0, 160);
     lbl_web = ui_label(tab, "", &ui_font_28, UI_COL_ACCENT);
-    lv_obj_set_width(lbl_web, row_w);
+    lv_obj_set_width(lbl_web, text_w);
     lv_label_set_long_mode(lbl_web, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(lbl_web, 0, 226);
-    lbl_web_hint = ui_label(tab, "", &ui_font_16, UI_COL_FAINT);
-    lv_obj_set_width(lbl_web_hint, row_w);
+    lv_obj_set_pos(lbl_web, 0, 182);
+    lbl_web_hint = ui_label(tab, "", &ui_font_16, UI_COL_DIM);
+    lv_obj_set_width(lbl_web_hint, text_w);
     lv_label_set_long_mode(lbl_web_hint, LV_LABEL_LONG_WRAP);
-    lv_obj_set_pos(lbl_web_hint, 0, 264);
+    lv_obj_set_pos(lbl_web_hint, 0, 222);
 
     lbl_key = ui_label(tab, "", &ui_font_16, UI_COL_TEXT);
-    lv_obj_set_width(lbl_key, row_w);
-    lv_label_set_long_mode(lbl_key, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(lbl_key, 0, 312);
+    lv_obj_set_width(lbl_key, text_w);
+    lv_label_set_long_mode(lbl_key, LV_LABEL_LONG_WRAP);
+    lv_obj_align(lbl_key, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    qr_box = lv_obj_create(tab);
+    lv_obj_remove_style_all(qr_box);
+    lv_obj_set_size(qr_box, QR_BOX, QR_BOX);
+    lv_obj_align(qr_box, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_remove_flag(qr_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(qr_box, UI_COL_TEXT, 0);
+    lv_obj_set_style_bg_opa(qr_box, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(qr_box, 8, 0);
+    qr = lv_qrcode_create(qr_box);
+    lv_qrcode_set_size(qr, 25 * QR_PX);
+    lv_qrcode_set_dark_color(qr, UI_COL_BG);
+    lv_qrcode_set_light_color(qr, UI_COL_TEXT);
+    lv_obj_center(qr);
+    lv_obj_add_flag(qr_box, LV_OBJ_FLAG_HIDDEN);
+    qr_url[0] = 0;
+}
+
+/* Montre l'adresse en QR code, ou le retire (NULL). Redessiné seulement si elle a changé. */
+static void qr_show(const char *url)
+{
+    if (url && strcmp(url, qr_url)) {
+        snprintf(qr_url, sizeof qr_url, "%s", url);
+        if (lv_qrcode_update(qr, url, (uint32_t)strlen(url)) != LV_RESULT_OK)
+            url = NULL, qr_url[0] = 0;
+    }
+    ui_set_hidden(qr_box, !url);
 }
 
 /* Lignes de la page de configuration. L'afficher la fait ouvrir par le modem, qui allume son Wi-Fi
@@ -437,6 +475,7 @@ static void web_refresh(const wifictl_status_t *w, bool ready)
     char buf[200], name[SON_NAME_MAX];
     uint8_t pct;
     lv_color_t col = UI_COL_DIM;
+    bool page = false;
     /* onglet resté hors de l'écran un moment : c'est un nouvel affichage */
     if (!tab_seen || lv_tick_elaps(tab_seen) > 3000)
         web_asked = 0;
@@ -455,15 +494,17 @@ static void web_refresh(const wifictl_status_t *w, bool ready)
     } else if (w->net == WIFICTL_NET_ON && w->ip[0]) {
         snprintf(buf, sizeof buf, "http://%s", w->ip);
         ui_set_text(lbl_web, buf);
+        qr_show(buf);
+        page = true;
         col = UI_COL_ACCENT;
         if (sons_rx_progress(name, sizeof name, &pct))
             snprintf(buf, sizeof buf, "Réception de « %s » : %u %%", name, pct);
         else if (!sons_ready())
-            snprintf(buf, sizeof buf, "À ouvrir sur un téléphone ou un ordinateur du même réseau : clé Radio France. "
+            snprintf(buf, sizeof buf, "Visez le carré avec l'appareil photo d'un téléphone relié au même Wi-Fi. "
                                       "Pas de musiques : la mémoire externe du poste ne répond pas.");
         else
-            snprintf(buf, sizeof buf, "À ouvrir sur un téléphone ou un ordinateur du même réseau, poste allumé : "
-                                      "musiques du réveil et du minuteur (%d sur %d), clé Radio France.",
+            snprintf(buf, sizeof buf, "Visez le carré avec l'appareil photo d'un téléphone relié au même Wi-Fi, "
+                                      "ou tapez cette adresse. Musiques du réveil : %d sur %d.",
                      sons_count(), SONS_MAX);
     } else if (w->net == WIFICTL_NET_FAILED) {
         ui_set_text(lbl_web, "Réseau injoignable");
@@ -472,6 +513,8 @@ static void web_refresh(const wifictl_status_t *w, bool ready)
         ui_set_text(lbl_web, "Connexion au réseau…");
         snprintf(buf, sizeof buf, "Le Wi-Fi s'allume pour ouvrir la page : son adresse s'affichera ici.");
     }
+    if (!page)
+        qr_show(NULL);
     ui_set_text_color(lbl_web, col);
     ui_set_text(lbl_web_hint, buf);
 }
@@ -512,7 +555,7 @@ void ui_wifi_refresh_tab(void)
 
     if (forget_armed && lv_tick_elaps(forget_armed) >= FORGET_CONFIRM_MS)
         forget_armed = 0;
-    ui_set_text(lbl_forget, forget_armed ? "Confirmer : appuyez encore" : "Oublier ce réseau");
+    ui_set_text(lbl_forget, forget_armed ? "Confirmer ?" : "Oublier");
     ui_set_bg_color(btn_forget, forget_armed ? UI_COL_RED : UI_COL_BTN);
     enable(btn_choose, ready);
     enable(btn_test, ready && w->ssid[0] && !job_running());

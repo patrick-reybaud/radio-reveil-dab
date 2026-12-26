@@ -22,6 +22,8 @@
 #define LV_FONT_CUSTOM_DECLARE LV_FONT_DECLARE(ui_font_16) LV_FONT_DECLARE(ui_font_20)
 #define LV_FONT_DEFAULT &ui_font_20
 
+#define LV_USE_QRCODE 1        /* adresse de la page de configuration (ui_wifi.c) */
+
 #define LV_USE_THEME_DEFAULT 1
 #define LV_THEME_DEFAULT_DARK 1
 
