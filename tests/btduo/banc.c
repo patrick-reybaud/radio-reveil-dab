@@ -324,16 +324,20 @@ static uint16_t enc_frames(void *c)
     return 128;
 }
 
+/* Comme le vrai encodeur : la longueur d'une trame n'est connue qu'après en avoir encodé une. Celui-ci
+ * rendait 119 d'emblée, et cachait la division par zéro qui arrêtait le module (test_sbc.c). */
+static bool enc_started;
 static uint16_t enc_len(void *c)
 {
     (void)c;
-    return 119;
+    return enc_started ? 119 : 0;
 }
 
 static uint8_t enc_encode(void *c, const int16_t *in, uint8_t *out)
 {
     (void)c, (void)in;
     memset(out, 0x9C, 119);
+    enc_started = true;
     return 0;
 }
 
@@ -341,6 +345,7 @@ const btstack_sbc_encoder_t *btstack_sbc_encoder_bluedroid_init_instance(btstack
 {
     static const btstack_sbc_encoder_t e = {enc_configure, enc_frames, enc_len, enc_encode};
     (void)ctx;
+    enc_started = false;
     return &e;
 }
 
@@ -783,6 +788,7 @@ typedef struct remote {
     bool we_are_configured, streaming;      /* ce qu'ELLE nous a fait, comme initiatrice */
     /* constats */
     int rx_media;           /* paquets de son reçus de nous */
+    int bad_media, media_frames;    /* dont mal formés ; trames SBC reçues en tout */
     int unanswered;         /* ses demandes restées sans réponse */
     int stray;              /* réponses reçues sans demande en cours : destinées à un autre */
     int rejected;           /* ses demandes refusées par nous */
@@ -1396,6 +1402,11 @@ static void remote_rx(remote_t *r, chan_t *c, const uint8_t *d, uint16_t n)
 {
     if (c == r->media) {
         r->rx_media++;
+        /* en-tête RTP (12 octets), nombre de trames sur 4 bits, puis ces trames, entières */
+        unsigned frames = n > 12 ? d[12] : 0;
+        if (n < 13 || frames < 1 || frames > 15 || n != 13 + frames * 119)
+            r->bad_media++;
+        r->media_frames += (int)frames;
         return;
     }
     if (c != r->sig || n < 2)
@@ -1511,10 +1522,14 @@ static void check_phone_alive(remote_t *p)
 
 static void check_streaming(remote_t *s, const char *what)
 {
-    int m0 = s->rx_media;
+    int m0 = s->rx_media, f0 = s->media_frames;
     run(1000);
     CHECK(seen("SPK ON") >= 1 && s->started && s->rx_media - m0 > 30, "%s : enceinte reliée, le son part (%d paquets en 1 s)",
           what, s->rx_media - m0);
+    /* 44 100 échantillons par seconde, 128 par trame : 344 trames */
+    CHECK(s->bad_media == 0 && s->media_frames - f0 > 320 && s->media_frames - f0 < 370,
+          "%s : paquets de son bien formés (%d mauvais), %d trames en 1 s pour 344 attendues", what, s->bad_media,
+          s->media_frames - f0);
 }
 
 /* 1. Référence : l'enceinte seule */

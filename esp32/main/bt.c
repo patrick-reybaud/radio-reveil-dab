@@ -21,6 +21,7 @@
 #include "memoire.h"
 #include "traces.h"
 #include "nvs.h"
+#include "sbclen.h"
 #include "sdkconfig.h"
 
 /* Les deux rôles A2DP à la fois, avec la pile BTstack (celle d'ESP-IDF n'en tient qu'un) :
@@ -139,6 +140,7 @@ static struct {
     int max_payload;
     uint8_t sbc[SBC_STORAGE];
     uint16_t sbc_count;
+    uint8_t frames;            /* trames SBC rangées dans `sbc` : 15 au plus, leur nombre tient sur 4 bits */
     bool ready_to_send;
     uint32_t rtp_ts;
 } tx;
@@ -235,15 +237,21 @@ static void spk_save(bool want)
 
 /* ---------------------------------------------------------------- émission vers l'enceinte */
 
+/* Octets d'une trame SBC, calculés à la configuration (sbclen.h) : l'encodeur répond zéro tant qu'il n'a
+ * rien encodé. Diviser par sa réponse arrêtait le module à la première trame envoyée à une enceinte
+ * (IntegerDivideByZero, poste du 26/12/2026 ; tous les modules depuis le 18/12/2026, jusqu'au 0.15.0). */
+static uint16_t sbc_len;
+
 static void send_media(void)
 {
-    int frame_bytes = enc->sbc_buffer_length(&enc_ctx);
-    uint8_t n_frames = (uint8_t)(tx.sbc_count / frame_bytes);
-    tx.sbc[0] = n_frames;   /* en-tête SBC du paquet A2DP : nombre de trames */
-    a2dp_source_stream_send_media_payload_rtp(spk.cid, source_seid, 0, tx.rtp_ts, tx.sbc, tx.sbc_count + 1);
-    tx.rtp_ts += n_frames * enc->num_audio_frames(&enc_ctx);
-    tx.sbc_count = 0;
     tx.ready_to_send = false;
+    if (!tx.frames)
+        return;
+    tx.sbc[0] = tx.frames;  /* en-tête SBC du paquet A2DP : nombre de trames */
+    a2dp_source_stream_send_media_payload_rtp(spk.cid, source_seid, 0, tx.rtp_ts, tx.sbc, tx.sbc_count + 1);
+    tx.rtp_ts += tx.frames * enc->num_audio_frames(&enc_ctx);
+    tx.sbc_count = 0;
+    tx.frames = 0;
     spk_packets++;
 }
 
@@ -251,9 +259,7 @@ static void send_media(void)
 static void fill_sbc(void)
 {
     unsigned per = enc->num_audio_frames(&enc_ctx);
-    uint16_t len = enc->sbc_buffer_length(&enc_ctx);
-    /* 15 trames au plus par paquet : leur nombre tient sur 4 bits dans l'en-tête */
-    while (tx.samples_ready >= per && (tx.max_payload - 1 - tx.sbc_count) >= len && tx.sbc_count / len < 15) {
+    while (tx.samples_ready >= per && tx.max_payload - 1 - tx.sbc_count >= sbc_len && tx.frames < 15) {
         int16_t pcm[16 * 8 * 2];   /* 128 trames stéréo au plus (16 blocs × 8 sous-bandes) */
         uint32_t got = audio_read(audio_spk, (uint8_t *)pcm, per);
         if (got < per) {
@@ -262,7 +268,11 @@ static void fill_sbc(void)
         }
         spk_out_frames += per;
         enc->encode_signed_16(&enc_ctx, pcm, &tx.sbc[1 + tx.sbc_count]);
-        tx.sbc_count += len;
+        uint16_t made = enc->sbc_buffer_length(&enc_ctx);   /* connue maintenant */
+        if (made)
+            sbc_len = made;
+        tx.sbc_count += sbc_len;
+        tx.frames++;
         tx.samples_ready -= per;
     }
 }
@@ -285,7 +295,9 @@ static void tx_timer_cb(btstack_timer_source_t *t)
     if (tx.ready_to_send)
         return;
     fill_sbc();
-    if (tx.sbc_count + 1 + enc->sbc_buffer_length(&enc_ctx) > tx.max_payload) {
+    /* paquet plein : par sa taille, ou par ses quinze trames (il ne partait jamais dans ce second cas,
+     * et le son s'arrêtait, quand l'enceinte accepte de longs paquets de trames courtes) */
+    if (tx.frames && (tx.sbc_count + 1 + sbc_len > tx.max_payload || tx.frames == 15)) {
         tx.ready_to_send = true;
         a2dp_source_stream_endpoint_request_can_send_now(spk.cid, source_seid);
     }
@@ -619,10 +631,11 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
         ESP_LOGI(TAG, "enceinte : SBC %" PRIu32 " Hz, mode %d, bitpool %u", rate, cm, bp);
         link_event("SPK CFG %" PRIu32 " bp=%u", rate, bp);
         forget_postponed_discovery(a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(packet));
+        uint8_t blocks = a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet);
+        uint8_t subbands = a2dp_subevent_signaling_media_codec_sbc_configuration_get_subbands(packet);
+        sbc_len = sbc_frame_len(blocks, subbands, mode, bp);
         enc = btstack_sbc_encoder_bluedroid_init_instance(&enc_ctx);
-        enc->configure(&enc_ctx, SBC_MODE_STANDARD,
-                       a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet),
-                       a2dp_subevent_signaling_media_codec_sbc_configuration_get_subbands(packet),
+        enc->configure(&enc_ctx, SBC_MODE_STANDARD, blocks, subbands,
                        (btstack_sbc_allocation_method_t)(a2dp_subevent_signaling_media_codec_sbc_configuration_get_allocation_method(packet) - 1),
                        rate, bp, mode);
         break;

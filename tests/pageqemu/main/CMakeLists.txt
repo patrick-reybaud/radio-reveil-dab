@@ -6,7 +6,7 @@ idf_component_register(
          "${MODEM}/bug.c" "${MODEM}/bugcat.c"
     INCLUDE_DIRS "${MODEM}" "../../../firmware/App/bt"
     REQUIRES esp_eth esp_netif esp_event esp_http_server app_update esp_app_format mbedtls nvs_flash esp_timer
-             esp_wifi esp_system esp_http_client esp-tls
+             esp_wifi esp_system esp_psram spi_flash esp_http_client esp-tls
     EMBED_TXTFILES "${MODEM}/page.html")
 # comme dans le module : traces.c note la cause d'un arrêt sur erreur avant le redémarrage
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")

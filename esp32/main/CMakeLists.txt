@@ -5,7 +5,7 @@ idf_component_register(
     INCLUDE_DIRS "." "../../firmware/App/bt"
     REQUIRES esp_driver_spi esp_driver_gpio bt btstack nvs_flash esp_app_format
              esp_wifi esp_netif esp_event esp_http_server app_update
-             esp_http_client mbedtls json esp_psram esp_coex esp_timer esp_system
+             esp_http_client mbedtls json esp_psram esp_coex esp_timer esp_system spi_flash
     EMBED_TXTFILES "page.html" "maj_cle.pem"
 )
 

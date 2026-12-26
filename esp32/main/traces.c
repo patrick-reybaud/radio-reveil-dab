@@ -9,6 +9,9 @@
 #include "esp_attr.h"
 #include "esp_cpu_utils.h"
 #include "esp_debug_helpers.h"
+#include "esp_memory_utils.h"
+#include "esp_private/cache_utils.h"
+#include "esp_private/esp_psram_extram.h"
 #include "esp_private/panic_internal.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -75,6 +78,12 @@ void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info)
             crash.stack[crash.n++] = esp_cpu_process_stack_pc(bt.pc);
     }
     crash.magic = CRASH_MAGIC;
+    /* L'anneau des traces est en mémoire externe : ses dernières lignes sont encore dans le cache, que
+     * le redémarrage jette. Sans cette recopie, le journal rendait des caractères quelconques à leur
+     * place (poste du 26/12/2026). Pas si le cache est coupé : l'arrêt est tombé pendant une écriture en
+     * flash, et y toucher en provoquerait un second. */
+    if (ring && esp_ptr_external_ram(ring) && spi_flash_cache_enabled())
+        esp_psram_extram_writeback_cache();
     __real_esp_panic_handler(info);
 }
 

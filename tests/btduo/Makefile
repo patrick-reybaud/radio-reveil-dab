@@ -15,7 +15,9 @@ AVANT := 31400d5
 PILE := $(S)/classic/a2dp.c $(S)/classic/a2dp_sink.c $(S)/classic/a2dp_source.c \
   $(S)/classic/avdtp_initiator.c $(S)/classic/avdtp_sink.c $(S)/classic/avdtp_source.c $(S)/classic/avdtp_util.c \
   $(S)/classic/sdp_util.c $(S)/btstack_util.c $(S)/btstack_linked_list.c $(S)/btstack_memory.c $(S)/btstack_memory_pool.c
-CFLAGS := -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
+# Une division par zéro arrête le module, mais pas un Mac : elle arrête donc le banc
+CFLAGS := -std=gnu11 -O1 -g -fsanitize=address,undefined -fsanitize=integer-divide-by-zero \
+  -fno-sanitize-recover=integer-divide-by-zero -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
   -Istubs -I$(ROOT)/esp32/main -I$(ROOT)/firmware/App/bt -I$(S) -I$(BTSTACK_ROOT)/platform/embedded \
   -I$(BTSTACK_ROOT)/3rd-party/bluedroid/encoder/include -I$(BTSTACK_ROOT)/3rd-party/bluedroid/decoder/include \
   -I$(BTSTACK_ROOT)/3rd-party/yxml -I$(BTSTACK_ROOT)/3rd-party/md5 -I$(BTSTACK_ROOT)/3rd-party/micro-ecc
@@ -27,9 +29,19 @@ F := avdtp_acceptor_stream_config_subsm
 VERS_GARDE := -D$(F)=__wrap_$(F) -D$(F)_run=__wrap_$(F)_run
 VERS_PILE := -D$(F)=__real_$(F) -D$(F)_run=__real_$(F)_run
 
-all: $(B)/apres/banc $(B)/test_btctl
+all: $(B)/apres/banc $(B)/test_btctl $(B)/test_sbc
+	$(B)/test_sbc
 	$(B)/apres/banc
 	$(B)/test_btctl
+
+# Longueur des trames envoyées à l'enceinte, face au vrai encodeur
+BLUEDROID := $(BTSTACK_ROOT)/3rd-party/bluedroid
+$(B)/test_sbc: test_sbc.c $(ROOT)/esp32/main/sbclen.h | $(B)/apres
+	$(CC) -std=gnu11 -O1 -w -Istubs -I$(ROOT)/esp32/main -I$(S) -I$(BTSTACK_ROOT)/platform/embedded -I$(BLUEDROID)/encoder/include \
+	  -I$(BLUEDROID)/decoder/include test_sbc.c $(S)/classic/btstack_sbc_bluedroid.c \
+	  $(wildcard $(S)/classic/btstack_sbc_common.c) $(wildcard $(S)/classic/btstack_sbc.c) $(S)/classic/btstack_sbc_plc.c \
+	  $(S)/btstack_util.c \
+	  $(wildcard $(BLUEDROID)/encoder/srce/*.c) $(wildcard $(BLUEDROID)/decoder/srce/*.c) -o $@
 
 # Côté radio : ce que btctl.c comprend des événements de l'enceinte, cause de l'échec comprise
 A := $(ROOT)/firmware/App
