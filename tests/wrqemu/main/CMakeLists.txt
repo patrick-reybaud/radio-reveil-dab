@@ -3,7 +3,7 @@ set(RADIO "${CMAKE_CURRENT_LIST_DIR}/../../../firmware/App")
 # Le vrai code du module (replay.c et ce dont il dépend, wradio.c), et de la radio ce qui reçoit les
 # canaux de données (rpchan.c)
 idf_component_register(
-    SRCS "banc.c" "${MODEM}/replay.c" "${MODEM}/rpapi.c" "${MODEM}/wradio.c" "${MODEM}/m4a.c" "${MODEM}/chan.c"
+    SRCS "banc.c" "${MODEM}/memoire.c" "${MODEM}/replay.c" "${MODEM}/rpapi.c" "${MODEM}/wradio.c" "${MODEM}/m4a.c" "${MODEM}/chan.c"
          "${RADIO}/replay/rpchan.c"
     INCLUDE_DIRS "${MODEM}" "${RADIO}/bt" "${RADIO}/replay"
     REQUIRES esp_eth esp_netif esp_event esp_http_client esp-tls mbedtls nvs_flash esp_timer json)

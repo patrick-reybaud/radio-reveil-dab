@@ -19,7 +19,6 @@
 #include "btlink_proto.h"
 #include "esp_app_desc.h"
 #include "esp_attr.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -27,7 +26,7 @@
 #include "freertos/task.h"
 #include "link.h"
 #include "majnet.h"
-#include "mbedtls/platform.h"
+#include "memoire.h"
 #include "net.h"
 #include "nvs_flash.h"
 #include "replay.h"
@@ -36,48 +35,7 @@
 #include "wifi.h"
 #include "sdkconfig.h"
 
-#ifndef CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC
-#error "sdkconfig périmé (CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC manque) : supprimez esp32/sdkconfig et recompilez"
-#endif
-
 static const char *TAG = "main";
-
-/* ---------------------------------------------------------------- mémoire externe */
-
-static bool ext_ram_ok;
-
-/* La mémoire externe (PSRAM) n'est plus contrôlée par ESP-IDF au démarrage : son contrôle arrête le
- * modem pour toujours si elle est en panne. On l'essaie ici, et on s'en passe si elle ne tient pas. */
-static void ext_ram_check(void)
-{
-    const size_t n = 64 * 1024 / sizeof(uint32_t);
-    uint32_t *p = heap_caps_malloc(n * sizeof(uint32_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!p) {
-        ESP_LOGW(TAG, "pas de mémoire externe : pas de replay, le reste fonctionne");
-        return;
-    }
-    bool ok = true;
-    for (int pass = 0; pass < 2 && ok; pass++) {
-        uint32_t seed = pass ? 0xA5A5A5A5u : 0x5A5A5A5Au;
-        for (size_t i = 0; i < n; i++)
-            p[i] = seed ^ (uint32_t)(i * 2654435761u);
-        for (size_t i = 0; i < n && ok; i++)
-            ok = p[i] == (seed ^ (uint32_t)(i * 2654435761u));
-    }
-    heap_caps_free(p);
-    ext_ram_ok = ok;
-    if (!ok)
-        ESP_LOGE(TAG, "mémoire externe défaillante : elle n'est pas utilisée");
-}
-
-/* mbedTLS (HTTPS du replay, mais aussi le WPA2 du Wi-Fi, donc le mode mise à jour) : en mémoire
- * externe de préférence, pour laisser l'interne au Bluetooth, et en mémoire interne à défaut. */
-static void *tls_calloc(size_t n, size_t size)
-{
-    if (ext_ram_ok)
-        return heap_caps_calloc_prefer(n, size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    return heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-}
 
 /* ---------------------------------------------------------------- arrêts répétés */
 
@@ -139,8 +97,7 @@ void app_main(void)
     bool nvs = nvs_start();
     if (!nvs)
         net_no_nvs();
-    ext_ram_check();
-    mbedtls_platform_set_calloc_free(tls_calloc, heap_caps_free);
+    memoire_init();             /* après la mémoire des réglages, qui garde ses tables en mémoire interne */
     bool unstable = crash_loop();
 
     audio_init();

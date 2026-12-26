@@ -18,3 +18,5 @@ cd tests/pageqemu && ./lancer.sh
 ```
 
 Il construit dans `build/`, ou dans le dossier donné par `BUILD`, et finit par « N échec(s) ».
+`SANS_EXT=1 ./lancer.sh` refait l'essai sur un module sans mémoire externe : l'anneau des traces est
+alors en mémoire interne (`esp32/main/memoire.c`).

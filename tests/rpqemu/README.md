@@ -22,6 +22,23 @@ python ~/esp/esp-idf/tools/idf_tools.py install qemu-xtensa     # une fois
 cd tests/rpqemu && ./lancer.sh                                  # trois minutes
 ```
 
+## Mémoire serrée
+
+Sur le poste, Bluetooth, Wi-Fi et page de configuration en service ensemble, il ne reste qu'une
+dizaine de kilo-octets de mémoire interne ; l'émulateur, qui n'a ni Bluetooth ni Wi-Fi, en a 250.
+Le banc peut la serrer avant de commencer : il prend tout, puis rend un bloc sur deux.
+
+```sh
+SERRE=10000 BUILD=/tmp/rp_serre ./lancer.sh                 # 10 Ko libres, en morceaux de 1500 octets
+SERRE=3000 BLOC=400 BUILD=/tmp/rp_miettes ./lancer.sh       # 3 Ko, en miettes de 400 octets
+SERRE=10000 SANS_REPLI=1 BUILD=/tmp/rp_sans ./lancer.sh     # et le malloc() du module 0.14.0
+```
+
+Les deux premiers doivent finir par « 0 échec(s) » et « allocations refusées : 0 ». Le troisième
+montre la panne du 26 décembre 2026 (« HTTP_CLIENT: Allocation failed » à chaque demande) : voir
+`docs/MISE_A_JOUR_MODULE_0.14.1.md`. Ces réglages ne sont lus qu'à la configuration : un dossier
+`BUILD` par réglage.
+
 La clé de l'Open API est lue dans `.radiofrance_local`, à la racine du dépôt (jamais versionné) ;
 elle se retrouve dans le dossier de construction (`build/`, ou celui donné par `BUILD`), nulle part
 ailleurs. Une vingtaine de demandes à l'API par passage, sur les mille permises par jour.

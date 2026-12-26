@@ -25,6 +25,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "memoire.h"
 #include "net.h"
 #include "nvs_flash.h"
 #include "replay.h"
@@ -289,11 +290,73 @@ static int play(uint32_t id, uint32_t sec, bool aac, uint32_t bytes, int seconds
     return au.bytes ? (int)pdTICKS_TO_MS(first) : -1;
 }
 
+/* ---------------------------------------------------------------- mémoire serrée */
+
+#ifdef BANC_SERRE
+/* Allocations refusées : les premières sont gardées, pour dire à la fin ce qui a manqué */
+static struct {
+    size_t size;
+    uint32_t caps;
+    const char *fn;
+} refus[24];
+static volatile uint32_t refus_n;
+static uint32_t refus_avant;
+
+static void on_refus(size_t size, uint32_t caps, const char *fn)
+{
+    uint32_t i = refus_n++;
+    if (i < sizeof refus / sizeof refus[0]) {
+        refus[i].size = size;
+        refus[i].caps = caps;
+        refus[i].fn = fn;
+    }
+}
+
+/* Met la mémoire interne dans l'état du poste quand Bluetooth, Wi-Fi et page de configuration
+ * tournent ensemble : `keep` octets libres, en morceaux de `hole` octets au plus. Tout est pris par
+ * blocs de `hole`, puis un bloc sur deux est rendu : ses voisins restent pris, il ne se recolle à
+ * rien. */
+static void squeeze(size_t keep, size_t hole)
+{
+    typedef struct blk {
+        struct blk *next;
+    } blk_t;
+    blk_t *all = NULL, *b;
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    while ((b = heap_caps_malloc(hole, caps)) != NULL) {
+        b->next = all;
+        all = b;
+    }
+    for (size_t n = hole / 2; n >= 16; n /= 2)      /* les restes, jusqu'aux miettes */
+        while (heap_caps_malloc(n, caps))
+            ;
+    for (b = all; b && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < keep;) {
+        blk_t *kept = b->next, *next = kept ? kept->next : NULL;
+        heap_caps_free(b);
+        b = next;
+    }
+    refus_avant = refus_n;
+    printf("   mémoire serrée : interne %u octets libres, plus grand bloc %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+}
+
+static void refus_report(void)
+{
+    uint32_t n = refus_n;
+    printf("   allocations refusées depuis que la mémoire est serrée : %lu\n", (unsigned long)(n - refus_avant));
+    for (uint32_t i = refus_avant; i < n && i < sizeof refus / sizeof refus[0]; i++)
+        printf("     %u octets, mémoire %s, %s\n", (unsigned)refus[i].size,
+               refus[i].caps & MALLOC_CAP_SPIRAM ? "externe" : refus[i].caps & (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) ? "interne" : "au choix",
+               refus[i].fn ? refus[i].fn : "?");
+}
+#endif
+
 static void memory(const char *when)
 {
     TaskHandle_t p = xTaskGetHandle("rp_play"), l = xTaskGetHandle("rp_list");
+    memoire_poll();
     printf("   mémoire %s : interne %u libres (au plus bas %u), externe %u libres (au plus bas %u) ; piles : écoute %u, listes %u\n",
-           when, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+           when, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
            p ? (unsigned)uxTaskGetStackHighWaterMark(p) : 0, l ? (unsigned)uxTaskGetStackHighWaterMark(l) : 0);
 }
@@ -304,6 +367,11 @@ void app_main(void)
     char c[BL_MSG_MAX + 16];
     have_ip = xSemaphoreCreateBinary();
     nvs_flash_init();
+    memoire_init();
+#ifdef BANC_SANS_REPLI
+    heap_caps_malloc_extmem_enable((size_t)-1);     /* malloc() du module 0.14.0 : mémoire interne seule */
+    printf("ESSAI SANS REPLI : malloc() ne sert que la mémoire interne, comme le module 0.14.0\n");
+#endif
     esp_log_level_set("HTTP_CLIENT", ESP_LOG_ERROR);
     printf("\n== banc du replay ==\n");
     CHECK(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) >= 2 * 1024 * 1024);
@@ -315,6 +383,17 @@ void app_main(void)
 
     say("RP KEY " RF_KEY);
     CHECK(key_ok);
+#ifdef BANC_SERRE
+    /* Le poste du 26/12/2026 : replay déjà lancé (ses tâches existent), puis plus de mémoire
+     * interne. Tout ce qui suit doit marcher quand même. */
+    say("RP FQ essai");
+    vTaskDelay(pdMS_TO_TICKS(200));
+    heap_caps_register_failed_alloc_callback(on_refus);
+    squeeze(BANC_SERRE, BANC_BLOC);
+#ifndef BANC_SANS_REPLI
+    memoire_poll();             /* dans le module : toutes les 5 s (link.c) */
+#endif
+#endif
 
     /* --- épisodes d'une émission que Radio France ne publie presque plus qu'en M4A --- */
     printf("\n-- épisodes d'Affaires sensibles, pour une radio qui ne lit que le MP3 : l'Open API seule\n");
@@ -445,6 +524,9 @@ void app_main(void)
     say("RP STOP");
     say("RP STAT");
     memory("à la fin");
+#ifdef BANC_SERRE
+    refus_report();
+#endif
     printf("\n== %d échec(s) ==\n", fails);
     vTaskDelay(portMAX_DELAY);
 }

@@ -16,6 +16,7 @@
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
 #include "link.h"
+#include "memoire.h"
 #include "nvs.h"
 
 static const char *TAG = "wifi";
@@ -176,6 +177,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         snprintf(ip, sizeof ip, IPSTR, IP2STR(&e->ip_info.ip));
         tries = 0;
         ESP_LOGI(TAG, "relié au réseau %s, adresse %s", cur_ssid, ip);
+        memoire_note(MEMOIRE_WIFI);
         link_event("%s STA %s", ev_prefix, ip);
         if (net_updating())
             net_announce_old();

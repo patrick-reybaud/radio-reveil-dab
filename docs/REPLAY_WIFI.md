@@ -172,7 +172,9 @@ Faits sur Mac (`make -C tests/replay`, simulateur) :
 À vérifier sur les cartes :
 
 - [ ] mémoire externe détectée sur l'Audio Kit qui sert de modem (`bt send RP STAT` : `ext` > 0), et
-      mémoire interne restante pendant Wi-Fi + Bluetooth + HTTPS (`ram`) ;
+      mémoire interne restante pendant Wi-Fi + Bluetooth + HTTPS (`ram`) — jamais mesurée, et elle a
+      manqué sur le poste le 26 décembre 2026 : [`MISE_A_JOUR_MODULE_0.14.1.md`](MISE_A_JOUR_MODULE_0.14.1.md) ;
+      depuis, le module l'écrit dans le journal (lignes `memoire:`) ;
 - [ ] enceinte reliée pendant un replay : trames de silence et retards dans les traces du modem ;
 - [ ] erreurs DAB Wi-Fi allumé et éteint (`status`, compteurs AU et Reed-Solomon) ;
 - [ ] téléphone qui joue, puis reprise du replay ;

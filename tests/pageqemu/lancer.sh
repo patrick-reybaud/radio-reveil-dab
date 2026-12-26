@@ -1,6 +1,7 @@
 #!/bin/sh
 # Construit le banc, le fait tourner dans QEMU, et interroge son serveur avec curl.
 #   . ~/esp/esp-idf/export.sh && ./lancer.sh            BUILD=<dossier> pour construire ailleurs
+#   SANS_EXT=1 ./lancer.sh      le même essai sur un module sans mémoire externe (PSRAM absente)
 set -e
 cd "$(dirname "$0")"
 B=${BUILD:-build}
@@ -13,7 +14,8 @@ idf.py -B "$B" -D SDKCONFIG="$B/sdkconfig" build > "$J" 2>&1 || { grep -E "error
 (cd "$B" && python -m esptool --chip esp32 merge_bin --fill-flash-size 4MB -o flash.bin @flash_args > /dev/null)
 C="$B/console.log"
 : > "$C"
-"$Q" -nographic -machine esp32 -m 4M -drive file="$B/flash.bin",if=mtd,format=raw \
+[ -n "$SANS_EXT" ] && EXT="" || EXT="-m 4M"
+"$Q" -nographic -machine esp32 $EXT -drive file="$B/flash.bin",if=mtd,format=raw \
     -nic user,model=open_eth,hostfwd=tcp:127.0.0.1:$PORT-:80 \
     -global driver=timer.esp32.timg,property=wdt_disable,value=true -serial file:"$C" -monitor none &
 QPID=$!

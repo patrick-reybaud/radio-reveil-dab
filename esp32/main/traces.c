@@ -2,6 +2,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_app_desc.h"
@@ -15,11 +16,14 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "memoire.h"
 
 static const char *TAG = "journal";
 
-/* Mémoire qu'un redémarrage du programme n'efface pas (elle est perdue quand la radio coupe le module) */
-static __NOINIT_ATTR jrncat_ring_t ring;
+/* L'anneau des traces, en mémoire externe : ses 12 Ko manquaient à la mémoire interne (memoire.h).
+ * Un redémarrage du programme ne l'efface pas (memoire_garde) ; il est perdu quand la radio coupe le
+ * module. */
+static jrncat_ring_t *ring;
 static jrncat_t cat;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static vprintf_like_t serial;
@@ -129,10 +133,16 @@ static SemaphoreHandle_t reply_sem;
 
 void traces_init(void)
 {
-    jrncat_init(&cat, &ring, (uint16_t)esp_random());
+    bool kept;
     reply_sem = xSemaphoreCreateBinary();
-    ready = true;
-    serial = esp_log_set_vprintf(hook);
+    ring = memoire_garde(sizeof *ring, &kept);
+    if (ring) {
+        if (!kept)
+            ring->magic = 0;    /* ce bloc ne vient pas d'un redémarrage du programme : anneau vide */
+        jrncat_init(&cat, ring, (uint16_t)esp_random());
+        ready = true;
+        serial = esp_log_set_vprintf(hook);
+    }
     boot_report();
 }
 
@@ -168,6 +178,8 @@ void traces_lost(void)
 
 uint32_t traces_module_tail(size_t max)
 {
+    if (!ready)
+        return 0;
     portENTER_CRITICAL(&mux);
     uint32_t pos = jrncat_tail(&cat, max);
     portEXIT_CRITICAL(&mux);
@@ -176,6 +188,8 @@ uint32_t traces_module_tail(size_t max)
 
 size_t traces_module_read(uint32_t *pos, char *buf, size_t n)
 {
+    if (!ready)
+        return 0;
     portENTER_CRITICAL(&mux);
     size_t k = jrncat_read(&cat, pos, buf, n);
     portEXIT_CRITICAL(&mux);
@@ -191,7 +205,7 @@ static volatile bool state_on, state_got;
 static uint32_t block_cap;
 static jrncat_piece_t piece;
 static volatile bool piece_on;
-static jrncat_etat_t etat;
+static jrncat_etat_t *etat;         /* alloué à la première demande de la page, gardé ensuite */
 static volatile bool etat_on;
 static uint16_t next_id;
 
@@ -229,7 +243,7 @@ bool traces_command(const char *cmd)
     }
     if (!strncmp(cmd, "ETAT ", 5)) {
         if (etat_on)
-            jrncat_etat_msg(&etat, cmd);
+            jrncat_etat_msg(etat, cmd);
         if (reply_sem)
             xSemaphoreGive(reply_sem);
         return true;
@@ -301,22 +315,24 @@ bool traces_etat(char *json, size_t size)
 {
     if (!link_is_up())
         return false;
+    if (!etat && !(etat = malloc(sizeof *etat)))
+        return false;
     xSemaphoreTake(reply_sem, 0);
-    jrncat_etat_begin(&etat);
+    jrncat_etat_begin(etat);
     etat_on = true;
     link_event("ETAT ?");
     TickType_t progress = xTaskGetTickCount();
     int n = 0;
-    while (!etat.done && xTaskGetTickCount() - progress < pdMS_TO_TICKS(REPLY_MS)) {
+    while (!etat->done && xTaskGetTickCount() - progress < pdMS_TO_TICKS(REPLY_MS)) {
         xSemaphoreTake(reply_sem, pdMS_TO_TICKS(100));
-        if (etat.n != n) {
-            n = etat.n;
+        if (etat->n != n) {
+            n = etat->n;
             progress = xTaskGetTickCount();
         }
     }
     etat_on = false;
-    bool ok = etat.done && etat.len < size;
+    bool ok = etat->done && etat->len < size;
     if (ok)
-        memcpy(json, etat.json, etat.len + 1);
+        memcpy(json, etat->json, etat->len + 1);
     return ok;
 }

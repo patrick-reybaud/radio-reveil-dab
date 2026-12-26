@@ -23,6 +23,7 @@
 #include "fw_stage.h"
 #include "link.h"
 #include "majnet.h"
+#include "memoire.h"
 #include "mbedtls/sha256.h"
 #include "net.h"
 #include "freertos/semphr.h"
@@ -237,7 +238,8 @@ const char *update_install_module(update_read_t rd, void *ctx, size_t total, con
         installing = false;
         return BUSY;
     }
-    uint8_t *buf = malloc(BLOCK);
+    /* En mémoire interne : la flash s'écrit 32 octets à la fois depuis un tampon de mémoire externe */
+    uint8_t *buf = heap_caps_malloc(BLOCK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     esp_ota_handle_t ota = 0;
     const char *err = NULL;
     mbedtls_sha256_context h;
@@ -616,11 +618,18 @@ static esp_err_t plain(httpd_req_t *req, const char *status, const char *text)
  * la clé : sans clé de session, pour qui est sur le réseau de la maison (from_our_page). */
 static esp_err_t etat_get(httpd_req_t *req)
 {
-    static char json[2600], poste[sizeof ((jrncat_etat_t *)0)->json];
+    enum { JSON = 2600, POSTE = sizeof ((jrncat_etat_t *)0)->json };
     char ssid[80], rf[120], page[24] = "";
     web_used();
     if (!from_our_page(req))
         return plain(req, "403 Forbidden", NOT_OURS);
+    /* le temps de la réponse seulement, et hors de la mémoire interne (memoire.h) */
+    char *json = malloc(JSON), *poste = malloc(POSTE);
+    if (!json || !poste) {
+        free(json);
+        free(poste);
+        return plain(req, "503 Service Unavailable", "Mémoire du module insuffisante pour l'instant.");
+    }
     wifi_ap_record_t ap = {0};
     bool joined = net_ip()[0] && esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
     uint8_t mac[6] = {0};
@@ -629,28 +638,31 @@ static esp_err_t etat_get(httpd_req_t *req)
     jrncat_json_str(rf, sizeof rf, replay_key_text());
     if (!on)
         snprintf(page, sizeof page, ",\"page_min\":%u", (unsigned)((replay_net_hold_left() + 59999u) / 60000u));
-    int n = snprintf(json, sizeof json,
+    int n = snprintf(json, JSON,
                      "{\"module\":{\"version\":\"%s\",\"marche\":%lu,\"reset\":\"%s\",\"tas\":%u,\"tas_min\":%u,\"ext\":%u,"
                      "\"ssid\":%s,\"ip\":\"%s\",\"rssi\":%d,\"canal\":%d,\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\","
                      "\"bt\":%s,\"maj\":%s,\"lien\":%s,\"rf\":%s%s},\"poste\":",
                      esp_app_get_description()->version, (unsigned long)(esp_timer_get_time() / 1000000), traces_reset_text(),
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), ssid, net_ip(), joined ? ap.rssi : 0,
                      joined ? ap.primary : 0, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bt_is_on() ? "true" : "false",
                      on ? "true" : "false", link_is_up() ? "true" : "false", rf, page);
     /* La radio : son état, puis celui de son journal. Muette (non reliée, ou d'avant la 0.15.0) : null. */
-    bool answers = traces_etat(poste, sizeof poste);
-    n += snprintf(json + n, sizeof json - (size_t)n, "%s,\"journal\":", answers ? poste : "null");
+    bool answers = traces_etat(poste, POSTE);
+    n += snprintf(json + n, JSON - (size_t)n, "%s,\"journal\":", answers ? poste : "null");
     jrncat_state_t js;
     if (answers && traces_journal_state(&js) == TRACES_OK)
-        snprintf(json + n, sizeof json - (size_t)n, "{\"premier\":%lu,\"dernier\":%lu,\"rempli\":%lu,\"bloc\":%lu}}",
+        snprintf(json + n, JSON - (size_t)n, "{\"premier\":%lu,\"dernier\":%lu,\"rempli\":%lu,\"bloc\":%lu}}",
                  (unsigned long)js.first, (unsigned long)js.last, (unsigned long)js.fill, (unsigned long)js.cap);
     else
-        snprintf(json + n, sizeof json - (size_t)n, "null}");
+        snprintf(json + n, JSON - (size_t)n, "null}");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_sendstr(req, json);
+    esp_err_t e = httpd_resp_sendstr(req, json);
+    free(json);
+    free(poste);
+    return e;
 }
 
 /* « GET /journal?bloc=<n>&de=<position> » : un morceau du journal du poste, tel que la radio le garde
@@ -764,6 +776,7 @@ static bool server_start(void)
             server = NULL;
             return false;
         }
+    memoire_note(MEMOIRE_PAGE);
     return true;
 }
 

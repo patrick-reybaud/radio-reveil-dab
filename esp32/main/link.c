@@ -7,6 +7,7 @@
 
 #include "audio.h"
 #include "bt.h"
+#include "memoire.h"
 #include "btlink_proto.h"
 #include "chan.h"
 #include "driver/gpio.h"
@@ -431,6 +432,7 @@ static void stats_task(void *arg)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(5000));
         bt_stats_log();
+        memoire_poll();
         audio_stats_t a;
         audio_stats(audio_phone, &a);
         if (a.in_frames != snd) {

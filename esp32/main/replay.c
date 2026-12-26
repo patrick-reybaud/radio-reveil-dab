@@ -705,15 +705,15 @@ static bool web_ask(const char *host, const char *path, uint8_t gen, TickType_t 
 
 static void run_web(const job_t *j)
 {
-    static wradio_parse_t ps;        /* hors de la pile : 4 Ko */
+    /* 4 Ko : hors de la pile, et hors de la mémoire interne (memoire.h) */
+    wradio_parse_t *ps = malloc(sizeof *ps);
     static char path[WRADIO_PATH_MAX];
     static uint8_t first;            /* serveur qui a répondu la dernière fois : on recommence par lui */
     char line[48];
     const char *err = NULL;
     bool done = false;
     TickType_t t0 = xTaskGetTickCount();
-    wradio_parse_init(&ps);
-    if (!store) {
+    if (!ps || !store) {
         err = "MEM";
     } else if (!wradio_search_path(path, sizeof path, j->top ? "" : j->url, j->top ? j->station : "")) {
         err = "DIR";
@@ -724,12 +724,12 @@ static void run_web(const job_t *j)
     }
     for (int i = 0; !err && !done && i < WRADIO_HOSTS && list_gen == j->gen; i++) {
         int h = (first + i) % WRADIO_HOSTS;
-        wradio_parse_init(&ps);
-        done = web_ask(wradio_hosts[h], path, j->gen, t0, &ps);
-        if (!done && ps.found) {
+        wradio_parse_init(ps);
+        done = web_ask(wradio_hosts[h], path, j->gen, t0, ps);
+        if (!done && ps->found) {
             /* coupée en route : ce qui est parti vers la radio reste, et on le dit incomplet. Un
              * autre serveur rendrait les mêmes stations une seconde fois. */
-            ps.more = true;
+            ps->more = true;
             done = true;
         }
         if (done)
@@ -737,17 +737,20 @@ static void run_web(const job_t *j)
         else if (xTaskGetTickCount() - t0 > pdMS_TO_TICKS(WEB_MS))
             break;
     }
-    if (list_gen != j->gen)
+    if (list_gen != j->gen) {
+        free(ps);
         return;                  /* la radio a demandé autre chose entre-temps */
+    }
     if (done)
-        ESP_LOGI(TAG, "annuaire : %d stations, %d écartées%s, en %" PRIu32 " ms", ps.found, ps.unplayable,
-                 ps.more ? ", davantage" : "", (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount() - t0));
+        ESP_LOGI(TAG, "annuaire : %d stations, %d écartées%s, en %" PRIu32 " ms", ps->found, ps->unplayable,
+                 ps->more ? ", davantage" : "", (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount() - t0));
     if (err)
         snprintf(line, sizeof line, "E\t%s\n", err);
     else if (!done)
         snprintf(line, sizeof line, "E\tDIR\n");
     else
-        snprintf(line, sizeof line, "N\t%d\t%s\n", ps.unplayable, ps.more ? "+" : "");
+        snprintf(line, sizeof line, "N\t%d\t%s\n", ps->unplayable, ps->more ? "+" : "");
+    free(ps);
     if (out(j->gen, line))
         chan_finish(BL_CH_LIST, j->gen);
 }

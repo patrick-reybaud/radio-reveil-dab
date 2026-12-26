@@ -217,6 +217,12 @@ static char evs[EV_MAX][BL_MSG_MAX];
 static uint32_t ev_at[EV_MAX];
 static int n_evs;
 
+/* bt.c fait dire ce qu'il reste de mémoire quand le Bluetooth démarre (memoire.c du module) */
+void memoire_note(unsigned what)
+{
+    (void)what;
+}
+
 void link_event(const char *fmt, ...)
 {
     va_list ap;

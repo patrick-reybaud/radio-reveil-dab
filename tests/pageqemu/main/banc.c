@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 #include "link.h"
 #include "majnet.h"
+#include "memoire.h"
 #include "net.h"
 #include "nvs_flash.h"
 #include "btlink_flux.h"
@@ -337,6 +338,7 @@ void app_main(void)
     have_ip = xSemaphoreCreateBinary();
     to_radio = xQueueCreate(16, BL_MSG_MAX);
     nvs_flash_init();
+    memoire_init();
     printf("\n== banc de la page de configuration ==\n");
     xTaskCreate(radio_task, "radio", 4096, NULL, 4, NULL);
     network();
@@ -352,6 +354,7 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(1000));
         radio_old = s >= 0 && cat[SLOTS - 1].used && !strcmp(cat[SLOTS - 1].name, "radio ancienne");
         TaskHandle_t h = xTaskGetHandle("httpd");
+        memoire_poll();
         printf("bilan : %d anomalie(s), pile du serveur %u octets de marge, mémoire libre au plus bas %u, gardes %d\n", fails,
                h ? (unsigned)uxTaskGetStackHighWaterMark(h) : 0, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                holds);

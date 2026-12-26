@@ -11,6 +11,11 @@ K=../../.radiofrance_local
 RF_KEY=$(tr -d ' \n\r' < "$K")
 BANC_NOW=$(date +%s)
 export RF_KEY BANC_NOW
+# Mémoire serrée : SERRE=10000 ne laisse que 10 000 octets de mémoire interne, en morceaux de BLOC
+# octets au plus (1500 d'origine) ; SANS_REPLI=1 y ajoute le malloc() du module 0.14.0. Ces réglages
+# ne sont lus qu'à la configuration : donner un dossier BUILD à chacun.
+if [ -n "$SERRE" ]; then BLOC=${BLOC:-1500}; export SERRE BLOC; fi
+[ -n "$SANS_REPLI" ] && export SANS_REPLI
 mkdir -p "$B"
 J="$B/construction.log"
 idf.py -B "$B" -D SDKCONFIG="$B/sdkconfig" build > "$J" 2>&1 || { grep -E "error|Error" "$J" | head; exit 1; }

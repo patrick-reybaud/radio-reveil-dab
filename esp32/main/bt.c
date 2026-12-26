@@ -18,6 +18,7 @@
 #include "hci_dump.h"
 #include "hci_dump_embedded_stdout.h"
 #include "link.h"
+#include "memoire.h"
 #include "traces.h"
 #include "nvs.h"
 #include "sdkconfig.h"
@@ -1081,6 +1082,7 @@ static void hci_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
             on = true;
             gap_local_bd_addr(a);
             ESP_LOGI(TAG, "Bluetooth en marche, adresse %s, nom « %s »", addr_str(a), CONFIG_BTLINK_DEVICE_NAME);
+            memoire_note(MEMOIRE_BT);
             link_event("BT ON %s", CONFIG_BTLINK_DEVICE_NAME);
             report_mode();
             spk.tries = 0;

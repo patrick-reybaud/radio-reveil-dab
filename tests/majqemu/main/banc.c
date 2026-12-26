@@ -25,6 +25,7 @@
 #include "fw_stage.h"
 #include "link.h"
 #include "majnet.h"
+#include "memoire.h"
 #include "net.h"
 #include "nvs_flash.h"
 #include "replay.h"
@@ -166,6 +167,7 @@ void app_main(void)
     answered = xSemaphoreCreateBinary();
     have_ip = xSemaphoreCreateBinary();
     nvs_flash_init();
+    memoire_init();
     esp_log_set_vprintf(watch_log);
     printf("\n== banc de mise à jour par GitHub ==\n");
     network();

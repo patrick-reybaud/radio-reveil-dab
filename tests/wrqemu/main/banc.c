@@ -27,6 +27,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "memoire.h"
 #include "net.h"
 #include "nvs_flash.h"
 #include "replay.h"
@@ -368,6 +369,7 @@ void app_main(void)
     esp_log_level_set("*", ESP_LOG_WARN);
     esp_log_level_set("replay", ESP_LOG_INFO);
     nvs_flash_init();
+    memoire_init();
     network();
     printf("\n== banc des radios en ligne : adresse %s ==\n", ip);
     rpchan_init(&ops);
