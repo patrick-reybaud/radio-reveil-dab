@@ -56,7 +56,7 @@ const char *ui_state_text(radio_state_t st)
     case RADIO_PLAYING: return "En écoute";
     case RADIO_NO_SIGNAL: return "Pas de réception, nouvel essai…";
     case RADIO_SCANNING: return "Recherche des stations…";
-    case RADIO_ERROR: return "Récepteur DAB absent";
+    case RADIO_ERROR: return "Récepteur absent : débranchez le poste 10 s";
     }
     return "";
 }

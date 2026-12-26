@@ -5,6 +5,7 @@
 #define USBH_C100_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 void usb_host_init(void);
@@ -16,6 +17,9 @@ void usb_host_power(bool on);
 void usb_host_shutdown(void);
 /* Un appareil est branché sur le port, prêt ou non (c100_present() dit s'il est prêt) */
 bool usb_host_attached(void);
+
+/* État du port en une ligne, pour le journal quand le récepteur manque */
+void usb_host_diag(char *out, size_t size);
 
 /* Dongle énumérés et prêt à recevoir des commandes */
 bool c100_present(void);

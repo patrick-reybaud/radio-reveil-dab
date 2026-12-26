@@ -76,12 +76,21 @@ TickType_t xTaskGetTickCount(void) { return tick; }
 void vTaskDelay(TickType_t n) { tick += n; static uint32_t ms; ms += n; real_time(ms / 1000); ms %= 1000; }
 void HAL_Delay(uint32_t ms) { vTaskDelay(ms); }
 HAL_StatusTypeDef HAL_IWDG_Refresh(IWDG_HandleTypeDef *h) { since_kick = 0; return HAL_OK; }
-HAL_StatusTypeDef HAL_RTCEx_SetWakeUpTimer_IT(RTC_HandleTypeDef *h, uint32_t n, uint32_t clk) { return wut_ok ? HAL_OK : HAL_ERROR; }
+static uint32_t last_wut;            /* durée du Stop demandée au RTC, en secondes */
+HAL_StatusTypeDef HAL_RTCEx_SetWakeUpTimer_IT(RTC_HandleTypeDef *h, uint32_t n, uint32_t clk) { last_wut = n + 1; return wut_ok ? HAL_OK : HAL_ERROR; }
 GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *g, uint32_t pin)
 {
     return g == GPIOC && (button || tick < button_until) ? GPIO_PIN_SET : GPIO_PIN_RESET;
 }
-void system_clock_restore(void) { if (apb4_cut) rcc.APB4ENR = 2; }
+/* Fréquence des bus : choisie, prise par la relance des horloges, puis réglages qui en dépendent */
+static uint32_t bus_chosen = 200000, bus_real = 200000, bus_settled = 200000;
+static int retimes;
+uint32_t system_bus_khz(void) { return bus_chosen; }
+bool system_bus_allowed(uint32_t khz) { return khz == 200000 || khz == 170000 || khz == 162500; }
+void system_bus_select(uint32_t khz) { CHECK(!audio && pending_event >= 0); bus_chosen = khz; }
+void system_bus_settle(void) { CHECK(bus_real == bus_chosen && pending_event >= 0); bus_settled = bus_real; }
+void log_retime(void) { CHECK(bus_settled == bus_real); retimes++; }
+void system_clock_restore(void) { bus_real = bus_chosen; if (apb4_cut) rcc.APB4ENR = 2; }
 
 void EXTI9_5_IRQHandler(void);
 void EXTI15_10_IRQHandler(void);
@@ -142,6 +151,8 @@ bool app_next_alarm(int64_t *u, int *i) { if (alarm_utc && u) *u = alarm_utc; re
 void app_display_restored(void) {}
 void app_peek(void) { peeks++; }
 void app_radio_on(void) { radio_on_calls++; }
+static app_mode_t mode = APP_STANDBY;
+app_mode_t app_mode(void) { return mode; }
 /* comme app.c : l'arrêt complet est redemandé ; ici le doigt se lève alors, et un appui bref
  * relancera le poste au troisième Stop */
 void app_deep_off(void)
@@ -194,6 +205,9 @@ void lv_obj_invalidate(lv_obj_t *o) {}
 void platform_backlight(uint8_t p) {}
 static uint32_t radio_busy_until;
 void radio_get_status(radio_status_t *s) { s->state = tick < radio_busy_until ? RADIO_PLAYING : radio; }
+static uint32_t radio_stop_ms = 300; /* temps que met la radio à s'arrêter */
+static int radio_stops;
+void radio_stop(void) { radio_stops++; radio_busy_until = tick + radio_stop_ms; radio = RADIO_OFF; }
 
 /* ---------------------------------------------------------------- la boucle principale */
 
@@ -634,6 +648,79 @@ int main(int argc, char **argv)
     power_request(PLATFORM_LP_CLOCK);
     RUN_UNTIL(stops == 4);
     CHECK(screen && !audio);           /* veille à l'heure affichée : écran allumé, son coupé */
+
+    title("fréquence des bus : changée par un Stop d'une seconde, poste allumé, puis l'écoute reprend");
+    reset();
+    mode = APP_RADIO;
+    radio = RADIO_PLAYING;
+    radio_stops = retimes = 0;
+    power_bus_change(170000);
+    loop(20);
+    CHECK(stops == 0 && radio_stops == 0);      /* l'écran a le temps de l'annoncer */
+    RUN_UNTIL(stops == 1);
+    CHECK(last_wut == 1 && radio_stops == 1);
+    CHECK(bus_real == 170000 && bus_settled == 170000 && retimes == 1);
+    CHECK(audio && radio_on_calls == 1);        /* écoute relancée */
+    loop(5);
+    CHECK(modem && stops == 1);                 /* modem rallumé, et un seul Stop */
+    mode = APP_STANDBY;
+    radio = RADIO_OFF;
+
+    title("après ce changement, la veille ordinaire dort de nouveau par tranches de 15 s, à la même fréquence");
+    reset();
+    ask_sleep();
+    RUN_UNTIL(stops == 2);
+    CHECK(last_wut == 15 && bus_real == 170000 && bus_settled == 170000);
+    app_user_activity();
+    loop(3);
+
+    title("fréquence des bus : récepteur long à s'arrêter (dix secondes), chien de garde rechargé");
+    reset();
+    mode = APP_RADIO;
+    radio = RADIO_PLAYING;
+    radio_stop_ms = 10000;
+    power_bus_change(162500);
+    RUN_UNTIL(stops == 1);
+    CHECK(bus_real == 162500 && audio);
+    radio_stop_ms = 300;
+
+    title("fréquence des bus : récepteur qui ne s'arrête pas, rien ne change et l'écoute reprend");
+    reset();
+    radio_on_calls = 0;
+    radio_stop_ms = 1000000;
+    power_bus_change(200000);
+    RUN_UNTIL(radio_on_calls == 1);
+    CHECK(stops == 0 && bus_real == 162500 && bus_chosen == 162500 && audio);
+    radio_stop_ms = 300;
+    radio_busy_until = 0;
+
+    title("fréquence des bus : refusée pendant une mise à jour, ou si elle n'est pas connue");
+    reset();
+    upd_busy = true;
+    CHECK(!power_bus_change(200000));
+    loop(200);
+    CHECK(stops == 0 && bus_real == 162500);
+    upd_busy = false;
+    CHECK(power_bus_change(200000));
+    upd_busy = true;                            /* commencée juste après la demande */
+    loop(200);
+    CHECK(stops == 0 && bus_real == 162500);
+    upd_busy = false;
+    CHECK(!power_bus_change(123456));
+    loop(200);
+    CHECK(stops == 0 && bus_real == 162500);
+
+    title("fréquence des bus : temporisateur RTC refusé, pas de Stop, rien ne change");
+    reset();
+    wut_ok = false;
+    power_bus_change(200000);
+    loop(200);
+    CHECK(stops == 0 && bus_real == 162500 && audio);
+    wut_ok = true;
+    power_bus_change(200000);
+    RUN_UNTIL(bus_real == 200000);
+    CHECK(bus_settled == 200000);
+    mode = APP_STANDBY;
 
     CHECK(stops_total > 20 && load_resyncs == stops_total);
     printf(fails ? "\n%d échec(s) sur %d contrôles\n" : "\ntout est bon (%d contrôles)\n", fails ? fails : checks, checks);

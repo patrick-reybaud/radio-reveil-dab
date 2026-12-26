@@ -48,6 +48,17 @@ void log_init(void)
     lock = xSemaphoreCreateMutex();
 }
 
+void log_retime(void)
+{
+    if (lock)
+        xSemaphoreTake(lock, portMAX_DELAY);
+    HAL_UART_Init(&huart);
+    HAL_UARTEx_EnableFifoMode(&huart);
+    __HAL_UART_ENABLE_IT(&huart, UART_IT_RXNE);
+    if (lock)
+        xSemaphoreGive(lock);
+}
+
 static void out(const char *s, size_t n)
 {
     HAL_UART_Transmit(&huart, (const uint8_t *)s, n, 100);

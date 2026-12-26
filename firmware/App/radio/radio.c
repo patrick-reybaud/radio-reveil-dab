@@ -138,24 +138,30 @@ static void usb_wait(uint32_t ms)
  * annoncé au démarrage suivant, ou s'est annoncé sans jamais répondre ; le poste disait « récepteur
  * absent » et rien ne le relançait, il fallait le débrancher. Après un échec, le 5 V est donc coupé
  * et l'hôte USB remis à zéro, 5 s puis 20 s, avant de réessayer : boîtier fermé, c'est tout ce qu'on
- * peut faire d'ici pour un récepteur planté. Une commande qui arrive entre-temps interrompt l'attente. */
+ * peut faire d'ici pour un récepteur planté. Seule l'extinction de la radio interrompt la relance : choisir
+ * une autre station l'interrompait aussi, si bien qu'elle n'allait jamais au bout (même poste, 18:19). */
+static volatile bool stop_asked;         /* radio_stop() demandé, pas encore exécuté */
+
 static bool dongle_on(void)
 {
     static const uint16_t off_s[] = {0, 5, 20};
+    char diag[180];
     if (dongle_ready && c100_present())
         return true;
     dongle_ready = false;
     set_state(RADIO_STARTING);
     for (unsigned n = 0; n < sizeof off_s / sizeof off_s[0]; n++) {
         if (n) {
+            usb_host_diag(diag, sizeof diag);
+            LOGW("radio", "port USB : %s", diag);
             LOGW("radio", "récepteur %s : 5 V coupé %u s, puis nouvel essai (%u sur 3)",
                  usb_host_attached() ? "branché mais muet" : "absent", off_s[n], n + 1);
             usb_host_shutdown();
             usb_started = false;
             TickType_t t0 = xTaskGetTickCount();
-            while (xTaskGetTickCount() - t0 < pdMS_TO_TICKS(off_s[n] * 1000u) && !uxQueueMessagesWaiting(cmdq))
+            while (xTaskGetTickCount() - t0 < pdMS_TO_TICKS(off_s[n] * 1000u) && !stop_asked)
                 vTaskDelay(pdMS_TO_TICKS(20));
-            if (uxQueueMessagesWaiting(cmdq))
+            if (stop_asked)
                 break;
         }
         if (!usb_started) {
@@ -166,7 +172,7 @@ static bool dongle_on(void)
         }
         /* Énumération : jusqu'à 15 s (le dongle met plusieurs secondes à démarrer) */
         TickType_t t0 = xTaskGetTickCount();
-        while (!c100_present() && xTaskGetTickCount() - t0 < pdMS_TO_TICKS(15000) && !(n && uxQueueMessagesWaiting(cmdq)))
+        while (!c100_present() && xTaskGetTickCount() - t0 < pdMS_TO_TICKS(15000) && !stop_asked)
             usb_wait(10);
         for (int i = 0; c100_present() && i < 3 && !dongle_ready; i++)
             dongle_ready = c100_init();
@@ -177,7 +183,12 @@ static bool dongle_on(void)
         }
     }
     if (!dongle_ready) {
-        LOGE("radio", "dongle absent");
+        if (stop_asked) {
+            LOG("radio", "radio éteinte avant que le récepteur réponde");
+        } else {
+            usb_host_diag(diag, sizeof diag);
+            LOGE("radio", "dongle absent ; port USB : %s", diag);
+        }
         set_state(RADIO_ERROR);
         return false;
     }
@@ -634,6 +645,7 @@ static void radio_task(void *arg)
             have = do_play(c.sid, &c);
             break;
         case CMD_STOP:
+            stop_asked = false;
             playing = false;
             dongle_off();
             LOCK();
@@ -1160,6 +1172,7 @@ void radio_stop(void)
     tone_on = false;
     fx_reset();     /* un effet ne survit pas à l'extinction : la radio se rallume toujours normale */
     replay_off();
+    stop_asked = true;
     send(CMD_STOP, 0, false);
 }
 

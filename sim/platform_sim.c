@@ -114,16 +114,12 @@ uint32_t platform_bus_khz(void)
     return bus_khz;
 }
 
-uint32_t platform_bus_abandoned_khz(void)
+bool platform_bus_set(uint32_t khz)
 {
-    return 0;
-}
-
-void platform_bus_set(uint32_t khz)
-{
-    bus_khz = khz;      /* la carte redémarre ; ici le réglage est pris tout de suite */
+    bus_khz = khz;      /* la carte y met quelques secondes */
     if (sim_verbose)
         printf("[plateforme] bus du processeur : %lu kHz\n", (unsigned long)khz);
+    return true;
 }
 
 void platform_cpu_info(uint16_t *mhz, uint8_t *load)

@@ -58,83 +58,46 @@ static void main_task(void *arg);
  * exprès dans le multiplex 8B (196,9 à 198,4 MHz). Si 8B se dégrade avec lui, c'est bien l'horloge
  * des bus qui brouille le tuner.
  *
- * Le réglage demandé est gardé dans une mémoire que le redémarrage n'efface pas, pas en flash : une
- * coupure de courant ramène toujours 200 MHz. Boîtier fermé, rien d'autre ne rattrape un réglage
- * avec lequel le poste ne tiendrait pas : trois démarrages de suite sans dix minutes de marche, et
- * il est abandonné. */
-#define BUS_MAGIC 0x42555331u           /* « BUS1 » */
+ * Le changement se fait poste en marche, à la sortie d'un court mode Stop (power.c), qui relance de
+ * toute façon toutes les horloges. Il se faisait par un redémarrage : le récepteur DAB, laissé sous
+ * tension, en restait parfois absent du port USB jusqu'à une coupure du secteur (poste du 26/12/2026,
+ * deux fois). Rien n'est gardé : tout redémarrage, voulu ou non, ramène 200 MHz. */
 #define BUS_N_ORIGIN 160u
-#define BUS_BOOTS_MAX 3u
-#define BUS_HEALTHY_MS 600000u
-static struct {
-    uint32_t magic;
-    uint16_t n, boots;
-    uint32_t check;
-} bus_try __attribute__((section(".journal_noinit.bus")));
 static const uint16_t bus_ns[] = {160, 158, 136, 132, 130};
-static uint16_t pll_n = BUS_N_ORIGIN, bus_gave_up_n;
-
-static uint32_t bus_check(uint16_t n)
-{
-    return BUS_MAGIC ^ ((uint32_t)n << 16 | n) ^ 0x00FF5A5Au;
-}
-
-static bool bus_n_allowed(uint32_t n)
-{
-    for (unsigned i = 0; i < sizeof bus_ns / sizeof bus_ns[0]; i++)
-        if (bus_ns[i] == n)
-            return true;
-    return false;
-}
-
-/* Au démarrage seulement, avant de régler les horloges */
-static void bus_boot(void)
-{
-    /* Mise sous tension : le réglage d'essai ne vaut plus, même si la mémoire a gardé son contenu le
-     * temps d'une coupure brève. C'est le recours quand l'écran ne permet plus de le défaire :
-     * débrancher le poste. (La cause du démarrage n'est effacée que plus tard, par power_init.) */
-    if (RCC->RSR & (RCC_RSR_PORRSTF | RCC_RSR_BORRSTF)) {
-        bus_try.magic = 0;
-        return;
-    }
-    if (bus_try.magic != BUS_MAGIC || bus_try.check != bus_check(bus_try.n) || !bus_n_allowed(bus_try.n)) {
-        bus_try.magic = 0;              /* mise sous tension, ou rien de demandé : 200 MHz */
-        return;
-    }
-    if (bus_try.n == BUS_N_ORIGIN)
-        return;
-    if (bus_try.boots >= BUS_BOOTS_MAX) {
-        bus_gave_up_n = bus_try.n;
-        bus_try.magic = 0;
-        return;
-    }
-    bus_try.boots++;
-    pll_n = bus_try.n;
-}
+static uint16_t pll_n = BUS_N_ORIGIN;
 
 uint32_t system_bus_khz(void)
 {
     return pll_n * 1250u;
 }
 
-uint32_t system_bus_abandoned_khz(void)
-{
-    return bus_gave_up_n * 1250u;
-}
-
 bool system_bus_allowed(uint32_t khz)
 {
-    return khz % 1250u == 0 && bus_n_allowed(khz / 1250u);
+    for (unsigned i = 0; i < sizeof bus_ns / sizeof bus_ns[0]; i++)
+        if (bus_ns[i] * 1250u == khz)
+            return true;
+    return false;
 }
 
-void system_bus_request(uint32_t khz)
+/* Ces deux fonctions encadrent la relance des horloges à la sortie du Stop (stop_once, power.c),
+ * interruptions masquées et SDRAM en auto-rafraîchissement pour la première */
+void system_bus_select(uint32_t khz)
 {
-    if (!system_bus_allowed(khz))
-        return;
-    bus_try.n = (uint16_t)(khz / 1250u);
-    bus_try.boots = 0;
-    bus_try.check = bus_check(bus_try.n);
-    bus_try.magic = BUS_MAGIC;
+    if (system_bus_allowed(khz))
+        pll_n = (uint16_t)(khz / 1250u);
+}
+
+void system_bus_settle(void)
+{
+    /* Rafraîchissement de la SDRAM : ses 4096 lignes en 64 ms, soit une ligne toutes les 15,6 µs, comptées
+     * en périodes de son horloge (celle des bus, divisée par deux). Le pilote de la carte le règle pour
+     * 100 MHz : à une horloge plus lente, il serait trop lent d'autant. Ses autres délais, comptés en
+     * périodes eux aussi, ne font que s'allonger. */
+    HAL_SDRAM_ProgramRefreshRate(&hsdram[0], system_bus_khz() / 2u * 15625u / 1000000u - 20u);
+    /* le battement de FreeRTOS compte les cycles du cœur */
+    SystemCoreClock = system_core_khz() * 1000u;
+    SysTick->LOAD = SystemCoreClock / configTICK_RATE_HZ - 1u;
+    SysTick->VAL = 0;
 }
 
 /* Carte d'identité de l'image, à une position fixe (script de lien) : le chargeur de démarrage
@@ -149,7 +112,6 @@ int main(void)
     SCB->VTOR = (uint32_t)g_pfnVectors;
     init_sections();
     journal_early_init();   /* avant la première trace : reprend celles d'avant le redémarrage */
-    bus_boot();             /* fréquence des bus à l'essai : avant de régler les horloges */
     MPU_Config();
     SCB_EnableICache();
     SCB_EnableDCache();
@@ -164,13 +126,6 @@ int main(void)
     printf("\n\n");
     LOG("main", "démarrage : radio " FW_VERSION " (" __DATE__ " " __TIME__ "), cœur %lu MHz, bus %lu MHz",
         (unsigned long)(SystemCoreClock / 1000000), (unsigned long)(HAL_RCC_GetHCLKFreq() / 1000000));
-    if (pll_n != BUS_N_ORIGIN)
-        LOGW("main", "fréquence des bus à l'essai : %lu,%lu MHz au lieu de 200 (démarrage n° %u de l'essai)",
-             (unsigned long)(system_bus_khz() / 1000u), (unsigned long)(system_bus_khz() % 1000u / 100u), bus_try.boots);
-    if (bus_gave_up_n)
-        LOGE("main", "fréquence des bus %lu,%lu MHz abandonnée : %u démarrages de suite sans dix minutes de marche. Retour à 200 MHz",
-             (unsigned long)(system_bus_abandoned_khz() / 1000u), (unsigned long)(system_bus_abandoned_khz() % 1000u / 100u),
-             (unsigned)BUS_BOOTS_MAX);
 
     /* 16 Ko : LVGL, toute l'interface, la console et l'entrée en veille passent par cette pile.
      * Mesuré le 18/12/2026 avec 8 Ko : 2,2 Ko de marge après quelques écrans et un arrêt complet,
@@ -190,15 +145,6 @@ static void main_task(void *arg)
     BSP_LED_Init(LED1);
     if (BSP_SDRAM_Init(0) != BSP_ERROR_NONE)
         LOGE("main", "SDRAM : erreur");
-    if (pll_n != BUS_N_ORIGIN) {
-        /* Rafraîchissement de la SDRAM : ses 4096 lignes en 64 ms, soit une ligne toutes les 15,6 µs,
-         * comptées en périodes de son horloge (celle des bus, divisée par deux). Le pilote de la
-         * carte le règle pour 100 MHz : à une horloge plus lente, il serait trop lent d'autant. Ses
-         * autres délais, comptés en périodes eux aussi, ne font que s'allonger. */
-        uint32_t sdclk_khz = system_bus_khz() / 2u;
-        if (HAL_SDRAM_ProgramRefreshRate(&hsdram[0], sdclk_khz * 15625u / 1000000u - 20u) != HAL_OK)
-            LOGE("main", "SDRAM : rafraîchissement non réglé");
-    }
     clock_rtc_init();
     power_init();
     ethphy_sleep();     /* le circuit Ethernet de la carte ne sert pas : en sommeil, son horloge de 50 MHz avec lui */
@@ -250,10 +196,6 @@ static void main_task(void *arg)
             fwupdate_ui_alive();
             platform_amp_poll();
             power_kick();
-            if (bus_try.magic == BUS_MAGIC && bus_try.boots && now > pdMS_TO_TICKS(BUS_HEALTHY_MS)) {
-                bus_try.boots = 0;
-                LOG("main", "fréquence des bus à l'essai : dix minutes de marche, elle est gardée");
-            }
         }
         power_poll();
         /* Plus de voyant qui clignote chaque seconde : boîtier fermé, personne ne le voit, et c'est

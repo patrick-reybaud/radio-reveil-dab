@@ -49,6 +49,12 @@ void power_enable(bool on);
 uint32_t power_sleep_once(void);
 uint32_t power_test_wut(void);
 
+/* Change la fréquence des bus (main.h) sans redémarrer : au prochain passage de power_poll, la radio et
+ * le modem s'arrêtent comme pour une veille, le processeur passe une seconde en Stop, en sort avec la
+ * nouvelle fréquence, et l'écoute reprend. Trois à dix secondes en tout, l'écran figé. false : pas
+ * maintenant (mise à jour, dépôt d'un son, bug en cours de déclaration, réveil proche). */
+bool power_bus_change(uint32_t khz);
+
 /* Implémentation de platform.h : `level` est un platform_lp_t */
 void power_request(int level);
 void power_set_alarm(int64_t utc);

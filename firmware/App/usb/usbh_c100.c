@@ -174,6 +174,21 @@ void usb_host_shutdown(void)
     __HAL_RCC_USB1_OTG_HS_RELEASE_RESET();
 }
 
+/* Ce que le contrôleur et le circuit USB3320 voient du port : 5 V commandé (PPWR) et présent (ASVLD, donné
+ * par le circuit), appareil branché, niveau des deux fils, surintensité. « contrôleur en erreur » : il n'a
+ * pas pu s'initialiser, ce qui arrive si le circuit USB ne lui donne plus son horloge de 60 MHz. */
+void usb_host_diag(char *out, size_t size)
+{
+    const USB_OTG_GlobalTypeDef *otg = USB1_OTG_HS;
+    uint32_t hprt = *(volatile uint32_t *)(USB1_OTG_HS_PERIPH_BASE + USB_OTG_HOST_PORT_BASE), ctl = otg->GOTGCTL;
+    const HCD_HandleTypeDef *h = host.pData;
+    snprintf(out, size, "%s5 V commandé %s, présent %s ; appareil %s, fils %lu%s ; étape %d/%d (HPRT %08lx, OTG %08lx)",
+             !h || h->State == HAL_HCD_STATE_ERROR ? "contrôleur en erreur ; " : "", hprt & USB_OTG_HPRT_PPWR ? "oui" : "non",
+             ctl & USB_OTG_GOTGCTL_ASVLD ? "oui" : "non", hprt & USB_OTG_HPRT_PCSTS ? "vu" : "non vu",
+             (unsigned long)((hprt & USB_OTG_HPRT_PLSTS) >> USB_OTG_HPRT_PLSTS_Pos), hprt & USB_OTG_HPRT_POCA ? ", surintensité" : "",
+             (int)host.gState, (int)host.EnumState, (unsigned long)hprt, (unsigned long)ctl);
+}
+
 bool usb_host_attached(void)
 {
     return powered && host.device.is_connected != 0U;

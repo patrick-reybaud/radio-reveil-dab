@@ -6,6 +6,8 @@
 #include <stdio.h>
 
 void log_init(void);
+/* L'horloge des bus a changé : le débit de la console en dépend */
+void log_retime(void);
 
 /* Niveaux : les trois premiers vont dans le journal (ce sont ceux de journal.h), le dernier ne sort
  * que sur le port série. */

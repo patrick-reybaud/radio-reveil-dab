@@ -270,6 +270,9 @@ static void sdram_command(uint32_t mode)
     HAL_SDRAM_SendCommand(&hsdram[0], &c, 0xFFFF);
 }
 
+/* Fréquence des bus à prendre en sortant du Stop, 0 = aucune (power_bus_change) */
+static uint32_t bus_next;
+
 /* Un cycle de sommeil en Stop ; retourne la cause du réveil */
 /* button_only : seul le bouton Wakeup (et le RTC) réveille la carte, pas le tactile ni le
  * joystick (arrêt complet) */
@@ -277,7 +280,7 @@ static uint32_t stop_once(bool button_only)
 {
     power_kick();
     wake_reason = 0;
-    if (start_wut(WAKE_PERIOD_S) != HAL_OK) {
+    if (start_wut(bus_next ? 1 : WAKE_PERIOD_S) != HAL_OK) {
         /* Sans ce temporisateur, rien ne sortirait la carte du Stop à temps pour recharger le chien
          * de garde : on ne dort pas, et l'appelant réessaiera */
         static bool said;
@@ -311,6 +314,8 @@ static uint32_t stop_once(bool button_only)
     HAL_PWREx_EnterSTOPMode(PWR_LOWPOWERREGULATOR_ON, PWR_STOPENTRY_WFI, PWR_D1_DOMAIN);
 
     /* Au réveil : horloges sur HSI → on relance HSE et les PLL */
+    if (bus_next)
+        system_bus_select(bus_next);
     system_clock_restore();
     /* Vu une fois à la sortie du Stop : les horloges APB4 du RTC et de l'I2C4 coupées (i2c_bus.h).
      * Sans celle du RTC, l'interruption d'alarme, servie juste après, ne verrait pas son drapeau et
@@ -321,6 +326,8 @@ static uint32_t stop_once(bool button_only)
         apb4_lost = true;
     }
     sdram_command(FMC_SDRAM_CMD_NORMAL_MODE);
+    if (bus_next)
+        system_bus_settle();
     cpuclk_slept();      /* la mesure de la charge ne doit pas compter ce sommeil comme du travail */
     HAL_ResumeTick();
     SysTick->CTRL |= SysTick_CTRL_ENABLE_Msk;
@@ -559,8 +566,74 @@ static void dark_step(bool touch)
     LOG("power", "sortie de la veille écran éteint (%s)", why == WAKE_BUTTON ? "bouton : radio" : "alarme");
 }
 
+static uint32_t bus_wanted;
+static TickType_t bus_since;
+
+/* Ce que la veille respecte aussi ne doit pas être interrompu */
+static bool bus_refused(void)
+{
+    return fwupdate_busy() || fwupdate_hold() || sons_rx_active() || majauto_hold() || bugctl_hold() || alarm_close();
+}
+
+bool power_bus_change(uint32_t khz)
+{
+    if (!system_bus_allowed(khz) || bus_refused())
+        return false;
+    bus_since = xTaskGetTickCount();
+    bus_wanted = khz;
+    return true;
+}
+
+/* Le changement de fréquence demandé, d'un trait. Le chemin est celui d'une veille : tout ce qui
+ * dépend des horloges est arrêté, le Stop les coupe, et le réveil les relance. */
+static void bus_change(void)
+{
+    uint32_t khz = bus_wanted;
+    bus_wanted = 0;
+    if (khz == system_bus_khz())
+        return;
+    if (bus_refused()) {        /* commencé depuis la demande */
+        LOG("power", "fréquence des bus : pas maintenant (mise à jour, déclaration d'un bug ou réveil proche)");
+        return;
+    }
+    bool listening = app_mode() == APP_RADIO;
+    radio_stop();
+    radio_status_t rs;
+    for (int i = 0; i < 300; i++) {         /* un accord en cours peut durer dix secondes */
+        radio_get_status(&rs);
+        if (rs.state == RADIO_OFF || rs.state == RADIO_ERROR)
+            break;
+        vTaskDelay(pdMS_TO_TICKS(50));
+        if (i % 20 == 19)
+            power_kick();
+    }
+    if (rs.state == RADIO_OFF || rs.state == RADIO_ERROR) {
+        modem_off_wait();                   /* power_poll le rallume ensuite, comme après une veille */
+        power_kick();
+        audio_out_power(false);
+        bus_next = khz;
+        stop_once(false);
+        bus_next = 0;
+        audio_out_power(true);
+        log_retime();
+        awake_since = xTaskGetTickCount();
+    }
+    if (system_bus_khz() == khz)
+        LOG("power", "fréquence des bus : %lu,%lu MHz, sans redémarrer", (unsigned long)(khz / 1000u),
+            (unsigned long)(khz % 1000u / 100u));
+    else
+        LOGW("power", "fréquence des bus inchangée : le récepteur ou l'horloge n'ont pas pu s'arrêter");
+    if (listening)
+        app_radio_on();
+}
+
 void power_poll(void)
 {
+    /* un court instant laisse l'écran afficher ce qui se passe avant de se figer */
+    if (bus_wanted && !request && xTaskGetTickCount() - bus_since >= pdMS_TO_TICKS(400)) {
+        bus_change();
+        return;
+    }
     if (!request) {
         peeking = false;
         dark_end();          /* veille écran éteint annulée (toucher, réveil qui se prépare, notification) */

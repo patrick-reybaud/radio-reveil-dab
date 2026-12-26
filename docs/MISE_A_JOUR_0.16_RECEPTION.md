@@ -60,8 +60,8 @@ Le témoin sert de preuve : si 8B se dégrade quand l'horloge est posée dessus,
 brouille le tuner, et les réglages d'essai doivent rendre 8C.
 
 **Sur le poste** : Réglages → Stations → Rechercher les stations → « Fréquence des bus (essai de
-réception)… ». Choisir, « Appliquer et redémarrer » ; le poste redémarre en dix secondes. Refaire
-une recherche (« Compléter la liste »), écouter, puis lire le journal (§ 3).
+réception)… ». Choisir, « Appliquer » ; le son s'arrête quelques secondes. Refaire une recherche
+ (« Compléter la liste »), écouter, puis lire le journal (§ 3).
 
 **Ce qui change avec la fréquence** : le processeur calcule 15 à 19 % moins vite (il passe de
 lui-même au double quand la charge le demande, comme avant) ; le rafraîchissement de la SDRAM est
@@ -73,11 +73,9 @@ MHz du module (5 × 40 = 200), plus faibles ; les 60 MHz de l'USB (3 × 60 = 180
 
 ### Garde-fous
 
-- Le réglage est gardé dans une mémoire que le redémarrage n'efface pas, pas en flash. **Débrancher
-  le poste ramène toujours 200 MHz** : c'est le recours si l'écran ne permet plus de le défaire.
-- Trois démarrages de suite sans dix minutes de marche : le réglage est abandonné, le poste repart à
-  200 MHz et le dit dans le journal et dans la fenêtre.
-- La veille ne le change pas.
+Depuis la radio 0.16.4, le changement se fait sans redémarrer, et **tout redémarrage ramène 200 MHz** : voulu,
+par une panne, ou en débranchant le poste. (De la 0.16.0 à la 0.16.3, il passait par un redémarrage et le
+réglage y survivait : voir la section « Radio 0.16.4 ».)
 
 `CM7/Core/Src/main.c` (« fréquence des bus, à l'essai »), `ui/ui_horloge.c`.
 
@@ -251,3 +249,46 @@ remarchait « toute seule » au bout de 50 secondes à 9 minutes, sans en conna�
 
 Rien ne montre que l'abaisser aide : à 200 MHz la qualité a tenu entre 65 et 98 pendant sept minutes. Le
 réglage d'origine est gardé ; la fenêtre d'essai reste là, sans conséquence tant qu'on n'y touche pas.
+
+## Radio 0.16.4 : changer la fréquence des bus sans perdre le récepteur
+
+Signalé le 26 décembre 2026 : « quand je change de fréquence je n'arrive jamais à accrocher le DAB ». Le
+journal montre que l'accroche n'est pas en cause : le récepteur **disparaît du port USB**.
+
+```
+18:17:42 R I radio: réception FRANCE INTER 8B : verrouillé au 1er essai, qualité 93/100        bus à 200 MHz
+18:17:53 R I main: fréquence des bus : 170,0 MHz demandés, le poste redémarre
+18:18:12 R W radio: récepteur absent : 5 V coupé 5 s, puis nouvel essai (2 sur 3)
+18:18:46 R E radio: dongle absent
+18:19:58 R I main: démarrage … bus 200 MHz                                                       revenu à 200 MHz
+18:20:15 R W radio: récepteur absent : 5 V coupé 5 s …                                          toujours absent
+(coupure du secteur)  verrouillé au 1er essai, qualité 93/100
+```
+
+Absent aussi une fois revenu à 200 MHz : ce n'est donc pas la fréquence, mais le **redémarrage logiciel** par
+lequel passait le changement. Il laisse le récepteur et le circuit USB de la carte sous tension, dans l'état
+où ils étaient, et l'un des deux n'en revient pas toujours. On ne sait pas lequel.
+
+- **Le changement se fait sans redémarrer.** Il emprunte le chemin d'une veille, que le poste parcourt tous les
+  jours : radio, récepteur et module arrêtés, une seconde de sommeil du processeur, horloges relancées avec
+  la nouvelle fréquence, puis l'écoute reprend. Le module se rallume : la page de configuration et une
+  enceinte reliée sont coupées quelques secondes. Refusé pendant une mise à jour ou à l'approche d'un réveil.
+- **La relance du récepteur va au bout.** Choisir une autre station l'interrompait (18:19:19, puis « dongle
+  absent » 0,2 s plus tard) : seule l'extinction de la radio l'interrompt encore.
+- **Le journal décrit le port USB** quand le récepteur manque : 5 V commandé et présent, appareil vu ou non,
+  contrôleur en erreur. C'est ce qui dira, si cela revient après une mise à jour, qui est resté bloqué.
+- L'écran dit quoi faire : « Récepteur absent : débranchez le poste 10 s ».
+
+Essais : `tests/veille` (2 475 contrôles, dont le changement de fréquence, un récepteur lent ou qui ne s'arrête
+pas, un refus) ; `tests/accord` (la relance, neuf contrôles) ; simulateur. **Le changement de fréquence en
+marche n'a pas tourné sur une carte.** S'il tournait mal, débrancher le poste ramène 200 MHz.
+
+### Ce que ce journal dit de la réception
+
+À 200 MHz, France Culture : 48 minutes, 73 000 trames, aucune erreur ; et trois accords, tous réussis au premier
+essai, en 1 à 5 secondes (« ordres répétés » : la nouvelle façon d'attendre n'a pas encore eu à servir). Il n'y a rien à gagner sur 8B à changer la fréquence des bus. L'essai ne garde
+d'intérêt que pour les multiplex qui manquent (8C surtout).
+
+La réception se dégrade en revanche **quand la liaison interne entre la radio et le module travaille sans
+pause** : son envoyé à une enceinte, fichier de mise à jour, journal lu par la page. Constat de la session qui
+travaille sur le Bluetooth ; la correction viendra avec sa version.

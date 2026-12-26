@@ -5,7 +5,7 @@
 #include "stm32h7xx_hal.h"
 #include "stm32h747i_discovery.h"
 
-#define FW_VERSION "0.16.3"
+#define FW_VERSION "0.16.4"
 
 void Error_Handler(void);
 void system_clock_restore(void);
@@ -16,12 +16,11 @@ void system_clock_restore(void);
 uint32_t system_cpu_mhz(void);
 void system_cpu_mhz_set(uint32_t mhz);
 uint32_t system_core_khz(void);
-/* Fréquence des bus (main.c) : 200 000 kHz d'origine, ou un réglage d'essai */
+/* Fréquence des bus (main.c) : 200 000 kHz d'origine, ou un réglage d'essai pris par power_bus_change()
+ * (power.h). select : avant de relancer les horloges ; settle : juste après. */
 uint32_t system_bus_khz(void);
 bool system_bus_allowed(uint32_t khz);
-/* Note le réglage pour le prochain démarrage ; à l'appelant de redémarrer le poste */
-void system_bus_request(uint32_t khz);
-/* Réglage d'essai abandonné à ce démarrage parce que le poste ne tenait pas dix minutes, 0 sinon */
-uint32_t system_bus_abandoned_khz(void);
+void system_bus_select(uint32_t khz);
+void system_bus_settle(void);
 
 #endif
