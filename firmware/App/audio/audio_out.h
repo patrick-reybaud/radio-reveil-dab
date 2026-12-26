@@ -56,6 +56,15 @@ void audio_out_mute_internal(bool mute);
  * pour tomber avec celui de l'enceinte, et en stéréo chacun ne joue que sa voie. Les sonneries
  * suivent ; le son des touches n'est pas retardé. DUO_OFF et 0 : comme sans enceinte. */
 void audio_out_duo(duo_mode_t mode, uint16_t delay_ms);
+/* Volume propre à chaque côté quand une enceinte joue : dixièmes de dB retirés au volume d'écoute, de 0
+ * à 200, pour le haut-parleur du poste et pour l'enceinte. 0 et 0 : comme sans enceinte. */
+void audio_out_duo_volumes(uint8_t local_tenths, uint8_t remote_tenths);
+/* Bips de mesure (bips.h) : `cycles` cycles de 4 s, après une seconde de silence qui laisse l'ampli du
+ * poste démarrer ; 0 les arrête. Pendant ce temps le programme se tait des deux côtés, et le poste joue
+ * les siens même coupé (audio_out_mute_internal), au volume d'écoute, sans le retard ni les volumes par
+ * côté. false : refusé, la sortie n'est pas à 48 kHz. */
+bool audio_out_bips(uint8_t cycles);
+uint8_t audio_out_bips_left(void);      /* cycles encore à jouer, celui en cours compris */
 
 /* Égaliseur du haut-parleur du poste (eq.h) : préréglage, graves, aigus, compensation à bas volume.
  * Les deux voies y sont aussi additionnées, l'ampli étant mono. */

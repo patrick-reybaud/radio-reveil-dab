@@ -22,6 +22,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "fw_stage.h"
+#include "https.h"
 #include "link.h"
 #include "majnet.h"
 #include "memoire.h"
@@ -31,6 +32,7 @@
 #include "replay.h"
 #include "sdkconfig.h"
 #include "sonscat.h"
+#include "synchro.h"
 #include "esp_wifi.h"
 #include "traces.h"
 #include "trial.h"
@@ -166,7 +168,7 @@ static esp_err_t page_get(httpd_req_t *req)
 {
     web_used();
     httpd_resp_set_type(req, "text/html; charset=utf-8");
-    return httpd_resp_send(req, page_html_start, page_html_end - page_html_start);
+    return httpd_resp_send(req, page_html_start, page_html_end - page_html_start - 1);    /* sans le zéro final d'EMBED_TXTFILES */
 }
 
 static esp_err_t status_get(httpd_req_t *req)
@@ -782,6 +784,24 @@ static esp_err_t journal_module_get(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
+/* « POST /synchro » : une demande pour le poste et son enceinte (synchro.h), en un mot et ses
+ * nombres ; rend l'état qui en résulte. */
+static esp_err_t synchro_post(httpd_req_t *req)
+{
+    char body[40] = "", msg[40], json[160];
+    web_used();
+    if (!from_our_page(req))
+        return plain(req, "403 Forbidden", NOT_OURS);
+    if (req->content_len >= sizeof body || !recv_full(req, (uint8_t *)body, req->content_len) || !synchro_demand(body, msg, sizeof msg))
+        return plain(req, "400 Bad Request", "Demande incomprise.");
+    const char *err = synchro_ask(msg, json, sizeof json);
+    if (err)
+        return plain(req, "409 Conflict", err);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, json);
+}
+
 static bool server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -790,6 +810,7 @@ static bool server_start(void)
     cfg.send_wait_timeout = 10;
     cfg.lru_purge_enable = true;
     cfg.max_uri_handlers = 16;
+    https_prepare(&cfg);
     if (!sons_sem)
         sons_sem = xSemaphoreCreateBinary();
     if (httpd_start(&server, &cfg) != ESP_OK) {
@@ -810,6 +831,7 @@ static bool server_start(void)
         {.uri = "/etat", .method = HTTP_GET, .handler = etat_get},
         {.uri = "/journal", .method = HTTP_GET, .handler = journal_get},
         {.uri = "/journal/module", .method = HTTP_GET, .handler = journal_module_get},
+        {.uri = "/synchro", .method = HTTP_POST, .handler = synchro_post},
     };
     for (unsigned i = 0; i < sizeof uris / sizeof uris[0]; i++)
         if (httpd_register_uri_handler(server, &uris[i]) != ESP_OK) {

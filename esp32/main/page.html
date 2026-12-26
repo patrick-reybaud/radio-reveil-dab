@@ -52,6 +52,10 @@ progress{width:100%;height:8px;accent-color:var(--accent);margin:10px 0 0}
 .liste{list-style:none;padding:0;margin:0}.liste li{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--trait)}.liste li:first-child{border-top:0}
 .liste .n{flex:1;overflow-wrap:anywhere}.liste .t{color:var(--doux);font-size:.9rem;white-space:nowrap}
 .compte{color:var(--doux);font-weight:400;font-size:.9rem}
+.choix{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin:10px 0}.choix button{background:transparent;color:var(--texte);border-color:var(--trait);font-weight:400}
+.choix button[aria-pressed=true]{background:var(--voile);border-color:var(--accent);font-weight:600}
+.reg{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:14px 0}.reg label{flex:1;margin:0;color:var(--texte)}.reg output{font-variant-numeric:tabular-nums}.reg i{flex-basis:100%}
+.reg input[type=range]{flex:1;min-width:0;height:42px;margin:0;accent-color:var(--accent)}.reg button{flex:none;width:46px;padding:0}
 .deux{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px;margin-top:14px}
 .sig{display:inline-flex;align-items:flex-end;gap:2px;height:13px;margin-right:8px;vertical-align:-1px}.sig i{width:4px;background:var(--trait);border-radius:1px}
 .sig i:nth-child(1){height:4px}.sig i:nth-child(2){height:7px}.sig i:nth-child(3){height:10px}.sig i:nth-child(4){height:13px}.sig i.a{background:var(--ok)}
@@ -97,6 +101,7 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
   <a id="n-etat" href="#etat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg>État</a>
   <a id="n-sonneries" href="#sonneries"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0112 0v5l2 2H4zM10 21h4"/></svg>Sonneries</a>
   <a id="n-radio-france" href="#radio-france"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/></svg>Radio France</a>
+  <a id="n-enceinte" href="#enceinte"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/><circle cx="12" cy="14" r="3.5"/><path d="M12 7h.01"/></svg>Enceinte</a>
   <a id="n-journal" href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Journal</a>
   <a id="n-bugs" href="#bugs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h12l-2.5 4.5L17 13H5"/></svg>Bugs</a>
   <a id="n-mise-a-jour" href="#mise-a-jour"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Mise à jour</a>
@@ -142,6 +147,26 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
   <p id="msg-rf" class="msg" role="status" aria-live="polite"></p></div>
 </section>
 
+<section id="s-enceinte" aria-labelledby="t-enc" hidden>
+ <h1 id="t-enc">Enceinte</h1>
+ <p class="chapo">L'enceinte Bluetooth joue un peu après le poste, et rarement aussi fort. Le micro de ce téléphone peut mesurer les deux, et le poste se règle en conséquence.</p>
+ <div class="pastilles"><span class="p" id="p-enc"><i></i><span>Lecture…</span></span><span class="p" id="p-enc2" hidden><i></i><span></span></span></div>
+ <div class="carte"><h2>Régler avec ce téléphone</h2>
+  <p>Placez le téléphone là où vous écoutez, montez un peu le volume, et gardez le silence : le poste joue des bips pendant une vingtaine de secondes.</p>
+  <div class="rang"><button id="e-go" disabled>Écouter et régler</button><button class="b2" id="e-stop" hidden>Arrêter</button></div>
+  <progress id="e-barre" value="0" max="1" hidden></progress>
+  <p id="e-msg" class="msg" role="status" aria-live="polite"></p>
+  <p class="note" id="e-secu" hidden>Le navigateur ne prête le micro qu'à une page sécurisée. Ce bouton ouvre cette même page en HTTPS. La première fois, un avertissement s'affiche, parce que le certificat est fait par le poste et non par une autorité : touchez «&nbsp;Paramètres avancés&nbsp;», puis «&nbsp;Continuer vers <span id="e-hote"></span>&nbsp;».</p>
+  <p class="note">L'enregistrement reste dans le téléphone et n'est pas gardé.</p></div>
+ <div class="carte"><h2>Qui joue quoi</h2>
+  <div class="choix" id="e-modes"></div><p class="note" id="e-aide"></p></div>
+ <div class="carte"><h2>Régler à la main</h2>
+  <div class="reg"><label for="e-retard">Retard du poste</label><output for="e-retard" id="o-retard"></output><i></i><button class="b2" id="e-moins" aria-label="5 ms de moins">−</button><input type="range" id="e-retard" min="0" max="1000" step="5"><button class="b2" id="e-plus" aria-label="5 ms de plus">+</button></div>
+  <div class="reg"><label for="e-poste">Volume du poste</label><output for="e-poste" id="o-poste"></output><i></i><input type="range" id="e-poste" min="-200" max="0" step="5"></div>
+  <div class="reg"><label for="e-enc">Volume de l'enceinte</label><output for="e-enc" id="o-enc"></output><i></i><input type="range" id="e-enc" min="-200" max="0" step="5"></div>
+  <p class="note">Baissez le plus fort des deux ; le volume général se règle toujours sur le poste. Ces valeurs sont gardées pour cette enceinte. Si vous changez le volume avec les boutons de l'enceinte, refaites la mesure.</p></div>
+</section>
+
 <section id="s-journal" aria-labelledby="t-journal" hidden>
  <h1 id="t-journal">Journal</h1>
  <p class="chapo">Les traces de la radio (R) et du module (M), gardées dans la mémoire du poste. Quand elle est pleine, les plus anciennes s'effacent.</p>
@@ -168,7 +193,8 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
   <label for="bug-txt">Que s'est-il passé ? (facultatif)</label><input type="text" id="bug-txt" maxlength="300" autocomplete="off" placeholder="Le son s'est coupé à 22 h 43">
   <div class="rang"><button id="b-copie" disabled>Copier le journal</button><button class="b2" id="b-part" hidden>Partager…</button><button class="b2 w" id="b-tout">Télécharger tout le journal</button></div>
   <p id="msg-bug" class="msg" role="status" aria-live="polite"></p>
-  <p class="note" id="note-copie">La copie contient l'état du poste et les dernières lignes de son journal. Elle ne contient ni mot de passe ni clé, mais les noms de réseaux Wi-Fi et d'appareils Bluetooth y figurent.</p></div>
+  <p class="note" id="note-copie">La copie contient l'état du poste et les dernières lignes de son journal. Elle ne contient ni mot de passe ni clé, mais les noms de réseaux Wi-Fi et d'appareils Bluetooth y figurent.</p>
+  <p class="note" id="bug-secu" hidden>Pour l'envoyer d'ici directement par courriel ou par message, <a id="bug-lien">ouvrez la page sécurisée</a> : un bouton « Partager » s'y ajoute. La première fois, le navigateur affiche un avertissement (« Paramètres avancés », puis « Continuer »).</p></div>
  <h2>Autre voie : un ticket sur GitHub</h2>
  <p class="note">Sur le poste : Réglages, onglet Infos, « Déclarer un bug », « Envoyer un ticket GitHub ». On y saisit un titre, et le poste ouvre un ticket avec son état et son journal. Il lui faut un jeton, donné une fois.</p>
  <div class="carte"><h2>Jeton GitHub <span class="p" id="p-gh"><i></i><span>…</span></span></h2>
@@ -207,7 +233,7 @@ const creer=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!
 const cle=()=>$('cle').value.trim();
 // Hors micrologiciels, tout se fait sans clé de session. Cet en-tête dit au module que la demande vient de sa page.
 const H={'X-Tuner':'1'};
-const SECT={etat:'État',sonneries:'Sonneries','radio-france':'Radio France',journal:'Journal',bugs:'Bugs','mise-a-jour':'Mise à jour'};
+const SECT={etat:'État',sonneries:'Sonneries','radio-france':'Radio France',enceinte:'Enceinte',journal:'Journal',bugs:'Bugs','mise-a-jour':'Mise à jour'};
 let section='etat',envoi=false,enTic=false,st=null,et=null,joignable=null,refus='',sons=null,confirme=-1;
 const du={status:0,etat:0,sons:0,jr:0};
 
@@ -629,8 +655,140 @@ async function periode(){const j=et&&et.journal;if(!j||J.perBloc===j.premier)ret
   for(const p of couper(r.corps)[0]){const l=ligne(dec.decode(p));if(l&&l.j&&l.j[0]!='-'){J.perDate=l.j+' '+l.h.slice(0,5);break}}}catch(e){J.perBloc=-1}
  peindre()}
 
+// ==== mesure (essayée seule par tests/page/test_mesure.js) ====
+// La radio joue un cycle de 4 s : à 0 s, ensemble, un balayage montant (1 à 5 kHz, 80 ms) dans le poste et le même descendant
+// dans l'enceinte ; de 1,2 à 1,7 s un bruit dans le poste seul ; de 2,2 à 2,7 s le même dans l'enceinte seule. L'écart
+// entre l'arrivée des deux balayages au micro est le retard, l'écart entre les deux bruits celui des volumes.
+const CYCLE=4,BALAYE=.08,RETARD_MAX=1000;
+function fourier(n){const c=new Float64Array(n/2),s=new Float64Array(n/2),r=new Uint32Array(n);
+ for(let i=0;i<n/2;i++){c[i]=Math.cos(2*Math.PI*i/n);s[i]=Math.sin(2*Math.PI*i/n)}
+ for(let i=1,b=n>>1;i<n;i++)r[i]=r[i>>1]>>1|(i&1?b:0);
+ return(x,y,inv)=>{for(let i=0;i<n;i++){const j=r[i];if(j>i){let t=x[i];x[i]=x[j];x[j]=t;t=y[i];y[i]=y[j];y[j]=t}}
+  const g=inv?1:-1;for(let l=1;l<n;l<<=1)for(let i=0,p=n/(2*l);i<n;i+=2*l)for(let k=0;k<l;k++){
+   const a=i+k,b=a+l,u=c[k*p],v=g*s[k*p],p1=x[b]*u-y[b]*v,p2=x[b]*v+y[b]*u;x[b]=x[a]-p1;y[b]=y[a]-p2;x[a]+=p1;y[a]+=p2}}}
+// Ressemblance de l'enregistrement avec un balayage f0 → f1, à chaque instant (filtre adapté, enveloppe)
+function reperer(son,fe,f0,f1){const m=Math.round(BALAYE*fe);let n=4096;while(n<4*m)n*=2;
+ const F=fourier(n),hx=new Float64Array(n),hy=new Float64Array(n),x=new Float64Array(n),y=new Float64Array(n),e=new Float32Array(son.length);
+ for(let i=0;i<m;i++){const t=i/fe;hx[i]=(.5-.5*Math.cos(2*Math.PI*i/m))*Math.sin(2*Math.PI*(f0*t+(f1-f0)/BALAYE*t*t/2))}
+ F(hx,hy);const pas=n-m;
+ for(let d=0;d<son.length;d+=pas){for(let i=0;i<n;i++){x[i]=son[d+i]||0;y[i]=0}F(x,y);
+  for(let k=0;k<n;k++){if(k>n/2){x[k]=y[k]=0;continue}const a=x[k]*hx[k]+y[k]*hy[k];y[k]=y[k]*hx[k]-x[k]*hy[k];x[k]=a}
+  F(x,y,true);for(let i=0;i<pas&&d+i<son.length;i++)e[d+i]=Math.hypot(x[i],y[i])}
+ return e}
+const mediane=l=>{const t=[...l].sort((a,b)=>a-b),n=t.length;return n?n&1?t[n>>1]:(t[n/2-1]+t[n/2])/2:NaN};
+// Instant du balayage dans le cycle : médiane, d'un cycle à l'autre, de la ressemblance. Un bruit de la pièce, qui ne
+// revient pas au même instant, n'y compte pas. `net` : de combien le balayage sort du reste.
+function dansLeCycle(e,P){const nc=Math.floor(e.length/P),z=new Float32Array(P),t=new Float64Array(nc);
+ for(let i=0;i<P;i++){for(let c=0;c<nc;c++)t[c]=e[c*P+i];z[i]=mediane(t)}
+ let p=0;for(let i=1;i<P;i++)if(z[i]>z[p])p=i;
+ // Un balayage reconnu fait un sommet étroit. Celui de l'autre haut-parleur laisse ici une bosse large de 160 ms : ce n'en est pas un.
+ const med=(l,pas)=>{const t=[];for(let i=-l;i<=l;i+=pas)t.push(z[(p+i+P)%P]);return mediane(t)||1e-12};
+ return{p,net:Math.min(z[p]/med(P>>1,37),2*z[p]/med(Math.round(P/80),7))}}
+// Le son direct arrive le premier, mais un écho peut être plus fort que lui : on remonte au premier sommet d'au moins la
+// moitié du plus haut, dans les 15 ms qui précèdent
+function arrivee(e,a,b,recul){a=Math.max(1,a);b=Math.min(e.length-2,b);let p=a;for(let i=a;i<=b;i++)if(e[i]>e[p])p=i;
+ const s=e[p]/2;for(let i=Math.max(1,p-recul);i<p;i++)if(e[i]>=s&&e[i]>=e[i-1]&&e[i]>e[i+1]){let q=i;
+  for(let k=i;k<Math.min(p,i+recul/12);k++)if(e[k]>e[q])q=k;return q}
+ return p}
+function passeBande(son,fe){let x=son;for(const[f,haut]of[[500,1],[500,1],[4000,0],[4000,0]]){
+ const w=2*Math.PI*f/fe,al=Math.sin(w)/1.414,co=Math.cos(w),a0=1+al,b1=(haut?-(1+co):1-co)/a0,b0=Math.abs(b1)/2,a1=-2*co/a0,a2=(1-al)/a0,y=new Float32Array(x.length);
+ let x1=0,x2=0,y1=0,y2=0;for(let i=0;i<x.length;i++){const v=b0*x[i]+b1*x1+b0*x2-a1*y1-a2*y2;x2=x1;x1=x[i];y2=y1;y1=v;y[i]=v}x=y}return x}
+// Rend {retard (ms), jeu (ms), ecart (dB : positif quand le poste est le plus fort), cycles}, ou {raison} si la mesure ne vaut rien
+function mesurer(son,fe){const P=Math.round(CYCLE*fe),ms=fe/1000;
+ if(son.length<3*P)return{raison:'court'};
+ const eP=reperer(son,fe,1000,5000),eE=reperer(son,fe,5000,1000),rP=dansLeCycle(eP,P),rE=dansLeCycle(eE,P);
+ if(rP.net<8&&rE.net<8)return{raison:'rien',netP:rP.net,netE:rE.net};
+ if(rP.net<8)return{raison:'poste',netP:rP.net,netE:rE.net};
+ if(rE.net<8)return{raison:'enceinte',netP:rP.net,netE:rE.net};
+ let d=(rE.p-rP.p)/ms;while(d<-50)d+=CYCLE*1000;while(d>CYCLE*1000-50)d-=CYCLE*1000;
+ if(d>RETARD_MAX+50)return{raison:'retard',retard:Math.round(d)};
+ const D=Math.round(d*ms),R=[],Q=[],autour=Math.round(25*ms),recul=Math.round(15*ms),b=passeBande(son,fe);
+ const force=(a,z)=>{a=Math.round(a);z=Math.round(z);if(a<0||z>b.length||z<=a)return NaN;let s=0;for(let i=a;i<z;i++)s+=b[i]*b[i];return s/(z-a)};
+ for(let c=0;c*P+rP.p<son.length;c++){const u=c*P+rP.p,v=u+D;
+  // ce cycle a-t-il été joué ? L'enregistrement déborde des bips au début et à la fin
+  if(v+autour>=son.length||v-autour<0)continue;
+  const a=arrivee(eP,u-autour,u+autour,recul),e=arrivee(eE,v-autour,v+autour,recul);
+  R.push({d:(e-a)/ms,a:eP[a],e:eE[e]});
+  const fond=force(e+(2.85)*fe,a+3.95*fe),p=force(a+1.26*fe,a+1.68*fe),q=force(e+2.26*fe,e+2.68*fe);
+  if(p>0&&q>0)Q.push({p,q,fond:fond>=0?fond:0,a:eP[a],e:eE[e]})}
+ const mA=mediane(R.map(x=>x.a)),mE=mediane(R.map(x=>x.e)),joue=x=>x.a>mA/3&&x.e>mE/3;
+ const l=R.filter(joue).map(x=>x.d),m=mediane(l),bons=l.filter(x=>Math.abs(x-m)<=3);
+ if(bons.length<3||bons.length*2<=l.length)return{raison:'instable',retard:Math.round(m),cycles:l.length};
+ const f=Q.filter(joue);if(f.length<2)return{raison:'court'};
+ const moinsFond=k=>f.map(x=>x[k]-x.fond>x.fond*.5?10*Math.log10(x[k]-x.fond):NaN).filter(x=>!isNaN(x)),nP=moinsFond('p'),nE=moinsFond('q');
+ const retard=mediane(bons),r={retard,jeu:Math.max(...bons.map(x=>Math.abs(x-retard))),cycles:bons.length};
+ // volumes : seulement si les deux bruits sortent du bruit de la pièce
+ if(nP.length*2>f.length&&nE.length*2>f.length)r.ecart=mediane(nP)-mediane(nE);
+ return r}
+// Du résultat aux réglages du poste : pas de 5 ms, et le plus fort des deux baissé (dixièmes de décibel)
+function reglages(r){const d=Math.max(0,Math.min(RETARD_MAX,Math.round(r.retard/5)*5)),v=r.ecart==null?0:Math.round(Math.min(20,Math.abs(r.ecart))*2)*5;
+ return{retard:d,poste:r.ecart>0?-v||0:0,enceinte:r.ecart<0?-v||0:0,trop:Math.abs(r.ecart||0)>20}}
+// ==== fin mesure ====
+
+// ---- Enceinte : écoute au micro, puis réglage du poste
+const BIPS=5,E={et:null,err:'',mesure:false,tire:false,stop:null,du:0};
+const SECURE='https://'+location.hostname+':'+(location.port||80)+'/';
+const MODES=[['Le poste se tait','Seule l\'enceinte joue. Les réveils sonnent toujours dans le poste.'],['Le poste joue aussi','Le poste et l\'enceinte jouent la même chose.'],
+ ['Stéréo : poste à gauche','Le poste joue la voie gauche, l\'enceinte la voie droite : placez l\'enceinte à droite du poste.'],['Stéréo : poste à droite','Le poste joue la voie droite, l\'enceinte la voie gauche : placez l\'enceinte à gauche du poste.']];
+const direE=t=>{$('e-msg').textContent=t},db1=v=>(Math.abs(v)/10).toFixed(1).replace('.',',').replace(',0','')+' dB';
+async function synchro(d){try{const r=await appel('/synchro',{method:'POST',headers:{...H,'Content-Type':'text/plain'},body:d},'json');
+  if(r.ok){E.et=r.corps;E.err=''}else{E.err=String(r.corps);if(d=='ETAT')E.et=null}}
+ catch(e){E.err='Pas de réponse du module.'}
+ E.du=Date.now()+4000;vueEnc();return!E.err}
+MODES.forEach(([t],i)=>{const b=creer('button','',t);b.onclick=async()=>{if(!await synchro('MODE '+i))direE(E.err)};$('e-modes').append(b)});
+function vueEnc(){const e=E.et,la=e&&e.phase>0,nom=et&&et.poste&&et.poste.enceinte;
+ pastille($('p-enc'),la?'ok':E.err?'er':'',la?'Enceinte reliée'+(nom&&!/^aucune|^reli/i.test(nom)?' : '+nom:''):e?'Aucune enceinte reliée : sur le poste, Réglages, onglet Bluetooth':E.err||'Lecture…');
+ $('p-enc2').hidden=!la;if(la)pastille($('p-enc2'),e.mesure?'ok':'',e.mesure?'Mesurée au micro':'Pas encore mesurée au micro');
+ const s=window.isSecureContext;$('e-secu').hidden=s;$('e-go').textContent=s?'Écouter et régler':'Ouvrir la page sécurisée';
+ $('e-go').disabled=E.mesure||s&&!la;$('e-stop').hidden=!E.mesure;
+ [...$('e-modes').children].forEach((b,i)=>{b.setAttribute('aria-pressed',!!e&&e.mode==i);b.disabled=!e||E.mesure});$('e-aide').textContent=e?MODES[e.mode][1]:'';
+ for(const i of['e-retard','e-poste','e-enc','e-moins','e-plus'])$(i).disabled=!la||E.mesure;
+ if(e&&!E.tire){$('e-retard').value=e.retard;$('e-poste').value=e.poste;$('e-enc').value=e.enceinte;etiquettes()}}
+function etiquettes(){$('o-retard').textContent=$('e-retard').value+' ms';for(const[c,o]of[['e-poste','o-poste'],['e-enc','o-enc']]){const v=+$(c).value;$(o).textContent=v?'−'+db1(v):'entier'}}
+async function regleMain(){etiquettes();if(!await synchro('REGLE '+$('e-retard').value+' '+$('e-poste').value+' '+$('e-enc').value+' 0'))direE(E.err);E.tire=false}
+for(const i of['e-retard','e-poste','e-enc']){$(i).oninput=()=>{E.tire=true;etiquettes()};$(i).onchange=regleMain}
+$('e-moins').onclick=()=>{$('e-retard').value=+$('e-retard').value-5;regleMain()};$('e-plus').onclick=()=>{$('e-retard').value=+$('e-retard').value+5;regleMain()};
+// Ouvre le micro sans les traitements prévus pour la voix, qui effaceraient les bips. Rend de quoi suivre et finir l'écoute.
+async function micro(){const flux=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});
+ const cx=new(window.AudioContext||window.webkitAudioContext)(),fermer=()=>{flux.getTracks().forEach(t=>t.stop());cx.close().catch(()=>{})};
+ try{const u=URL.createObjectURL(new Blob(['registerProcessor("oreille",class extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(4096);this.n=0}'+
+   'process(e){const c=e[0][0];if(c)for(let i=0;i<c.length;i++){this.b[this.n++]=c[i];if(this.n==4096){this.port.postMessage(this.b.slice());this.n=0}}return true}})'],{type:'text/javascript'}));
+  await cx.resume();await cx.audioWorklet.addModule(u);URL.revokeObjectURL(u);
+  const l=[],n=new AudioWorkletNode(cx,'oreille');n.port.onmessage=e=>l.push(e.data);
+  cx.createMediaStreamSource(flux).connect(n);n.connect(cx.destination);     // rien n'en sort : le nœud doit seulement être relié pour tourner
+  const r=flux.getAudioTracks()[0].getSettings?flux.getAudioTracks()[0].getSettings():{};
+  return{fe:cx.sampleRate,gain:r.autoGainControl===true,fermer,son:()=>{const s=new Float32Array(l.length*4096);l.forEach((b,i)=>s.set(b,i*4096));return s}}}
+ catch(e){fermer();throw e}}
+const RAISON={rien:'Ni le poste ni l\'enceinte n\'ont été entendus. Montez le volume du poste, rapprochez le téléphone, et vérifiez que rien ne couvre son micro.',
+ poste:'L\'enceinte a été entendue, mais pas le poste : rapprochez le téléphone du poste, ou montez son volume.',enceinte:'Le poste a été entendu, mais pas l\'enceinte : est-elle allumée, et assez forte ?',
+ retard:'L\'enceinte joue plus d\'une seconde après le poste : c\'est plus que ce qu\'il sait rattraper.',instable:'Le retard de l\'enceinte a changé pendant la mesure, sans doute une coupure du Bluetooth. Recommencez.',
+ court:'L\'écoute a été trop courte. Recommencez.'};
+async function regler(){if(!window.isSecureContext){location.href=SECURE+'#enceinte';return}
+ if(E.mesure)return;E.mesure=true;vueEnc();const b=$('e-barre');let m=null,joue=false;
+ try{direE('Autorisez le micro si le navigateur le demande…');
+  try{m=await micro()}catch(e){throw new Error(e.name=='NotAllowedError'?'Le micro a été refusé à cette page. Autorisez-le dans les réglages du site (l\'icône à gauche de l\'adresse), puis recommencez.':'Le micro ne s\'ouvre pas ('+e.name+').')}
+  if(!await synchro('BIPS '+BIPS))throw new Error(E.err);joue=true;
+  // la radio se tait une seconde avant le premier cycle
+  const t0=Date.now(),duree=(1+BIPS*CYCLE+2.5)*1000;b.max=duree;b.hidden=false;direE('Écoute en cours : ne parlez pas, ne déplacez pas le téléphone.');
+  const fini=await new Promise(ok=>{E.stop=()=>ok(false);const i=setInterval(()=>{const t=Date.now()-t0;b.value=t;if(t>=duree){clearInterval(i);ok(true)}},200);E.arret=()=>clearInterval(i)});
+  E.arret();if(!fini){direE('Mesure arrêtée.');return}
+  joue=false;direE('Calcul…');await new Promise(r=>setTimeout(r,50));
+  const r=mesurer(m.son(),m.fe);if(r.raison)throw new Error(RAISON[r.raison]);
+  const g=reglages(r);if(!await synchro('REGLE '+g.retard+' '+g.poste+' '+g.enceinte+' 1'))throw new Error(E.err);
+  const d=Math.round(r.retard),e=r.ecart;
+  direE('L\'enceinte joue '+Math.abs(d)+' ms '+(d<0?'avant':'après')+' le poste ('+r.cycles+' mesures, à '+Math.max(1,Math.ceil(r.jeu))+' ms près)'+
+   (e==null?'. La pièce est trop bruyante pour comparer les volumes : seul le retard est réglé.':Math.abs(e)<.25?', aussi fort que lui.':', '+db1(Math.round(Math.abs(e)*10))+(e<0?' plus fort que lui.':' moins fort que lui.'))+
+   '\nRéglé : le poste attend '+g.retard+' ms'+(g.poste?', son volume est baissé de '+db1(g.poste):g.enceinte?', l\'enceinte est baissée de '+db1(g.enceinte):'')+'. Le poste garde ces valeurs pour cette enceinte.'+
+   (g.trop?'\nL\'écart de volume dépasse ce que le poste sait rattraper : changez aussi celui de l\'enceinte avec ses boutons, puis recommencez.':'')+
+   (m.gain?'\nCe téléphone règle seul la force de son micro : vérifiez les volumes à l\'oreille.':'')+
+   (E.et&&!E.et.mode?'\nPour l\'instant le poste se tait quand l\'enceinte joue : choisissez ci-dessous comment les faire jouer ensemble.':''))}
+ catch(e){direE(e.message||'La mesure a échoué.')}
+ finally{if(m)m.fermer();b.hidden=true;b.value=0;if(joue)await synchro('BIPS 0');E.mesure=false;E.stop=null;vueEnc()}}
+$('e-go').onclick=regler;$('e-stop').onclick=()=>E.stop&&E.stop();
+$('e-hote').textContent=location.hostname;$('bug-lien').href=SECURE+'#bugs';$('bug-secu').hidden=window.isSecureContext;
+
 // ---- Cadence : seule la section affichée interroge le module, et rien ne part pendant un envoi de fichier
-async function tic(){if(enTic||envoi)return;enTic=true;
+async function tic(){if(enTic||envoi||E.mesure)return;enTic=true;
  try{const t=Date.now();
   // Onglet caché : la page ne demande plus rien, sans quoi un onglet oublié garderait le Wi-Fi du module allumé
   // sans fin. Sauf en mode mise à jour, où c'est elle qui confirme une version du module à l'essai.
@@ -638,6 +796,7 @@ async function tic(){if(enTic||envoi)return;enTic=true;
   if(document.hidden||J.tele||envoi)return;
   if(t>=du.etat&&(section=='etat'||section=='mise-a-jour'||!et)){du.etat=t+(section=='etat'?5000:20000);await lireEtat();if(section=='etat')await periode()}
   if(section=='sonneries'&&t>=du.sons){du.sons=t+15000;await lister()}
+  if(section=='enceinte'&&t>=E.du&&!E.tire)await synchro('ETAT');
   if(section=='journal'&&t>=du.jr&&(J.suivi||!J.pret&&!J.secours)){du.jr=t+2000;await suivre()}
   if(section=='bugs'){if(t>=du.jr){du.jr=t+10000;await suivre()}vueBug()}}
  catch(e){}

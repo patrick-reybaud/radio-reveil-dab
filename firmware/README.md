@@ -72,6 +72,7 @@ App/audio/           audio_out.c (SAI1 → WM8994, volume numérique, dérive pa
                      amp.c (commande du 12 V de l'ampli),
                      duo.c (poste et enceinte Bluetooth ensemble : retard du haut-parleur du poste,
                      partage des voies gauche et droite ; fenêtre ../App/ui/ui_duo.c ; essai : make -C ../tests/duo),
+                     bips.c (bips de mesure pour régler le retard et les volumes avec le micro d'un téléphone),
                      fx.c (effets sur la radio : bande des 21 dernières secondes, tête de lecture à
                      vitesse et sens variables, boucle, scratch, mode Ambient ; ../docs/EFFETS.md)
 App/clock/           clock_rtc.c (RTC en UTC), tz_europe.c (heure de Paris)
@@ -92,6 +93,8 @@ App/bt/              btlink.c (liaison SPI5 avec le modem Bluetooth ESP32, tâch
                      l'écran : API wifictl.h, simulée par ../sim/wifi_sim.c), fwupdate.c et fw_stage.h (mise à jour sans fil : sauvegarde de la
                      version en place, réception, mise à l'essai ; API fwupdate.h, simulée par ../sim/maj_sim.c),
                      majauto.c (versions publiées sur GitHub : quand chercher, quand installer),
+                     duoctl.c (profil de l'enceinte reliée, storage/spkprof.c : retard du poste et volume de chaque
+                     côté ; messages SYNC de la page de mesure du modem ; partagé avec le simulateur),
                      bugctl.c (déclarer un bug : le titre saisi à l'écran part au modem, qui en fait un ticket
                      GitHub avec le journal ; API bugctl.h, simulée par ../sim/bug_sim.c ; essai : make -C ../tests/bug) ;
                      étude : ../docs/BLUETOOTH_ESP32.md

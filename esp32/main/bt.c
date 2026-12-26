@@ -277,11 +277,40 @@ static void fill_sbc(void)
     }
 }
 
+/* Un téléphone se relie pendant que l'enceinte joue. Le contrôleur n'a qu'une radio : tant qu'il envoie
+ * le son à l'enceinte, il lui reste peu de temps pour répondre à l'appel du téléphone, changer de rôle
+ * avec lui et mener l'appairage, qui n'en finissait pas (poste du 26/12/2026). Le son vers l'enceinte
+ * est donc suspendu le temps que le téléphone se relie : une seconde après qu'il l'est, ou douze
+ * secondes au plus, le temps d'accepter l'appairage sur le téléphone. La radio garde son son en
+ * attendant (l'anneau du module se remplit, puis elle patiente) et se recale à la reprise. */
+#define PHONE_SETUP_MS 12000u
+#define PHONE_SETTLE_MS 1000u
+static uint32_t tx_hold_until;                              /* 0 : pas de suspension */
+static hci_con_handle_t arriving = HCI_CON_HANDLE_INVALID;  /* liaison du téléphone qui arrive */
+
+static void tx_hold(uint32_t ms)
+{
+    uint32_t until = btstack_run_loop_get_time_ms() + ms;
+    tx_hold_until = until ? until : 1u;
+}
+
 static void tx_timer_cb(btstack_timer_source_t *t)
 {
     btstack_run_loop_set_timer(t, TX_TIMER_MS);
     btstack_run_loop_add_timer(t);
     uint32_t now = btstack_run_loop_get_time_ms(), dt = tx.last_ms ? now - tx.last_ms : TX_TIMER_MS;
+    if (tx_hold_until) {
+        if ((int32_t)(now - tx_hold_until) < 0) {
+            tx.last_ms = now;       /* rien n'est dû à l'enceinte pendant ce temps */
+            tx.samples_ready = 0;
+            tx.frac = 0;
+            return;
+        }
+        tx_hold_until = 0;
+        arriving = HCI_CON_HANDLE_INVALID;
+        dt = TX_TIMER_MS;
+        ESP_LOGI(TAG, "enceinte : le son reprend");
+    }
     tx.last_ms = now;
     uint32_t n = dt * 44100u + tx.frac;
     tx.samples_ready += n / 1000u;
@@ -307,6 +336,7 @@ static void tx_start(void)
 {
     btstack_run_loop_remove_timer(&tx.timer);
     memset(&tx, 0, sizeof tx);
+    tx_hold_until = 0;
     tx.max_payload = btstack_min(a2dp_max_media_payload_size(spk.cid, source_seid), SBC_STORAGE - 1);
     audio_flush(audio_spk);
     btstack_run_loop_set_timer_handler(&tx.timer, tx_timer_cb);
@@ -696,6 +726,15 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
         if (spk.state == SPK_STREAMING && enc && tx.ready_to_send)
             send_media();
         break;
+    case A2DP_SUBEVENT_SIGNALING_DELAY_REPORT:
+        /* L'enceinte dit le retard qu'elle met à jouer (toutes ne le font pas). Au journal seulement : c'est
+         * sa part du retard à donner au haut-parleur du poste quand ils jouent ensemble (radio, duo.h), à
+         * comparer à ce que mesure le micro du téléphone. */
+        if (a2dp_subevent_signaling_delay_report_get_local_seid(packet) == source_seid)
+            ESP_LOGI(TAG, "enceinte : retard annoncé %u,%u ms",
+                     (unsigned)(a2dp_subevent_signaling_delay_report_get_delay_100us(packet) / 10u),
+                     (unsigned)(a2dp_subevent_signaling_delay_report_get_delay_100us(packet) % 10u));
+        break;
     case A2DP_SUBEVENT_STREAM_SUSPENDED:
         if (a2dp_subevent_stream_suspended_get_local_seid(packet) != source_seid)
             break;
@@ -923,6 +962,8 @@ static void sink_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16
         phone.name[0] = phone.title[0] = phone.artist[0] = phone.album[0] = 0;
         ESP_LOGI(TAG, "téléphone connecté");
         link_event("SINK ON %s", addr_str(a));
+        if (tx_hold_until)
+            tx_hold(PHONE_SETTLE_MS);       /* le son vers l'enceinte reprend dans un instant */
         gap_remote_name_request(a, 1, 0);
         /* un seul téléphone : on cesse d'être visible tant qu'il est là */
         gap_discoverable_control(0);
@@ -1133,9 +1174,41 @@ static void hci_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
             link_event("BT OFF");
         }
         break;
-    case HCI_EVENT_CONNECTION_REQUEST:
+    case HCI_EVENT_CONNECTION_REQUEST: {
         hci_event_connection_request_get_bd_addr(packet, a);
-        incoming_note(a, hci_event_connection_request_get_class_of_device(packet));
+        uint32_t cod = hci_event_connection_request_get_class_of_device(packet);
+        incoming_note(a, cod);
+        /* ni l'enceinte qui rappelle, ni un autre appareil audio : un téléphone */
+        bool phone_calls = !phone.connected && !(spk.want && !bd_addr_cmp(a, spk.id.addr)) && ((cod >> 8) & 0x1F) != 0x04;
+        if (phone_calls && spk.state == SPK_STREAMING) {
+            ESP_LOGI(TAG, "un téléphone appelle (%s) : son vers l'enceinte suspendu le temps qu'il se relie", addr_str(a));
+            tx_hold(PHONE_SETUP_MS);
+        } else {
+            ESP_LOGI(TAG, "appel entrant de %s (classe %06" PRIx32 ")", addr_str(a), cod);
+        }
+        break;
+    }
+    case HCI_EVENT_CONNECTION_COMPLETE:
+        /* le téléphone qui arrivait pendant que l'enceinte joue : relié, ou manqué */
+        if (tx_hold_until && !phone.connected) {
+            hci_event_connection_complete_get_bd_addr(packet, a);
+            if (spk.want && !bd_addr_cmp(a, spk.id.addr))
+                break;
+            if (hci_event_connection_complete_get_status(packet)) {
+                ESP_LOGW(TAG, "liaison avec le téléphone manquée (0x%02x)", hci_event_connection_complete_get_status(packet));
+                tx_hold(0);
+            } else {
+                arriving = hci_event_connection_complete_get_connection_handle(packet);
+            }
+        }
+        break;
+    case HCI_EVENT_DISCONNECTION_COMPLETE:
+        if (tx_hold_until && !phone.connected && arriving != HCI_CON_HANDLE_INVALID &&
+            hci_event_disconnection_complete_get_connection_handle(packet) == arriving) {
+            ESP_LOGW(TAG, "le téléphone est reparti avant d'être relié (cause 0x%02x)",
+                     hci_event_disconnection_complete_get_reason(packet));
+            tx_hold(0);
+        }
         break;
     case HCI_EVENT_ROLE_CHANGE:
         hci_event_role_change_get_bd_addr(packet, a);

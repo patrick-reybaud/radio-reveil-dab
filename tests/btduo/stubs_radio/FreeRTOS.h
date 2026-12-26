@@ -2,5 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#define taskENTER_CRITICAL() ((void)0)
-#define taskEXIT_CRITICAL() ((void)0)
+/* Compté : un bouchon qui prendrait un verrou sur la carte (stockage, liaison) vérifie qu'il vaut 0 */
+__attribute__((weak)) int stub_critical;
+#define taskENTER_CRITICAL() ((void)stub_critical++)
+#define taskEXIT_CRITICAL() ((void)stub_critical--)

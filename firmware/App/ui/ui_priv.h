@@ -208,6 +208,7 @@ void ui_eq_tick(void);
  * joue, et son retard */
 void ui_duo_open(void);
 bool ui_duo_shown(void);
+void ui_duo_tick(void);             /* à chaque tour, fenêtre ouverte ou non : écrit aussi les profils modifiés */
 const char *ui_duo_label(void);     /* le choix en cours, en deux mots, pour la touche qui ouvre la fenêtre */
 /* Recherche du bruit de fond du haut-parleur (ui_bruit.c) : fenêtre ouverte depuis Réglages › Infos */
 void ui_bruit_open(void);
@@ -277,6 +278,15 @@ ui_page_t ui_wifi_page(void);
 #define UI_QR_URL_MAX 48
 lv_obj_t *ui_qr_create(lv_obj_t *parent, int32_t modules, int32_t px);
 void ui_qr_set(lv_obj_t *qr, const char *url);     /* NULL : le cache */
+/* Ce qui mène à une section de la page du poste, en haut d'une fenêtre (268 points) : deux étapes toujours les mêmes, la
+ * troisième donnée, l'adresse et son QR code ; ou ce qui empêche la page de s'ouvrir. ui_visit_refresh() à chaque tour.
+ * module_min : première version du module dont la page a cette section (NULL : toutes). */
+typedef struct {
+    lv_obj_t *steps, *url, *qr, *wifi;
+    const char *section, *step3, *module_min;
+} ui_visit_t;
+void ui_visit_create(ui_visit_t *v, lv_obj_t *win, const char *section, const char *step3, const char *module_min);
+void ui_visit_refresh(ui_visit_t *v);
 /* Replay (scr_replay.c) : les listes, la recherche, les favoris, et les notifications de fin ou d'échec */
 lv_obj_t *scr_replay_create(void);
 lv_obj_t *scr_replay_show_create(void);

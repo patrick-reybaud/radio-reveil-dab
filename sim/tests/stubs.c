@@ -8,6 +8,8 @@
 #include "replay.h"
 #include "storage_backend.h"
 
+void duoctl_init(void) {}      /* le profil des enceintes : tests/duo */
+
 int64_t fake_utc;
 uint32_t fake_ms = 1000;
 radio_state_t fake_radio_state = RADIO_PLAYING;

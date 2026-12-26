@@ -157,6 +157,78 @@ attendu 200 "enregistrée" "(la radio revient)" -- -H "$T" --data "radio-revient
 attendu 200 '"poste":{"version":"0.15.0"' "radio revenue : état complet" -- -H "$T" "$A/etat"
 attendu 200 "effacée" "(clé effacée)" -- -H "$T" -X POST "$A/rpkey"
 
+# ---- HTTPS, sur le même port (https.c) : certificat fait par le module, à son adresse
+S="https://127.0.0.1:$PORT"
+empreinte() { echo | openssl s_client -connect 127.0.0.1:$PORT 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null; }
+if [ -n "$SANS_EXT" ]; then
+    curl -sk -m 20 -o /dev/null -H "$H" "$S/" && { echo "ÉCHEC  sans mémoire externe : le HTTPS devrait être absent"; fails=$((fails + 1)); } \
+        || echo "BON    sans mémoire externe : pas de HTTPS"
+    attendu 200 "configuration</title>" "et la page en clair répond toujours" -- "$A/"
+else
+    echo | openssl s_client -connect 127.0.0.1:$PORT 2>/dev/null | openssl x509 -noout -text > "$B/certificat.txt" 2>/dev/null || true
+    grep -q "IP Address:10.0.2.15" "$B/certificat.txt" && grep -q "TLS Web Server Authentication" "$B/certificat.txt" \
+        && grep -q "CN *= *Tuner 1975" "$B/certificat.txt" && echo "BON    HTTPS : certificat à l'adresse du poste" \
+        || { echo "ÉCHEC  HTTPS : certificat inattendu"; cat "$B/certificat.txt" | head -20; fails=$((fails + 1)); }
+    EMP=$(empreinte)
+    curl -s -m 20 -o /dev/null -H "$H" "$S/" && { echo "ÉCHEC  HTTPS : certificat accepté sans rien demander ?"; fails=$((fails + 1)); } \
+        || echo "BON    HTTPS : refusé par qui exige une autorité (l'avertissement du navigateur)"
+    attendu 200 "configuration</title>" "HTTPS : la page" -- -k "$S/"
+    cmp -s "$B/reponse" ../../esp32/main/page.html && echo "BON    HTTPS : la page est entière" || { echo "ÉCHEC  HTTPS : page différente du fichier"; fails=$((fails + 1)); }
+    attendu 200 '"module":{"version":"0.14.0"' "HTTPS : l'état" -- -k -H "$T" "$S/etat"
+    attendu 403 "refusée" "HTTPS : sans l'en-tête de la page, refusé aussi" -- -k "$S/etat"
+    attendu 200 "banc: bloc 9 ligne 00000" "HTTPS : le journal" -- -k -H "$T" "$S/journal?bloc=9&de=0"
+    attendu 200 "Son supprimé" "(HTTPS : une place libre)" -- -k -H "$T" -X POST "$S/son/suppr?i=1"
+    attendu 200 "« Chiffré » est dans le poste" "HTTPS : dépôt de trois mégaoctets" -- -k -H "$T" --data-binary "@$B/trois_megas.mp3" "$S/son?nom=Chiffr%C3%A9.mp3"
+    # plusieurs demandes sur la même connexion, puis des connexions ouvertes d'avance et muettes
+    curl -sk -m 60 -H "$H" -H "$T" -w '%{num_connects} ' -o /dev/null "$S/status" -o /dev/null "$S/etat" -o /dev/null "$S/sons" > "$B/connexions"
+    [ "$(tr -d ' ' < "$B/connexions")" = 100 ] && echo "BON    HTTPS : trois demandes sur une seule connexion" || { echo "ÉCHEC  HTTPS : connexions $(cat "$B/connexions")"; fails=$((fails + 1)); }
+    python3 - "$PORT" <<'PY' && echo "BON    connexions muettes, ou fermées au milieu de l'échange : la page répond toujours" || { echo "ÉCHEC  une connexion muette ou coupée arrête le serveur"; fails=$((fails + 1)); }
+import socket, ssl, sys, time, urllib.request
+port = int(sys.argv[1])
+muettes = [socket.create_connection(("127.0.0.1", port)) for _ in range(4)]
+def page(schema):
+    c = ssl._create_unverified_context() if schema == "https" else None
+    q = urllib.request.Request("%s://127.0.0.1:%d/status" % (schema, port), headers={"Host": "10.0.2.15"})
+    t = time.time(); r = urllib.request.urlopen(q, timeout=25, context=c).read(); return time.time() - t
+page("http"); page("https")
+for debut in (b"\x16", b"\x16\x03\x01\x02\x00\x01", b"\x16\x03\x01\x00\x05abcde", b"\x16" * 700):
+    s = socket.create_connection(("127.0.0.1", port)); s.sendall(debut); s.close()
+s = socket.create_connection(("127.0.0.1", port)); s.sendall(b"\x16\x03\x01")     # commence et se tait
+d = page("http")
+print("   derrière un échange commencé et muet : %.1f s" % d)
+for _ in range(12):
+    page("https")
+sys.exit(0 if d < 12 else 1)
+PY
+    [ "$(empreinte)" = "$EMP" ] && [ -n "$EMP" ] && echo "BON    HTTPS : toujours le même certificat" || { echo "ÉCHEC  HTTPS : le certificat a changé"; fails=$((fails + 1)); }
+    grep "https: connexion chiffrée" "$C" | tail -1
+fi
+
+# ---- Poste et enceinte (synchro.c), réglés par la page
+[ -n "$SANS_EXT" ] && { X="$A"; K=""; } || { X="$S"; K="-k"; }
+sync() { attendu "$1" "$2" "$3" -- $K -H "$T" --data "$4" "$X/synchro"; }
+sync 200 '{"phase":1,"mode":0,"retard":350,"poste":0,"enceinte":0,"mesure":false}' "enceinte : l'état de la radio" "ETAT"
+sync 200 '"phase":2' "enceinte : bips lancés, et pas confondus avec un état qui arrivait" "BIPS 5"
+sync 200 '"phase":1' "enceinte : bips arrêtés" "BIPS 0"
+sync 200 '"retard":265,"poste":0,"enceinte":-10,"mesure":true' "enceinte : réglage mesuré" "REGLE 263 0 -10 1"
+sync 200 '"retard":270,"poste":-200,"enceinte":0,"mesure":false' "enceinte : réglage à la main" "REGLE 270 -200 0 0"
+sync 200 '"mode":3' "enceinte : mode" "MODE 3"
+sync 409 "pas à 48 kHz" "enceinte : refus de la radio, avec sa cause" "BIPS 29"
+sync 200 '"mode":3' "enceinte : un refus ne gêne pas la demande suivante" "ETAT"
+for d in "" "BIPS" "BIPS 31" "BIPS -1" "BIPS 5 5" "MODE 4" "REGLE 100 0 0" "REGLE 1001 0 0 1" "REGLE 100 5 0 1" "REGLE 100 0 -201 1" "REGLE 100 0 0 2" \
+    "HELLO" "BIPS 5; UPDATE OFF" "ETAT et une demande bien trop longue pour le tampon"; do
+    sync 400 "incomprise" "enceinte : « $d » refusé" "$d"
+done
+attendu 403 "refusée" "enceinte : sans l'en-tête de la page, refusé" -- $K --data "ETAT" "$X/synchro"
+curl -s -m 20 -H "$H" -H "$T" --data "enceinte-absente" "$A/rpkey" > /dev/null
+sync 409 "Aucune enceinte" "enceinte détachée : pas de bips" "BIPS 5"
+sync 200 '"phase":0' "enceinte détachée : l'état le dit" "ETAT"
+sleep 3      # les états que la radio envoie d'elle-même sont arrivés : après, elle se tait vraiment
+curl -s -m 20 -H "$H" -H "$T" --data "radio-muette-1" "$A/rpkey" > /dev/null
+sync 409 "il faut la version 0.18.0" "radio d'avant : la page dit ce qu'il faut" "ETAT"
+curl -s -m 20 -H "$H" -H "$T" --data "radio-revient-1" "$A/rpkey" > /dev/null
+curl -s -m 20 -H "$H" -H "$T" -X POST "$A/rpkey" > /dev/null
+
 # ---- Déclaration d'un bug (module 0.15.0) : le vrai envoi (bug.c, bugcat.c) vers le faux GitHub. La
 # radio simulée déclare le bug quand elle reçoit la clé « bug-du-banc ».
 # evenement <motif> <n> <ce qu'on vérifie> : la console doit montrer <motif> une n-ième fois, en une minute au plus
@@ -304,6 +376,8 @@ if [ "$(grep -c "^PRÊT" "$C")" -ge 2 ]; then
     attendu 200 "datent d'avant son redémarrage" "après l'arrêt : et elles sont marquées" -- -H "$T" "$A/journal/module"
     grep "pile d'appels" "$B/reponse" | head -1
     attendu 200 '"reset":"arrêt sur erreur"' "après l'arrêt : l'état le dit aussi" -- -H "$T" "$A/etat"
+    [ -n "$SANS_EXT" ] || { [ "$(empreinte)" = "$EMP" ] && echo "BON    après l'arrêt : le même certificat, relu des réglages" \
+        || { echo "ÉCHEC  après l'arrêt : le certificat a changé"; fails=$((fails + 1)); }; }
 else
     echo "ÉCHEC  le module n'a pas redémarré après l'arrêt provoqué"; tail -15 "$C"
     fails=$((fails + 1))

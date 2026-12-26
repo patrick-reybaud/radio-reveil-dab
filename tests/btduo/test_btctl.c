@@ -9,7 +9,10 @@
 #include "btaudio.h"
 #include "btctl.h"
 #include "btlink.h"
+#include "blob.h"
 #include "btspk.h"
+#include "duoctl.h"
+#include "platform.h"
 #include "settings.h"
 
 static char sent[8][48];
@@ -60,6 +63,16 @@ void btspk_enable(bool en)
 {
     spk_fed = en;
 }
+
+/* le reste de ce que demande duoctl.c, à qui btctl.c confie la décision : volumes par côté, bips,
+ * profils gardés (aucun ici), heure */
+void audio_out_duo_volumes(uint8_t l, uint8_t r) { (void)l, (void)r; }
+bool audio_out_bips(uint8_t cycles) { (void)cycles; return true; }
+uint8_t audio_out_bips_left(void) { return 0; }
+size_t blob_load_max(store_key_t key, uint16_t ver, void *data, size_t max) { (void)key, (void)ver, (void)data, (void)max; return 0; }
+bool blob_save(store_key_t key, uint16_t ver, const void *data, size_t len) { (void)key, (void)ver, (void)data, (void)len; return true; }
+uint32_t platform_millis(void) { return 0; }
+void settings_save(void) {}
 
 static settings_t settings;
 settings_t *settings_get(void)
@@ -159,7 +172,7 @@ int main(void)
     btctl_tick();
     CHECK(!out_muted && spk_fed && out_duo == DUO_BOTH && out_delay == DUO_DELAY_DEFAULT_MS,
           "« le poste joue aussi » : les deux jouent, le poste retardé de la valeur d'origine");
-    settings.spk_delay = duo_delay_store(385);
+    duoctl_set_delay(385);       /* comme le curseur de « Poste et enceinte » : va au profil de cette enceinte */
     btctl_tick();
     CHECK(out_delay == 385 && out_duo == DUO_BOTH, "le retard réglé à l'écran est appliqué aussitôt");
     int calls = duo_calls;

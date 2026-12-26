@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "clock.h"
+#include "duoctl.h"
 #include "fx.h"
 #include "log.h"
 #include "platform.h"
@@ -531,6 +532,7 @@ static void tick_low_power(uint32_t now_ms, int64_t now)
 void app_init(void)
 {
     settings_init();
+    duoctl_init();
     stations_init();
     /* Une touche garde une station DAB+ ou une radio en ligne, pas les deux. Les deux mémoires
      * s'écrivent séparément (les réglages, deux secondes après) : une coupure de courant entre les

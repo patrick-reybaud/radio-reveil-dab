@@ -115,6 +115,7 @@ set(APP_SRC
   ${APP}/radio/slide.c
   ${APP}/audio/audio_out.c
   ${APP}/audio/duo.c
+  ${APP}/audio/bips.c
   ${APP}/audio/amp.c
   ${APP}/audio/eq.c
   ${APP}/audio/fx.c
@@ -130,6 +131,7 @@ set(APP_SRC
   ${APP}/dab/dab_pad.c
   ${APP}/storage/blob.c
   ${APP}/storage/settings.c
+  ${APP}/storage/spkprof.c
   ${APP}/storage/stations.c
   ${APP}/storage/storage_flash.c
   ${APP}/storage/extflash.c
@@ -151,6 +153,7 @@ set(APP_SRC
   ${APP}/bt/btctl.c
   ${APP}/bt/wifictl.c
   ${APP}/bt/bugctl.c
+  ${APP}/bt/duoctl.c
   ${APP}/bt/btspk.c
   ${APP}/bt/resample.c
   ${APP}/replay/rpchan.c
@@ -175,6 +178,8 @@ set_source_files_properties(${APP}/audio/sons.c PROPERTIES
   COMPILE_DEFINITIONS "SONS_BIG=__attribute__((section(\".sdram\")))")
 # Bande des effets (4 Mio) et lignes de la réverbération en SDRAM
 set_source_files_properties(${APP}/audio/fx.c PROPERTIES COMPILE_DEFINITIONS FX_SDRAM)
+# Tables des bips de mesure (poste et enceinte ensemble) en SDRAM
+set_source_files_properties(${APP}/audio/bips.c PROPERTIES COMPILE_DEFINITIONS BIPS_SDRAM)
 target_link_libraries(radio_reveil PRIVATE faad fonts vendor)
 target_compile_options(radio_reveil PRIVATE ${MCU_FLAGS} -ffunction-sections -fdata-sections
   -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation $<$<COMPILE_LANGUAGE:ASM>:-x assembler-with-cpp>)

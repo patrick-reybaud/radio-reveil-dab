@@ -32,6 +32,7 @@
 #include "replay.h"
 #include "soc/soc.h"
 #include "soc/timer_group_reg.h"
+#include "synchro.h"
 #include "traces.h"
 #include "update.h"
 
@@ -92,8 +93,39 @@ static void answer(const char *fmt, ...)
     vsnprintf(m, sizeof m, fmt, ap);
     va_end(ap);
     printf("   radio → %s\n", m);
-    if (!traces_command(m))              /* comme la boucle des commandes du module (main.c) */
-        update_sons_command(m);
+    if (!traces_command(m) && !update_sons_command(m))      /* comme la boucle des commandes du module (main.c) */
+        synchro_command(m);
+}
+
+/* Poste et enceinte (duoctl.c de la radio) : son état après chaque demande. L'enceinte se détache et
+ * revient avec les clés « enceinte-absente » et « enceinte-revient ». */
+static struct { int phase, mode, retard, poste, enceinte, mesure; } duo = {1, 0, 350, 0, 0, 0};
+
+static void duo_state(void)
+{
+    answer("SYNC ETAT %d %d %d %d %d %d", duo.phase, duo.mode, duo.retard, duo.poste, duo.enceinte, duo.mesure);
+}
+
+static void duo_message(const char *a)
+{
+    int n;
+    if (sscanf(a, "BIPS %d", &n) == 1) {
+        if (n && !duo.phase) {
+            answer("SYNC ERR ENCEINTE");
+        } else if (n == 29) {
+            answer("SYNC ERR SON");         /* la radio n'est pas à 48 kHz : demandé par l'essai */
+        } else {
+            duo_state();                    /* un changement annoncé juste avant : pas la réponse aux bips */
+            vTaskDelay(pdMS_TO_TICKS(60));
+            duo.phase = duo.phase ? n ? 2 : 1 : 0;
+        }
+    } else if (sscanf(a, "REGLE %d %d %d %d", &duo.retard, &duo.poste, &duo.enceinte, &duo.mesure) == 4) {
+        duo.retard = (duo.retard + 2) / 5 * 5;
+    } else {
+        sscanf(a, "MODE %d", &duo.mode);
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+    duo_state();
 }
 
 /* « JRN GET <n> <bloc> <position> » : l'annonce, puis les octets par le flux de la liaison, en
@@ -184,6 +216,8 @@ static void radio_task(void *arg)
                     n++;
                 }
             answer("SON FIN %d %d %lu", n, SLOTS, (unsigned long)MAX_BYTES);
+        } else if (!strncmp(m, "SYNC ", 5)) {
+            duo_message(m + 5);
         } else if (!strcmp(m, "JRN ?")) {
             if (journal_absent)
                 answer("JRN = -");
@@ -327,6 +361,10 @@ bool replay_key_set(const char *k)
         journal_absent = true;
     else if (!strcmp(k, "journal-revient-1"))
         journal_absent = false;
+    else if (!strcmp(k, "enceinte-absente"))
+        duo.phase = 0;
+    else if (!strcmp(k, "enceinte-revient"))
+        duo.phase = 1;
     else if (!strcmp(k, "bug-du-banc"))
         xQueueSend(to_radio, "@BUG", 0);        /* la radio déclare un bug : radio_task */
     else if (!strcmp(k, "bug-encore-1"))

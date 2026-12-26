@@ -1831,10 +1831,92 @@ static void sc_enceinte_puis_telephone(void)
     remote_t *s = remote_new("enceinte", SPK_ADDR, false);
     bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
     run(3000);
+    int m0 = s->rx_media;
     remote_t *p = phone_arrives(true);
     CHECK(seen("SINK ON") == 1 && seen("SINK PLAY") == 1, "téléphone relié et en lecture, enceinte déjà là");
+    /* le son vers l'enceinte se tait pendant que le téléphone se relie (une seconde après qu'il l'est) : en
+     * une seconde et demie, bien moins que les 75 paquets d'un flux continu */
+    CHECK(s->rx_media - m0 < 40, "le son vers l'enceinte a laissé la place au téléphone qui se reliait (%d paquets en 1,5 s)",
+          s->rx_media - m0);
     check_streaming(s, "enceinte d'abord");
     check_phone_alive(p);
+}
+
+/* Événements du contrôleur pour un téléphone qui appelle sans que la suite arrive */
+#define TEL_ADDR_OCTETS {0x11, 0x22, 0x33, 0x44, 0x55, 0x66}
+static void emit_request(uint32_t cod)
+{
+    const bd_addr_t a = TEL_ADDR_OCTETS;
+    uint8_t e[12] = {HCI_EVENT_CONNECTION_REQUEST, 10};
+    reverse_bd_addr(a, &e[2]);
+    little_endian_store_24(e, 8, cod);
+    e[11] = 1;
+    hci_emit(e, sizeof e);
+}
+
+static void emit_complete(uint8_t status, uint16_t handle)
+{
+    const bd_addr_t a = TEL_ADDR_OCTETS;
+    uint8_t e[13] = {HCI_EVENT_CONNECTION_COMPLETE, 11, status};
+    little_endian_store_16(e, 3, handle);
+    reverse_bd_addr(a, &e[5]);
+    e[11] = 1;
+    hci_emit(e, sizeof e);
+}
+
+static void emit_disconnect(uint16_t handle, uint8_t reason)
+{
+    uint8_t e[6] = {HCI_EVENT_DISCONNECTION_COMPLETE, 4, 0};
+    little_endian_store_16(e, 3, handle);
+    e[5] = reason;
+    hci_emit(e, sizeof e);
+}
+
+static int media_in(remote_t *s, uint32_t ms)
+{
+    int m0 = s->rx_media;
+    run(ms);
+    return s->rx_media - m0;
+}
+
+/* 9 bis. L'enceinte joue, un téléphone appelle et l'appairage traîne, ou n'aboutit pas : le son vers
+ * l'enceinte lui laisse la place, douze secondes au plus, puis reprend dans tous les cas */
+static void sc_telephone_qui_traine(void)
+{
+    bt_on();
+    remote_t *s = remote_new("enceinte", SPK_ADDR, false);
+    bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+    run(3000);
+    check_streaming(s, "avant l'appel");
+    /* l'appel, puis plus rien : appairage laissé en plan sur le téléphone */
+    emit_request(0x5A020C);
+    run(100);
+    int quiet = media_in(s, 5000);
+    CHECK(quiet <= 2, "un téléphone appelle : le son vers l'enceinte est suspendu (%d paquets en 5 s)", quiet);
+    run(7500);
+    check_streaming(s, "douze secondes plus tard, téléphone jamais relié");
+    /* l'appel, puis la liaison manquée : le son reprend aussitôt */
+    emit_request(0x5A020C);
+    run(300);
+    emit_complete(0x04, 0);
+    run(100);
+    check_streaming(s, "liaison avec le téléphone manquée");
+    /* l'appel, la liaison, puis le téléphone repart (appairage refusé) : de même */
+    emit_request(0x5A020C);
+    run(200);
+    emit_complete(0, 0x0055);
+    quiet = media_in(s, 2000);
+    CHECK(quiet <= 2, "liaison établie, appairage en cours : toujours suspendu (%d paquets en 2 s)", quiet);
+    emit_disconnect(0x0077, 0x13);          /* une autre liaison qui tombe : sans effet */
+    quiet = media_in(s, 500);
+    CHECK(quiet <= 2, "la fin d'une autre liaison ne fait pas reprendre le son (%d paquets)", quiet);
+    emit_disconnect(0x0055, 0x05);
+    run(100);
+    check_streaming(s, "téléphone reparti avant d'être relié");
+    /* un appareil audio qui appelle (une enceinte qu'on a quittée) : ce n'est pas un téléphone, rien n'est suspendu */
+    emit_request(0x240414);
+    check_streaming(s, "appel d'un appareil audio");
+    CHECK(s->bad_media == 0, "aucun paquet de son mal formé à la reprise (%d)", s->bad_media);
 }
 
 /* 10. Enceinte occupée (refus faute de place), téléphone relié : « occupée », et le téléphone reste */
@@ -1891,6 +1973,7 @@ static const struct {
     {"seule", "enceinte seule (référence)", sc_enceinte_seule},
     {"tel-enceinte", "téléphone en lecture, puis enceinte ordinaire", sc_telephone_puis_enceinte},
     {"enceinte-tel", "enceinte, puis téléphone", sc_enceinte_puis_telephone},
+    {"tel-traine", "enceinte, puis un téléphone dont l'appairage traîne ou échoue", sc_telephone_qui_traine},
     {"prise", "téléphone, puis enceinte dont le récepteur est déjà pris", sc_enceinte_prise},
     {"curieuse", "téléphone, puis enceinte qui interroge tous nos points de flux", sc_enceinte_curieuse},
     {"jumelle", "téléphone, puis enceinte qui veut configurer notre récepteur", sc_enceinte_jumelle},

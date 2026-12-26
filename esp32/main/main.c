@@ -31,6 +31,7 @@
 #include "net.h"
 #include "nvs_flash.h"
 #include "replay.h"
+#include "synchro.h"
 #include "traces.h"
 #include "update.h"
 #include "wifi.h"
@@ -132,7 +133,7 @@ void app_main(void)
         if (!strcmp(cmd, "HELLO"))
             link_hello();
         else if (update_command(cmd) || update_sons_command(cmd) || majnet_command(cmd) || replay_command(cmd) ||
-                 wifi_command(cmd) || bug_command(cmd))
+                 wifi_command(cmd) || bug_command(cmd) || synchro_command(cmd))
             ;
         else if (!bt_allowed && !strcmp(cmd, "BT ON"))
             link_event(nvs ? "ERR BT arrets repetes" : "ERR NVS");

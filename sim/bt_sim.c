@@ -9,7 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio_out.h"
 #include "btctl.h"
+#include "duoctl.h"
 
 #include <SDL.h>
 
@@ -43,6 +45,7 @@ static void ensure_init(void)
     if (mode && (!strcmp(mode, "speaker") || !strcmp(mode, "both"))) {
         st.speaker = BTCTL_SPK_ON;
         snprintf(st.speaker_name, sizeof st.speaker_name, "JBL Flip 5");
+        snprintf(st.speaker_addr, sizeof st.speaker_addr, "%s", fake[0].addr);
     }
     if (mode && !strcmp(mode, "echec")) {
         const char *cause = getenv("SIM_BT_CAUSE");
@@ -76,6 +79,25 @@ static void advance(void)
         st.speaker = BTCTL_SPK_ON;
         st.seq++;
     }
+    /* comme btctl_tick() sur la carte : le profil de l'enceinte, et ce qui joue (duoctl.c) */
+    duoctl_tick(st.speaker == BTCTL_SPK_ON, st.speaker_addr, false);
+}
+
+/* Sortie audio : le simulateur n'en a pas pour cela ; les bips « jouent » le temps qu'ils dureraient */
+static uint32_t bips_t0, bips_n;
+void audio_out_mute_internal(bool mute) { (void)mute; }
+void audio_out_duo(duo_mode_t mode, uint16_t delay_ms) { (void)mode, (void)delay_ms; }
+void audio_out_duo_volumes(uint8_t local_tenths, uint8_t remote_tenths) { (void)local_tenths, (void)remote_tenths; }
+bool audio_out_bips(uint8_t cycles)
+{
+    bips_t0 = SDL_GetTicks();
+    bips_n = cycles;
+    return true;
+}
+uint8_t audio_out_bips_left(void)
+{
+    uint32_t done = (SDL_GetTicks() - bips_t0) / 4000u;
+    return (uint8_t)(done >= bips_n ? 0 : bips_n - done);
 }
 
 void btctl_get(btctl_status_t *out)

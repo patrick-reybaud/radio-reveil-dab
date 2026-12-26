@@ -866,6 +866,7 @@ void ui_tick(void)
     ui_github_tick();
     ui_bug_tick();
     ui_eq_tick();
+    ui_duo_tick();
     ui_bruit_tick();
     ui_fx_tick();
 

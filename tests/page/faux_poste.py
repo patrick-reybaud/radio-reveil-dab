@@ -35,13 +35,17 @@ Variables :
 
 Pour changer d'état sans relancer : « POST /faux?muet=1 », « ?ancien=1 », « ?maj=1 », « ?essai=1 »
 (0 pour revenir), « ?ligne=<texte> » ajoute une ligne d'erreur de la radio au journal, « ?ticket=<n> » fait
-comme si le poste venait de créer le ticket n° <n>. Un jeton qui contient « refus » ou « droit » est mal reçu.
+comme si le poste venait de créer le ticket n° <n>, « ?enceinte=0 » détache l'enceinte (1 pour revenir). Un jeton qui contient « refus » ou « droit » est mal reçu.
 """
 import json
 import os
 import random
 import re
+import socket
+import ssl
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timedelta
@@ -66,6 +70,9 @@ etat = {"maj": bool(os.environ.get("FAUX_MAJ")), "ancien": bool(os.environ.get("
 sons = {}           # emplacement -> (nom, contenu)
 rf = {"cle": ""}
 gh = {"jeton": "", "ticket": 0}     # jeton GitHub et dernier ticket (module 0.15.0)
+# réglage du poste avec son enceinte (synchro.c) : phase 0 sans enceinte, 1 prête, 2 bips en cours
+enceinte = {"phase": 1, "mode": 0, "retard": 350, "poste": 0, "enceinte": 0, "mesure": False}
+enceinte_fin = [0.0]
 trace = []
 T0 = time.time()
 
@@ -316,6 +323,8 @@ class Poste(BaseHTTPRequestHandler):
                         etat[k] = q[k][0] not in ("0", "")
                 if "ligne" in q:
                     ecrire(ligne_radio(datetime.now(), "R", "E", "essai", q["ligne"][0]))
+                if "enceinte" in q:
+                    enceinte["phase"] = int(q["enceinte"][0])
                 if "ticket" in q:
                     gh["ticket"] = int(q["ticket"][0])
             self.repondre(200, json.dumps(etat), "application/json")
@@ -362,6 +371,33 @@ class Poste(BaseHTTPRequestHandler):
             self.repondre(200, corps, entetes=[("X-Horloge", str(h))])
         else:
             self.repondre(404, "Rien ici.")
+
+    def servir_synchro(self, demande):
+        """Comme synchro.c du module et la radio : « ETAT », « BIPS n », « REGLE retard poste enceinte mesuré », « MODE m »"""
+        e = enceinte
+        if self.muette():
+            time.sleep(0 if etat["muet"] else 2.5)
+            self.repondre(409, "La radio n'est pas reliée au module." if etat["muet"] else
+                          "Le poste ne répond pas : il faut la version 0.18.0 de la radio, et qu'elle soit allumée.")
+            return
+        time.sleep(0.05)
+        if e["phase"] == 2 and time.time() > enceinte_fin[0]:
+            e["phase"] = 1
+        b, r, m = (re.fullmatch(x, demande) for x in (r"BIPS (\d+)", r"REGLE (\d+) (-?\d+) (-?\d+) ([01])", r"MODE ([0-3])"))
+        if b and int(b[1]) <= 30:
+            if not e["phase"]:
+                self.repondre(409, "Aucune enceinte n'est reliée au poste.")
+                return
+            e["phase"] = 2 if int(b[1]) else 1
+            enceinte_fin[0] = time.time() + 1 + 4 * int(b[1])
+        elif r and int(r[1]) <= 1000 and -200 <= int(r[2]) <= 0 and -200 <= int(r[3]) <= 0:
+            e.update(retard=int(r[1]), poste=int(r[2]), enceinte=int(r[3]), mesure=r[4] == "1")
+        elif m:
+            e["mode"] = int(m[1])
+        elif demande != "ETAT":
+            self.repondre(400, "Demande incomprise.")
+            return
+        self.repondre(200, json.dumps(e), "application/json")
 
     def servir_etat(self):
         marche = int(time.time() - T0) + 754
@@ -460,6 +496,8 @@ class Poste(BaseHTTPRequestHandler):
             gh["jeton"] = k
             self.repondre(200, "Jeton GitHub enregistré. Vérification en cours : son état s'affiche ci-dessus."
                           if k else "Jeton GitHub effacé.")
+        elif u.path == "/synchro":
+            self.servir_synchro(self.lire(False).decode())
         elif u.path == "/son":
             nom = nettoyer(q.get("nom", [""])[0])
             taille = int(self.headers.get("Content-Length", "0"))
@@ -490,9 +528,35 @@ class Poste(BaseHTTPRequestHandler):
             self.repondre(404, "Rien ici.")
 
 
+class Serveur(ThreadingHTTPServer):
+    """En clair et en HTTPS sur le même port, comme le module (https.c) : le premier octet décide."""
+    daemon_threads = True
+    tls = None
+
+    def certificat(self, dossier):
+        cle, cert = os.path.join(dossier, "cle.pem"), os.path.join(dossier, "cert.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "30",
+                        "-subj", "/CN=Tuner 1975", "-keyout", cle, "-out", cert], check=True, capture_output=True)
+        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.tls.load_cert_chain(cert, cle)
+
+    def finish_request(self, request, client_address):
+        if self.tls and request.recv(1, socket.MSG_PEEK) == b"\x16":
+            try:
+                request = self.tls.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
+                return              # le navigateur a fermé pour afficher son avertissement
+        self.RequestHandlerClass(request, client_address, self)
+
+
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8075
     remplir()
     threading.Thread(target=vivre, daemon=True).start()
     print("Faux poste : http://127.0.0.1:%d/" % port)
-    ThreadingHTTPServer((os.environ.get("FAUX_ADRESSE", "127.0.0.1"), port), Poste).serve_forever()
+    with tempfile.TemporaryDirectory() as dossier, Serveur((os.environ.get("FAUX_ADRESSE", "127.0.0.1"), port), Poste) as serveur:
+        try:
+            serveur.certificat(dossier)
+        except (OSError, subprocess.CalledProcessError):
+            print("Sans openssl : pas de HTTPS")
+        serveur.serve_forever()
