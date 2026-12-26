@@ -37,6 +37,13 @@ void platform_click(void);
 void platform_cpu_info(uint16_t *mhz, uint8_t *load);
 /* true : le cœur reste à pleine vitesse ; false : il ralentit tant que la charge le permet */
 void platform_cpu_fast(bool fast);
+/* Fréquence des bus du processeur, en kHz : 200 000 d'origine, dans la bande de la radio numérique ;
+ * les réglages d'essai l'en sortent (ui_horloge.c, CM7/Core/Src/main.c). */
+uint32_t platform_bus_khz(void);
+/* Réglage d'essai abandonné au dernier démarrage parce que le poste ne tenait pas, 0 sinon */
+uint32_t platform_bus_abandoned_khz(void);
+/* Prend ce réglage : sur la carte, le poste redémarre aussitôt et la fonction ne revient pas */
+void platform_bus_set(uint32_t khz);
 /* Circuit Ethernet de la carte, que le poste met en sommeil au démarrage : « éteint », ou « sans
  * réponse » s'il n'a pas pu être joint */
 const char *platform_eth_state(void);

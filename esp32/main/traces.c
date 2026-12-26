@@ -112,6 +112,13 @@ static void boot_report(void)
 
 /* ---------------------------------------------------------------- prise des traces */
 
+/* Ligne commencée, pas encore finie. La bibliothèque Wi-Fi d'ESP-IDF écrit chacune des siennes en
+ * trois fois : son en-tête (« I (1234) wifi: »), le texte, le retour à la ligne. Rangés un par un,
+ * les morceaux faisaient deux lignes dans le journal du poste, « wifi: » puis le texte sans nom. */
+static char part[JRNCAT_LINE + 8];
+static size_t part_n;
+static TaskHandle_t part_task;
+
 /* Appelée par ESP-IDF pour chaque trace, depuis la tâche qui l'écrit. La ligne est mise en forme une
  * fois pour l'anneau, puis part sur le port série comme avant. */
 static int hook(const char *fmt, va_list ap)
@@ -122,8 +129,27 @@ static int hook(const char *fmt, va_list ap)
     int n = vsnprintf(line, sizeof line, fmt, copy);
     va_end(copy);
     if (n > 0) {
+        size_t len = (size_t)n < sizeof line ? (size_t)n : sizeof line - 1;
+        bool whole = line[len - 1] == '\n';
+        TaskHandle_t me = xTaskGetCurrentTaskHandle();
         portENTER_CRITICAL_SAFE(&mux);
-        jrncat_put(&cat, line, (size_t)n < sizeof line ? (size_t)n : sizeof line - 1);
+        if (part_n && part_task != me) {
+            /* une autre tâche écrit pendant ce temps : la ligne commencée part telle quelle */
+            jrncat_put(&cat, part, part_n);
+            part_n = 0;
+        }
+        if (!part_n && whole) {
+            jrncat_put(&cat, line, len);
+        } else {
+            size_t k = len < sizeof part - part_n ? len : sizeof part - part_n;
+            memcpy(part + part_n, line, k);
+            part_n += k;
+            part_task = me;
+            if (whole || part_n == sizeof part) {
+                jrncat_put(&cat, part, part_n);
+                part_n = 0;
+            }
+        }
         portEXIT_CRITICAL_SAFE(&mux);
     }
     return serial ? serial(fmt, ap) : vprintf(fmt, ap);

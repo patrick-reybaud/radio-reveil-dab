@@ -56,7 +56,8 @@ static void window(TimerHandle_t t)
         /* Seules les accélérations demandées par la charge sont notées : ce sont elles qui disent
          * si 200 MHz suffisent à l'écoute */
         if (gov.boosts != boosts)
-            LOG("cpu", "charge %u %% à 200 MHz : cœur à 400 MHz", load);
+            LOG("cpu", "charge %u %% à %lu MHz : cœur à %lu MHz", load, (unsigned long)(system_bus_khz() / 1000u),
+                (unsigned long)(system_core_khz() / 1000u));
     }
 }
 

@@ -50,6 +50,7 @@ typedef struct {
     uint8_t scan_index;        /* canal en cours (0..scan_total-1) */
     uint8_t scan_total;
     uint16_t scan_found;       /* services trouvés */
+    bool scan_kept;            /* dernière recherche : rien trouvé, les stations connues sont gardées */
 
     /* Diagnostic */
     uint32_t au_ok, au_bad, rs_fixed, rs_failed, sync_lost;

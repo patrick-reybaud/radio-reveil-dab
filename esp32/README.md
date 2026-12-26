@@ -89,6 +89,7 @@ affiché par la radio précédé de « ← ».
 | Commande | Réponse | Effet |
 |---|---|---|
 | `HELLO` | `HELLO bt_modem <version> cablage <A ou B>` | présentation ; la radio l'envoie dès que la liaison est établie |
+| (aucune) | `PROBE us <broche>:<µs> …` | envoyé une seule fois, quand le module établit la liaison après son démarrage. La radio y reconnaît un module qui a redémarré, donc qui a oublié les numéros d'émissions qu'il avait donnés : un `HELLO` sans `PROBE` avant lui vient d'une liaison qui a seulement sauté (0,2 s à chaque démarrage du Wi-Fi), et les listes du replay restent valables |
 | `PING` | `PONG` | |
 | `BT ON` / `BT OFF` | `BT ON <nom>` / `BT OFF` | allume ou coupe le Bluetooth ; allumé, l'ESP32 est visible sous ce nom |
 | `SCAN ON` / `SCAN OFF` | `SCAN ON`, puis `FOUND <adresse> <niveau> <nom>` par appareil audio | recherche d'appareils audio (casques, enceintes), relancée jusqu'à `SCAN OFF` |

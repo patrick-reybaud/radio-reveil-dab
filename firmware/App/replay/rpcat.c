@@ -64,6 +64,7 @@ static bool slice_ok;
 static const char *slice_error;
 static uint32_t asked_ms;
 static bool to_send;                     /* file pleine : demande à refaire */
+static char asked_cursor[24];            /* suite demandée : à redonner si la demande est refaite */
 static char line[320];
 static uint32_t line_len;
 
@@ -177,6 +178,7 @@ static void ask(void)
     char cmd[64];
     uint8_t gen = rp_list_open();
     bool sent = true;
+    memcpy(asked_cursor, loading->cursor, sizeof asked_cursor);
     if (loading->find) {
         /* les mots d'abord : avec le nom de la station, ils ne tiendraient pas dans un message */
         snprintf(cmd, sizeof cmd, "RP FQ %s", loading->query);
@@ -622,6 +624,18 @@ void rpcat_invalidate(void)
     seq++;
 }
 
+void rpcat_resume(void)
+{
+    if (!loading)
+        return;
+    /* ce qui était arrivé de cette tranche sera redonné, à partir de la même suite */
+    loading->count = slice_first;
+    memcpy(loading->cursor, asked_cursor, sizeof loading->cursor);
+    asked_ms = platform_millis();
+    ask();
+    seq++;
+}
+
 void rpcat_yield(void)
 {
     if (!loading)
@@ -645,7 +659,7 @@ const char *replay_error_text(const char *code)
         {"FILE", "Cette émission n'a pas pu être lue"},
         {"NOAUDIO", "Radio France ne propose pas cette émission à la réécoute"},
         {"FORMAT", "Cette émission est dans un format que le poste ne lit pas"},
-        {"GONE", "Liste périmée, rouvrez la journée"},
+        {"GONE", "Liste périmée : touchez Réessayer"},
         {"MEM", "Module sans mémoire externe"},
         {"MODEM", "Le module Wi-Fi ne répond pas"},
         {"API", "Radio France ne répond pas"},

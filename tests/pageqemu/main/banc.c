@@ -412,6 +412,11 @@ void app_main(void)
 {
     traces_init();
     ESP_LOGI("banc", "banc de la page de configuration : traces du module");
+    /* une ligne écrite en trois fois, comme le fait la bibliothèque Wi-Fi d'ESP-IDF : le journal n'en
+     * garde qu'une */
+    esp_log_write(ESP_LOG_INFO, "wifi", "I (%lu) wifi:", (unsigned long)esp_log_timestamp());
+    esp_log_write(ESP_LOG_INFO, "wifi", "morceaux %s", "recollés");
+    esp_log_write(ESP_LOG_INFO, "wifi", "\n");
     have_ip = xSemaphoreCreateBinary();
     to_radio = xQueueCreate(16, BL_MSG_MAX);
     nvs_flash_init();

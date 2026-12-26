@@ -13,6 +13,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "FreeRTOS.h"
@@ -262,6 +263,33 @@ typedef struct {
 } scan_ens_t;
 static scan_ens_t scan_found[SCAN_MAX_ENS] __attribute__((section(".sdram")));
 
+/* Une station connue est-elle sur ce canal ? */
+static bool known_channel(uint32_t khz)
+{
+    for (int i = 0; i < stations_count(); i++)
+        if (stations_get(i)->khz == khz)
+            return true;
+    return false;
+}
+
+/* Accord d'un canal pendant la recherche. Un canal sans station connue a une seconde pour répondre.
+ * Un canal où l'on a déjà capté des stations en a six : quand la réception est faible, un multiplex
+ * met plusieurs essais à verrouiller (poste du 25/12/2026 : France Inter au troisième), et une
+ * recherche trop pressée le croyait disparu. */
+static bool scan_tune(uint32_t khz)
+{
+    if (!known_channel(khz))
+        return c100_tune(khz, 5);
+    for (int t = 0; t < 3 && !scan_cancel; t++) {
+        if (c100_tune(khz, 10))
+            return true;
+        cmd_t c;
+        if (xQueuePeek(cmdq, &c, 0) == pdTRUE)
+            break;                       /* annulation, ou autre commande : la recherche s'arrête */
+    }
+    return false;
+}
+
 static void do_scan(bool reset)
 {
     /* scan_cancel est remis à faux par send() en déposant la demande, pas ici : le récepteur met
@@ -273,6 +301,7 @@ static void do_scan(bool reset)
     status.state = RADIO_SCANNING;
     status.scan_total = (uint8_t)dab_channel_count;
     status.scan_found = 0;
+    status.scan_kept = false;
     status.sid = 0;
     UNLOCK();
 
@@ -287,7 +316,7 @@ static void do_scan(bool reset)
             scan_cancel = true;
             break;
         }
-        if (!c100_tune(dab_channels[i].khz, 5)) {
+        if (!scan_tune(dab_channels[i].khz)) {
             LOG("scan", "%4s -", dab_channels[i].name);
             continue;
         }
@@ -327,7 +356,15 @@ static void do_scan(bool reset)
         UNLOCK();
     }
 
-    if (!scan_cancel) {
+    if (!scan_cancel && total == 0) {
+        /* Rien capté : antenne repliée ou débranchée, mauvais endroit. Les stations connues restent,
+         * même après « repartir de zéro » : une recherche vide effaçait tout (poste du 25/12/2026,
+         * 49 stations perdues), et il n'y avait alors plus rien à écouter là où ça capte. */
+        LOG("scan", "aucune station captée : les %d stations connues sont gardées", stations_count());
+        LOCK();
+        status.scan_kept = stations_count() > 0;
+        UNLOCK();
+    } else if (!scan_cancel) {
         if (reset)
             stations_clear();
         for (int k = 0; k < n_ens; k++)
@@ -375,10 +412,12 @@ static bool do_play(uint16_t sid, cmd_t *next)
     last_time_seq = 0;
     last_utc = 0;
 
+    unsigned tries = 0;
     for (;;) {
         set_state(RADIO_TUNING);
         LOG("radio", "accord %s %s (%lu kHz), sous-canal %u, %u kbit/s", s.label, dab_channel_name(s.khz),
             (unsigned long)s.khz, s.subch, s.bitrate);
+        tries++;
         bool locked = c100_tune(s.khz, 10) && c100_start_audio(s.khz, s.bitrate, s.subch);
         if (locked)
             break;
@@ -399,6 +438,14 @@ static bool do_play(uint16_t sid, cmd_t *next)
     uint16_t chunk = (uint16_t)(C100_MSC_MAX / cif * cif);
     TickType_t last_report = xTaskGetTickCount(), last_data = last_report;
     uint32_t errors = 0;
+    /* Réception écrite dans le journal : au verrouillage, puis quand elle change nettement, et toutes
+     * les dix minutes. C'est le seul moyen de la connaître sur un poste fermé. */
+    struct {
+        TickType_t at;
+        int quality;                    /* dernière écrite, -1 = aucune */
+        bool lost;
+        uint32_t au_ok, au_bad, rs_failed, sync_lost;
+    } rx = {.at = last_report, .quality = -1};
 
     bool got_cmd = false;
     for (;;) {
@@ -451,6 +498,28 @@ static bool do_play(uint16_t sid, cmd_t *next)
             bool no_signal = now - last_data > pdMS_TO_TICKS(3000);
             status.state = no_signal ? RADIO_NO_SIGNAL : RADIO_PLAYING;
             UNLOCK();
+            int q = signal_quality(cs.signal);
+            bool first = rx.quality < 0 && now - rx.at >= pdMS_TO_TICKS(2000);
+            bool moved = rx.quality >= 0 && abs(q - rx.quality) >= 15 && now - rx.at >= pdMS_TO_TICKS(15000);
+            bool flipped = rx.quality >= 0 && no_signal != rx.lost;
+            if (first || moved || flipped || (rx.quality >= 0 && now - rx.at >= pdMS_TO_TICKS(600000))) {
+                if (first)
+                    LOG("radio", "réception %s %s : verrouillé au %u%s essai, qualité %d/100 (chiffre du tuner %u, 0 = parfait)",
+                        s.label, dab_channel_name(s.khz), tries, tries == 1 ? "er" : "e", q, cs.signal);
+                else
+                    LOG("radio", "réception %s %s : %squalité %d/100 (tuner %u) ; depuis la dernière ligne, trames %lu bonnes, %lu fausses, "
+                        "%lu non corrigées, %lu pertes de synchro",
+                        s.label, dab_channel_name(s.khz), flipped ? (no_signal ? "plus de données, " : "données revenues, ") : "", q,
+                        cs.signal, (unsigned long)(sf.stats.au_ok - rx.au_ok), (unsigned long)(sf.stats.au_bad - rx.au_bad),
+                        (unsigned long)(sf.stats.rs_failed - rx.rs_failed), (unsigned long)(sf.stats.sync_lost - rx.sync_lost));
+                rx.at = now;
+                rx.quality = q;
+                rx.lost = no_signal;
+                rx.au_ok = sf.stats.au_ok;
+                rx.au_bad = sf.stats.au_bad;
+                rx.rs_failed = sf.stats.rs_failed;
+                rx.sync_lost = sf.stats.sync_lost;
+            }
         }
     }
     playing = false;

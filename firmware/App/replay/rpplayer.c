@@ -84,6 +84,15 @@ static bool link_ok;
 static bool module_aac, caps_sent;
 /* Le module s'est présenté depuis que la liaison est là, et sait écouter une radio en ligne (0.11.0 ou plus) */
 static bool module_known, module_web;
+/* Le module a-t-il redémarré depuis sa dernière présentation ? Il garde en mémoire vive l'adresse des
+ * émissions qu'il a listées : redémarré, il les a oubliées, et nos listes ne valent plus rien. Mais il
+ * se présente aussi (« HELLO ») chaque fois que la liaison revient après avoir sauté, et elle saute
+ * 0,2 s à chaque démarrage de son Wi-Fi, donc à la première demande de replay : il n'a alors rien
+ * oublié. Ce qui distingue les deux : « PROBE », qu'il n'envoie qu'une fois, quand il établit la
+ * liaison après son démarrage (esp32/main/link.c), ou une version qui a changé. Vrai au départ : la
+ * première présentation est celle d'un module dont on ne sait rien. */
+static bool module_restarted = true;
+static char module_version[MAJ_VERSION_MAX];
 /* Le canal des listes sert tantôt au catalogue du replay, tantôt à l'annuaire des radios en ligne :
  * celui qui le prend fait abandonner à l'autre la liste qu'il recevait */
 static bool list_web;
@@ -493,21 +502,38 @@ bool replay_link_event(const char *m)
     unsigned gen = 0;
     unsigned long bytes = 0, rate = 0;
     char code[16] = "", kind[4] = "";
+    if (!strncmp(m, "PROBE", 5)) {
+        /* le module vient de démarrer : sa présentation suit */
+        rp_lock();
+        module_restarted = true;
+        rp_unlock();
+        return false;                /* d'autres s'y intéressent aussi */
+    }
     if (!strncmp(m, "HELLO", 5)) {
-        /* Le modem vient de démarrer, ou la liaison de se rétablir : nos numéros ne valent
-         * peut-être plus rien. « HELLO bt_modem 0.9.0 cablage A » : sa version dit ce qu'il sait faire. */
+        /* Le modem vient de démarrer, ou la liaison de se rétablir.
+         * « HELLO bt_modem 0.9.0 cablage A » : sa version dit ce qu'il sait faire. */
         char version[MAJ_VERSION_MAX] = "";
         sscanf(m, "HELLO %*s %11s", version);
         rp_lock();
+        bool restarted = module_restarted || strcmp(version, module_version);
+        module_restarted = false;
+        snprintf(module_version, sizeof module_version, "%s", version);
         module_aac = maj_version(version) >= maj_version("0.9.0");
         module_web = maj_version(version) >= maj_version("0.11.0");
         module_known = true;
         caps_sent = false;
-        rpcat_invalidate();
+        if (restarted) {
+            /* nos numéros ne valent plus rien */
+            rpcat_invalidate();
+        } else {
+            /* la liaison n'a fait que sauter : les listes restent, la demande en cours est refaite */
+            LOG("replay", "liaison revenue, module non redémarré : listes gardées");
+            rpcat_resume();
+        }
         wrcat_lost();
         /* une radio en ligne ne dépend d'aucun numéro du module : s'il a redémarré en pleine
          * écoute, on la lui redemande */
-        if (pl.active && pl.live && module_web)
+        if (restarted && pl.active && pl.live && module_web)
             request(0);
         rp_unlock();
         return false;                /* d'autres s'y intéressent aussi */

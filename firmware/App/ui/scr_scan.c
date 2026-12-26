@@ -3,6 +3,7 @@
 
 #include "app.h"
 #include "stations.h"
+#include "ui_horloge.h"
 #include "ui_priv.h"
 
 static lv_obj_t *box_idle, *box_run, *lbl_intro, *bar, *lbl_chan, *lbl_found, *btn_cancel;
@@ -24,6 +25,12 @@ static void start_cb(lv_event_t *e)
     lv_label_set_text(lbl_found, "");
 }
 
+static void horloge_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_horloge_open();
+}
+
 static void cancel_cb(lv_event_t *e)
 {
     (void)e;
@@ -43,13 +50,17 @@ lv_obj_t *scr_scan_create(void)
     lv_obj_set_width(lbl_intro, UI_W - 4 * UI_PAD);
     lv_obj_set_pos(lbl_intro, 8, 8);
     lv_obj_t *b = ui_btn(box_idle, UI_SYM_SEARCH "  Compléter la liste", &ui_font_28, start_cb, (void *)0);
-    lv_obj_set_size(b, UI_W - 2 * UI_PAD, 96);
-    lv_obj_set_pos(b, 0, 120);
+    lv_obj_set_size(b, UI_W - 2 * UI_PAD, 84);
+    lv_obj_set_pos(b, 0, 118);
     lv_obj_set_style_bg_color(b, UI_COL_ACCENT, 0);
     lv_obj_set_style_text_color(b, UI_COL_ON_ACC, 0);
     b = ui_btn(box_idle, LV_SYMBOL_REFRESH "  Repartir de zéro", &ui_font_28, start_cb, (void *)1);
-    lv_obj_set_size(b, UI_W - 2 * UI_PAD, 96);
-    lv_obj_set_pos(b, 0, 236);
+    lv_obj_set_size(b, UI_W - 2 * UI_PAD, 84);
+    lv_obj_set_pos(b, 0, 212);
+    /* essai de réception : déplacer l'horloge des bus, qui tombe dans la bande (ui_horloge.c) */
+    b = ui_btn(box_idle, "Fréquence des bus (essai de réception)…", &ui_font_20, horloge_cb, NULL);
+    lv_obj_set_size(b, UI_W - 2 * UI_PAD, 56);
+    lv_obj_set_pos(b, 0, 312);
 
     box_run = lv_obj_create(scr);
     lv_obj_remove_style_all(box_run);
@@ -107,7 +118,9 @@ void scr_scan_refresh(void)
         /* Terminé, annulé ou impossible (récepteur absent) */
         running = false;
         lv_bar_set_value(bar, lv_bar_get_max_value(bar), LV_ANIM_OFF);
-        if (seen_scanning)
+        if (seen_scanning && r->scan_kept)
+            snprintf(buf, sizeof(buf), "Rien capté : les %d stations connues sont gardées", stations_count());
+        else if (seen_scanning)
             snprintf(buf, sizeof(buf), "Terminé : %d station%s", stations_count(), stations_count() > 1 ? "s" : "");
         else
             snprintf(buf, sizeof(buf), "Échec : %s", ui_state_text(r->state));

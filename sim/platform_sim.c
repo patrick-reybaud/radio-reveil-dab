@@ -98,6 +98,24 @@ const char *platform_eth_state(void)
 }
 
 static bool cpu_fast;
+static uint32_t bus_khz = 200000;
+
+uint32_t platform_bus_khz(void)
+{
+    return bus_khz;
+}
+
+uint32_t platform_bus_abandoned_khz(void)
+{
+    return 0;
+}
+
+void platform_bus_set(uint32_t khz)
+{
+    bus_khz = khz;      /* la carte redémarre ; ici le réglage est pris tout de suite */
+    if (sim_verbose)
+        printf("[plateforme] bus du processeur : %lu kHz\n", (unsigned long)khz);
+}
 
 void platform_cpu_info(uint16_t *mhz, uint8_t *load)
 {

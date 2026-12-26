@@ -8,6 +8,8 @@
 #include "cpuclk.h"
 #include "display.h"
 #include "ethphy.h"
+#include "journal.h"
+#include "log.h"
 #include "main.h"
 #include "power.h"
 #include "radio.h"
@@ -104,6 +106,27 @@ void platform_cpu_fast(bool fast)
 {
     cpu_fast = fast;
     cpu_apply();
+}
+
+uint32_t platform_bus_khz(void)
+{
+    return system_bus_khz();
+}
+
+uint32_t platform_bus_abandoned_khz(void)
+{
+    return system_bus_abandoned_khz();
+}
+
+void platform_bus_set(uint32_t khz)
+{
+    if (!system_bus_allowed(khz) || khz == system_bus_khz())
+        return;
+    LOG("main", "fréquence des bus : %lu,%lu MHz demandés, le poste redémarre", (unsigned long)(khz / 1000u),
+        (unsigned long)(khz % 1000u / 100u));
+    system_bus_request(khz);
+    journal_sync(800);
+    NVIC_SystemReset();
 }
 
 /* Ampli du haut-parleur : allumé quand le poste doit se faire entendre, éteint en veille. « Radio

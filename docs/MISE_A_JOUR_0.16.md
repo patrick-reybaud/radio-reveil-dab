@@ -8,6 +8,11 @@ ouvre un ticket sur GitHub avec son état et son journal, et GitHub prévient pa
 bug, deux choses sont à faire une fois** : coller un jeton GitHub dans la page du poste (§ « Le
 jeton »), et avoir poussé cette version sur GitHub pour le courriel (§ « Le courriel »).
 
+**Cette version contient aussi** la fin de la « Liste périmée » du replay, un réglage d'essai de la
+fréquence des bus du processeur pour la réception DAB+, la réception écrite dans le journal, la
+liste des stations gardée après une recherche vide, et les lignes du Wi-Fi recollées dans le
+journal : voir [`MISE_A_JOUR_0.16_RECEPTION.md`](MISE_A_JOUR_0.16_RECEPTION.md).
+
 ## Sur le poste
 
 Réglages → Infos : en bas, à droite de « Mises à jour », **« Déclarer un bug »**.

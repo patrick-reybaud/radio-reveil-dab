@@ -3,4 +3,5 @@
 #define MAIN_H
 #include <stdint.h>
 static inline uint32_t system_cpu_mhz(void) { return 200; }
+static inline uint32_t system_core_khz(void) { return 200000; }
 #endif

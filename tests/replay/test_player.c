@@ -402,6 +402,27 @@ static replay_status_t s;
 static replay_stats_t k;
 #define GET() (replay_get(&s), replay_stats(&k))
 
+/* Le module redémarre : il l'annonce par « PROBE », une fois, quand il établit la liaison, puis se
+ * présente. Aucun des deux messages n'est gardé pour lui par le replay. */
+static void restart(const char *version)
+{
+    char hello[48];
+    snprintf(hello, sizeof hello, "HELLO bt_modem %s cablage A", version);
+    CHECK(!replay_link_event("PROBE us 19:16.2 22:5.7"));
+    CHECK(!replay_link_event(hello));
+}
+
+/* La liaison saute un instant et revient, comme à chaque démarrage du Wi-Fi du module : la radio la
+ * déclare perdue, la retrouve, et le module, qui n'a pas redémarré, se présente de nouveau. */
+static void blip(const char *version)
+{
+    char hello[48];
+    snprintf(hello, sizeof hello, "HELLO bt_modem %s cablage A", version);
+    replay_link_up(false);
+    replay_link_up(true);
+    CHECK(!replay_link_event(hello));
+}
+
 static void test_play(void)
 {
     replay_item_t it = {.id = 1, .start = 1, .dur_s = mp3_len / media_rate + 9, .title = "essai"};
@@ -656,7 +677,7 @@ static void test_trouble(void)
     replay_play(&it, "");
     run(100);
     GET();
-    CHECK(s.state == REPLAY_OFF && !strcmp(s.error, "Liste périmée, rouvrez la journée"));
+    CHECK(s.state == REPLAY_OFF && !strcmp(s.error, "Liste périmée : touchez Réessayer"));
     modem_absent = true;
     replay_play(&it, "");
     GET();
@@ -755,9 +776,9 @@ static void test_lists(void)
         CHECK(l.state == REPLAY_LIST_READY && l.count >= 28);
     }
     /* modem redémarré : tout est à redemander */
-    CHECK(!replay_link_event("HELLO bt_modem 0.5.0 cablage A"));
+    restart("0.5.0");
     replay_list(&l);
-    CHECK(l.state == REPLAY_LIST_FAILED && l.count == 0);
+    CHECK(l.state == REPLAY_LIST_FAILED && l.count == 0 && !strcmp(l.error, "Liste périmée : touchez Réessayer"));
     /* modem absent : réponse rapide */
     modem_absent = true;
     replay_open_day(0xF201, "FRANCE INTER", 5);
@@ -773,6 +794,99 @@ static void test_lists(void)
     CHECK(replay_day_start(0) - replay_day_start(1) == 23 * 3600);
     utc0 = 1797382800 - test_ticks / 1000;   /* 2 h du matin : on est encore la veille */
     CHECK((int64_t)replay_day_start(0) == 1797382800 - 21 * 3600);
+}
+
+/* Poste du 26/12/2026 : « Liste périmée » à la première demande de replay. Le Wi-Fi du module démarre,
+ * la liaison saute 0,2 s, le module se présente de nouveau, et la radio en concluait qu'il avait tout
+ * oublié. Il n'a rien oublié : les listes restent, la demande en cours est refaite. */
+static void test_blip(void)
+{
+    replay_list_t l;
+    replay_item_t a, b;
+    printf("liaison qui saute\n");
+    utc0 = 1797442200 - test_ticks / 1000;      /* 18 h 30 : cinq tranches pour aujourd'hui */
+    restart("0.14.1");
+    /* pendant la réception d'une journée, dès la première tranche */
+    n_sent = 0;
+    replay_open_day(0xF206, "FRANCE INFO", 0);
+    run(800);
+    blip("0.14.1");
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_LOADING);
+    run(40000);
+    replay_list(&l);
+    int asked = 0;
+    for (int i = 0; i < n_sent && i < 64; i++)
+        asked += !strncmp(sent[i], "RP DAY", 6);
+    printf("   journée reçue malgré la coupure : %u émissions, %d demandes\n", l.count, asked);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 28 && l.hidden == 14 && asked == 6);
+    for (int i = 0; i + 1 < l.count; i++) {
+        replay_item(i, &a), replay_item(i + 1, &b);
+        CHECK(a.start > b.start);               /* aucune tranche en double, aucune perdue */
+    }
+    /* au milieu d'une tranche, des émissions déjà arrivées : elles ne comptent pas deux fois */
+    replay_open_day(0xF206, "FRANCE INFO", 1);
+    run(3050);
+    blip("0.14.1");
+    run(60000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 48 && l.hidden == 24);
+    for (int i = 0; i + 1 < l.count; i++) {
+        replay_item(i, &a), replay_item(i + 1, &b);
+        CHECK(a.start < b.start);
+    }
+    /* liste affichée, déjà reçue : elle reste, rien n'est redemandé, et ses numéros valent toujours */
+    replay_item(5, &a);
+    n_sent = 0;
+    blip("0.14.1");
+    replay_list(&l);
+    replay_item(5, &b);
+    asked = 0;
+    for (int i = 0; i < n_sent && i < 64; i++)
+        asked += !strncmp(sent[i], "RP DAY", 6);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 48 && asked == 0 && a.id == b.id && a.start == b.start);
+    replay_play(&b, "FRANCE INFO");
+    run(3000);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING && s.item.id == a.id);
+    /* la liaison saute pendant l'écoute : elle continue, la liste aussi */
+    uint32_t f0 = s.fail_seq;
+    blip("0.14.1");
+    run(3000);
+    GET();
+    replay_list(&l);
+    CHECK(s.state == REPLAY_PLAYING && s.fail_seq == f0 && l.state == REPLAY_LIST_READY && l.count == 48);
+    replay_stop();
+    run(200);
+    /* épisodes : la coupure tombe pendant la deuxième page, qui n'est ni perdue ni doublée */
+    replay_open_day(0xF206, "FRANCE INFO", 1);
+    replay_item(3, &a);
+    replay_open_show(&a);
+    run(4000);
+    replay_more();
+    run(1000);
+    blip("0.14.1");
+    run(8000);
+    replay_list(&l);
+    CHECK(l.show && l.state == REPLAY_LIST_READY && l.count == 40 && !l.more);
+    for (int i = 0; i + 1 < l.count; i++) {
+        replay_item(i, &a), replay_item(i + 1, &b);
+        CHECK(a.start > b.start);
+    }
+    replay_close_show();
+    /* un vrai redémarrage, lui, périme tout comme avant ; « Réessayer » recharge la journée */
+    restart("0.14.1");
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_FAILED && l.count == 0);
+    replay_more();
+    run(60000);
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_READY && l.count == 48);
+    /* une version qui change sans « PROBE » (message perdu) : c'est un autre programme, donc un redémarrage */
+    blip("0.14.2");
+    replay_list(&l);
+    CHECK(l.state == REPLAY_LIST_FAILED && l.count == 0);
+    restart("0.11.0");
 }
 
 /* Recherche par mots : les émissions trouvées s'affichent, chacune s'ouvre sur ses épisodes */
@@ -951,7 +1065,7 @@ static void test_favs(void)
     CHECK(l.state == REPLAY_LIST_READY && l.count == 20 && !strcmp(url_asked, h2.url));
     /* le modem redémarre : ses numéros ne valent plus rien, l'émission se redemande par son adresse,
      * qu'elle soit venue des favoris ou d'une journée */
-    CHECK(!replay_link_event("HELLO bt_modem 0.7.1 cablage A"));
+    restart("0.7.1");
     replay_list(&l);
     CHECK(l.show && l.state == REPLAY_LIST_FAILED && l.count == 0);
     replay_more();
@@ -966,7 +1080,7 @@ static void test_favs(void)
     replay_list(&l);
     snprintf(url, sizeof url, "%s", l.show_url);
     CHECK(l.state == REPLAY_LIST_READY && url[0]);
-    CHECK(!replay_link_event("HELLO bt_modem 0.7.1 cablage A"));
+    restart("0.7.1");
     n_sent = 0;
     url_asked[0] = 0;
     replay_more();
@@ -1166,7 +1280,7 @@ static void test_live(void)
     /* le module redémarre en pleine écoute : la station lui est redemandée, d'elle-même */
     int asks = web_asks;
     cmds = n_sent;
-    replay_link_event("HELLO bt_modem 0.11.0 cablage A");
+    restart("0.11.0");
     CHECK(web_asks == asks + 1 && sent_url(cmds, url, sizeof url, &len, &gen) >= 0 && !strcmp(url, inter.url));
     run(4000);
     GET();
@@ -1579,6 +1693,7 @@ int main(int argc, char **argv)
     test_play();
     test_trouble();
     test_lists();
+    test_blip();
     test_find();
     test_favs();
     test_web_lists();

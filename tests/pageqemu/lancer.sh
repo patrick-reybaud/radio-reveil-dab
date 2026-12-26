@@ -144,6 +144,7 @@ lu = open(sys.argv[1], "rb").read()
 sys.exit(0 if lu == attendu else 1)
 PY
 attendu 200 "banc: banc de la page de configuration" "traces du module, en direct" -- -D "$B/entetes" -H "$T" "$A/journal/module"
+attendu 200 "wifi:morceaux recollés" "traces du module : une ligne écrite en trois fois n'en fait qu'une" -- -H "$T" "$A/journal/module"
 grep -qi "^X-Horloge: [0-9]" "$B/entetes" && echo "BON    traces du module : horloge rendue" || { echo "ÉCHEC  traces du module : pas d'horloge"; fails=$((fails + 1)); }
 attendu 200 "démarrage du module 0.14.0" "traces du module : la cause du démarrage" -- -H "$T" "$A/journal/module"
 attendu 403 "refusée" "traces du module sans l'en-tête : refusées" -- "$A/journal/module"

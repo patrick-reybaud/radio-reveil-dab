@@ -147,8 +147,8 @@ static inline bool ready_level(void)
 
 static void delay_us(uint32_t us)
 {
-    /* system_cpu_mhz() et non SystemCoreClock, que la HAL réécrit à chaque lecture d'une fréquence */
-    uint32_t t0 = DWT->CYCCNT, n = us * system_cpu_mhz();
+    /* system_core_khz() et non SystemCoreClock, que la HAL réécrit à chaque lecture d'une fréquence */
+    uint32_t t0 = DWT->CYCCNT, n = us * (system_core_khz() / 1000u);
     while (DWT->CYCCNT - t0 < n) {
     }
 }

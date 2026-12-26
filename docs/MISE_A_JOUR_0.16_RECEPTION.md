@@ -1,0 +1,144 @@
+# Radio 0.16.0 et module 0.15.0 : replay, réception DAB+, journal
+
+26 décembre 2026. Dans la même version que « Déclarer un bug » ([`MISE_A_JOUR_0.16.md`](MISE_A_JOUR_0.16.md)) :
+
+1. le replay n'affiche plus « Liste périmée » à tout bout de champ ;
+2. un réglage d'essai déplace l'horloge des bus du processeur, qui tombe dans la bande DAB+ ;
+3. le journal dit la qualité de la réception ;
+4. une recherche de stations qui ne capte rien ne vide plus la liste, et elle insiste sur les canaux
+   déjà connus ;
+5. les lignes du Wi-Fi ne sont plus coupées en deux dans le journal.
+
+**Cela n'a pas tourné sur une carte**, aucune n'étant branchée. Ce qui a été essayé est au § « Essais ».
+Le point 2 change les horloges du processeur sans avoir pu être essayé ailleurs que sur le poste :
+c'est un réglage d'essai, éteint d'origine, avec retour automatique (voir « Garde-fous »).
+
+## 1. « Liste périmée » en replay
+
+Le module garde en mémoire vive l'adresse des émissions qu'il a listées ; la radio ne connaît que
+leurs numéros. Quand le module redémarre, ces numéros ne valent plus rien, et la radio périme ses
+listes. Mais elle le faisait à chaque présentation du module (« HELLO »), et le module se présente
+aussi chaque fois que la liaison revient après avoir sauté. Or elle saute 0,2 s à chaque démarrage
+de son Wi-Fi, donc à la première demande de replay. Journal du poste, 26 décembre :
+
+```
+12:16:28.447 M I main: commande : RP WTOP FR 1        première demande : le Wi-Fi démarre
+12:16:29.282 R W bt: liaison perdue
+12:16:29.469 R I bt: liaison établie, 3125 kHz
+12:16:29.490 R I bt: ← HELLO bt_modem 0.14.0 cablage A
+```
+
+La liste en cours de réception était alors jetée, avec le message « Liste périmée, rouvrez la
+journée », alors que le module n'avait rien oublié.
+
+Désormais la radio ne périme ses listes que si le module a vraiment redémarré : il envoie « PROBE »
+une seule fois, quand il établit la liaison après son démarrage, ou sa version a changé. Après un
+simple saut, les listes restent, l'écoute en cours continue, et la demande en cours est refaite
+d'elle-même. Le message, quand il reste justifié, dit « Liste périmée : touchez Réessayer ».
+
+Radio seule (`replay/rpplayer.c`, `replay/rpcat.c`) ; fonctionne avec tout module depuis la 0.5.0.
+
+## 2. Fréquence des bus, à l'essai
+
+Les bus du processeur tournent à 200 MHz, exactement dans le multiplex 8C (198,6 à 200,1 MHz) ;
+leurs horloges de 100 MHz y tombent aussi par leur harmonique 2. En octobre, le même tuner sur le
+Mac recevait 8C ; dans le poste il ne le trouve plus, et s'y attarde à chaque recherche.
+
+Seul le cœur M7 tourne (le M4 est arrêté par l'option BCM4 = 0). Les bus ne peuvent pas monter : 200
+MHz est leur maximum avec l'alimentation de cette carte. Il faut passer sous la bande III (174 à
+240 MHz), et rester au-dessus de 161 MHz, sans quoi le triple de l'horloge des APB y retombe.
+
+| Réglage | Bus AHB | APB et SDRAM | Harmoniques | |
+|---|---|---|---|---|
+| d'origine | 200 MHz | 100 MHz | **200** | dans 8C |
+| essai | 170 MHz | 85 MHz | 170, 255, 340 | hors bande |
+| essai | 165 MHz | 82,5 MHz | 165, 247,5, 330 | hors bande |
+| essai | 162,5 MHz | 81,25 MHz | 162,5, 243,75, 325 | hors bande |
+| témoin | 197,5 MHz | 98,75 MHz | **197,5** | exprès dans 8B (France Inter, FIP…) |
+
+Le témoin sert de preuve : si 8B se dégrade quand l'horloge est posée dessus, c'est bien elle qui
+brouille le tuner, et les réglages d'essai doivent rendre 8C.
+
+**Sur le poste** : Réglages → Stations → Rechercher les stations → « Fréquence des bus (essai de
+réception)… ». Choisir, « Appliquer et redémarrer » ; le poste redémarre en dix secondes. Refaire
+une recherche (« Compléter la liste »), écouter, puis lire le journal (§ 3).
+
+**Ce qui change avec la fréquence** : le processeur calcule 15 à 19 % moins vite (il passe de
+lui-même au double quand la charge le demande, comme avant) ; le rafraîchissement de la SDRAM est
+recalculé ; la flash externe, la liaison avec le module et l'I2C ralentissent d'autant, sans
+conséquence. L'écran, le son et l'USB ont leurs propres horloges et ne changent pas.
+
+**Ce que le réglage ne retire pas** : le quartz de 25 MHz de la radio (8 × 25 = 200) et celui de 40
+MHz du module (5 × 40 = 200), plus faibles ; les 60 MHz de l'USB (3 × 60 = 180, canal 5D).
+
+### Garde-fous
+
+- Le réglage est gardé dans une mémoire que le redémarrage n'efface pas, pas en flash. **Débrancher
+  le poste ramène toujours 200 MHz** : c'est le recours si l'écran ne permet plus de le défaire.
+- Trois démarrages de suite sans dix minutes de marche : le réglage est abandonné, le poste repart à
+  200 MHz et le dit dans le journal et dans la fenêtre.
+- La veille ne le change pas.
+
+`CM7/Core/Src/main.c` (« fréquence des bus, à l'essai »), `ui/ui_horloge.c`.
+
+## 3. La réception dans le journal
+
+Jusqu'ici le journal ne disait rien de la réception pendant l'écoute. Il écrit maintenant :
+
+```
+R I radio: réception FRANCE INTER 8B : verrouillé au 3e essai, qualité 96/100 (chiffre du tuner 107, 0 = parfait)
+R I radio: réception FRANCE INTER 8B : qualité 71/100 (tuner 870) ; depuis la dernière ligne, trames 5210 bonnes, 12 fausses, …
+R I radio: réception FRANCE INTER 8B : plus de données, qualité 0/100 (tuner 3200) ; …
+```
+
+une ligne deux secondes après le verrouillage, une quand la qualité bouge de 15 points (au plus
+toutes les 15 secondes), une quand les données s'arrêtent ou reviennent, et une toutes les dix
+minutes. Les chiffres de cet exemple sont inventés. Les recherches écrivaient déjà une ligne par
+canal verrouillé ; le démarrage écrit la fréquence des bus en service.
+
+## 4. Recherche des stations
+
+- **Rien capté : la liste est gardée**, même après « Repartir de zéro ». Le 25 décembre, une
+  recherche sans réception avait effacé les 49 stations du poste. L'écran dit « Rien capté : les N
+  stations connues sont gardées ».
+- **Un canal où l'on a déjà des stations a six secondes pour répondre** au lieu d'une. Quand la
+  réception est faible, un multiplex met plusieurs essais à verrouiller (France Inter au troisième,
+  ce soir-là) ; la recherche le croyait disparu. Une recherche dure au plus une demi-minute de plus.
+
+## 5. Lignes du Wi-Fi dans le journal (module)
+
+La bibliothèque Wi-Fi d'ESP-IDF écrit chaque ligne en trois fois ; le journal en faisait deux lignes,
+« M I wifi: » puis le texte sans son nom. Elles sont recollées (`esp32/main/traces.c`).
+
+## Essais
+
+| Essai | Résultat |
+|---|---|
+| `make -C tests/replay` : la liaison saute pendant une journée, au milieu d'une tranche, pendant une page d'épisodes, pendant l'écoute ; vrai redémarrage ; version qui change | tout passe |
+| Bancs Mac de la radio et du module (`tests/bug`, `veille`, `btveille`, `journal`, `majauto`, `horloge`, `btduo`, `sons`, `modem`, `effets`, `wifi`, `btmaj`, `codec`, `egaliseur`, `ampli`) | tout passe |
+| Simulateur : compilation, captures de la recherche et de la fenêtre des fréquences, `ctest` | 4 essais sur 4 |
+| `tests/pageqemu`, avec et sans mémoire externe : une ligne écrite en trois fois n'en fait qu'une | 107 contrôles bons les deux fois |
+| `tests/majqemu` : la version publiée est trouvée, téléchargée et installée par le nouveau module | 9 contrôles bons |
+| Compilation de la radio et du module | sans avertissement nouveau |
+
+## Ce qui n'a pas été essayé
+
+- **Aucune des fréquences d'essai n'a tourné sur une carte.** Le calcul des horloges vient de la
+  documentation de la puce et de la lecture de tout ce qui en dépend dans le code ; il peut rester
+  un réglage oublié. D'où les garde-fous, et le réglage éteint d'origine.
+- Le saut de liaison n'a été vu qu'une fois dans le journal (187 ms) ; s'il lui arrive de durer
+  plus d'une seconde et demie, la demande refaite peut encore échouer avec « Le module Wi-Fi ne
+  répond pas » et sa touche « Réessayer ».
+- La recherche plus patiente et la réception au journal sur le vrai tuner.
+
+## À faire sur le poste
+
+1. Replay juste après l'allumage : la journée se charge sans « Liste périmée ».
+2. À 200 MHz : recherche « Compléter la liste », puis télécharger le journal (lignes `scan` et
+   `réception`). C'est la référence.
+3. Témoin 197,5 MHz : France Inter (8B) se dégrade-t-elle ? Qualité dans Réglages → Infos et dans le
+   journal.
+4. 170 MHz : recherche. 8C revient-il (Radio Grenouille, Radio Galère, Fun Marseille…) ? Les autres
+   multiplex changent-ils ? Puis 165 et 162,5 MHz si l'on veut comparer.
+5. Envoyer le journal : il contient une ligne par démarrage (fréquence en service), par canal
+   verrouillé et par changement de réception.
