@@ -142,3 +142,16 @@ La bibliothèque Wi-Fi d'ESP-IDF écrit chaque ligne en trois fois ; le journal 
    multiplex changent-ils ? Puis 165 et 162,5 MHz si l'on veut comparer.
 5. Envoyer le journal : il contient une ligne par démarrage (fréquence en service), par canal
    verrouillé et par changement de réception.
+
+## Radio 0.16.1 : les fréquences réelles dans l'onglet Infos
+
+La ligne « Processeur » de Réglages → Infos affichait le nom de la vitesse du cœur, « 200 MHz » ou
+« 400 MHz », quel que soit le réglage des bus : à 170 MHz elle disait encore 400 pour 340. Elle donne
+maintenant la fréquence réelle du cœur, celle des bus et la charge : « 340 MHz (bus 170) à 20 % ».
+
+Ce qui n'a pas changé : dès qu'on touche l'écran, le cœur passe au double de la fréquence des bus, et
+il n'en redescend qu'après une minute de calme sans toucher. Comme il faut toucher l'écran pour
+ouvrir l'onglet, on y lit presque toujours la valeur haute ; la valeur basse apparaît au bout d'une
+minute sans toucher, avant le retour à l'écran radio (une minute et demie).
+
+Radio seule ; le module reste en 0.15.0.

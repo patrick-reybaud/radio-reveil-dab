@@ -1,5 +1,6 @@
 /* Services plateforme simulés : temps monotone, éclairage (assombrit la fenêtre), journal. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
 #include "app.h"
@@ -102,6 +103,14 @@ static uint32_t bus_khz = 200000;
 
 uint32_t platform_bus_khz(void)
 {
+    /* SIM_BUS=162500 : comme si ce réglage d'essai était en service */
+    static bool read;
+    if (!read) {
+        read = true;
+        const char *e = getenv("SIM_BUS");
+        if (e && atol(e) > 0)
+            bus_khz = (uint32_t)atol(e);
+    }
     return bus_khz;
 }
 
@@ -119,7 +128,7 @@ void platform_bus_set(uint32_t khz)
 
 void platform_cpu_info(uint16_t *mhz, uint8_t *load)
 {
-    *mhz = cpu_fast ? 400 : 200;
+    *mhz = (uint16_t)(platform_bus_khz() * (cpu_fast ? 2u : 1u) / 1000u);
     *load = cpu_fast ? 17 : 34;
 }
 

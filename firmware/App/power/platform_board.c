@@ -83,7 +83,9 @@ void platform_cpu_info(uint16_t *mhz, uint8_t *load)
 {
     cpuclk_info_t i;
     cpuclk_get(&i, false);
-    *mhz = i.mhz;
+    /* la fréquence réelle du cœur : celle des bus ou le double, et les bus peuvent être à l'essai
+     * (170 MHz donne 170 ou 340). `i.mhz` n'est que le nom de la vitesse, 200 ou 400. */
+    *mhz = (uint16_t)(system_core_khz() / 1000u);
     *load = i.load;
 }
 

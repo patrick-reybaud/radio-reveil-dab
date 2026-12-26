@@ -506,15 +506,23 @@ static void refresh_info(void)
     uint16_t mhz;
     uint8_t load;
     platform_cpu_info(&mhz, &load);
+    /* fréquence du cœur, celle des bus (c'est elle qu'on règle pour la réception, ui_horloge.c), puis
+     * la charge ; la ligne doit tenir sur la largeur de la colonne */
+    char bus[16];
+    uint32_t bus_khz = platform_bus_khz();
+    if (bus_khz % 1000u)
+        snprintf(bus, sizeof bus, "%lu,%lu", (unsigned long)(bus_khz / 1000u), (unsigned long)(bus_khz % 1000u / 100u));
+    else
+        snprintf(bus, sizeof bus, "%lu", (unsigned long)(bus_khz / 1000u));
     snprintf(buf, sizeof(buf),
              "%s\n%s%s%s\n%s%s%u kbit/s\n%u / 100\n%lu\n%lu\n%lu corrigés, %lu échecs\n%lu\n"
-             "C100 %s, firmware %u\nradio %s  ·  module %s\n%u MHz, charge %u %%  ·  Ethernet %s\n%s",
+             "C100 %s, firmware %u\nradio %s  ·  module %s\n%u MHz (bus %s) à %u %%  ·  Ethernet %s\n%s",
              ui_state_text(r->state), r->sid ? r->label : "—", r->sid ? "  ·  " : "", r->channel,
              r->format[0] ? r->format : "—", r->format[0] ? "  ·  " : "  ", r->bitrate,
              r->signal, (unsigned long)r->au_ok, (unsigned long)r->au_bad,
              (unsigned long)r->rs_fixed, (unsigned long)r->rs_failed, (unsigned long)r->sync_lost,
              r->dongle_id[0] ? r->dongle_id : "?", r->dongle_fw, platform_version_number(),
-             ui_gh.modem_version[0] ? ui_gh.modem_version : "non relié", mhz, load,
+             ui_gh.modem_version[0] ? ui_gh.modem_version : "non relié", mhz, bus, load,
              platform_eth_state(), sync);
     ui_set_text(lbl_diag_v, buf);
     char offer[48];

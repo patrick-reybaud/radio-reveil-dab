@@ -33,7 +33,8 @@ const char *platform_version(void);             /* à afficher : le numéro et l
 const char *platform_version_number(void);      /* « 0.9.0 », à comparer */
 /* Son de touche bref (retour d'un appui à l'écran) */
 void platform_click(void);
-/* Processeur : vitesse du cœur (MHz) et charge de la dernière mesure (%) */
+/* Processeur : fréquence réelle du cœur (MHz : celle des bus, ou le double) et charge de la dernière
+ * mesure (%) */
 void platform_cpu_info(uint16_t *mhz, uint8_t *load);
 /* true : le cœur reste à pleine vitesse ; false : il ralentit tant que la charge le permet */
 void platform_cpu_fast(bool fast);

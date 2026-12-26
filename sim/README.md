@@ -19,7 +19,7 @@ les efface d'abord. Ils se choisissent et s'écoutent ensuite comme sur le poste
 
 Capture d'une séquence : `SIM_TAP="400,412" SIM_SHOTS=0,200,400,800 ./build/radio_sim
 --screenshot timer_done f.png` touche ARRÊTER une fois le minuteur en sonnerie, puis enregistre
-`f_0000.png`, `f_0200.png`… (`SIM_TOAST=<texte>` affiche une notification, `SIM_TIMER=<s>`
+`f_0000.png`, `f_0200.png`… (`SIM_BUS=170000` fait comme si ce réglage d'essai de la fréquence des bus était en service, `SIM_TOAST=<texte>` affiche une notification, `SIM_TIMER=<s>`
 lance le minuteur, `SIM_SID=F201` écoute cette station, `SIM_LIVE=1` laisse l'écran `radio` en
 direct au lieu de le mettre en pause). Écran `replay` ; `SIM_REPLAY=play`, `pause` ou `load` : une
 émission en écoute. Écrans Bluetooth : `settings_bt`, `bt_scan`. Égaliseur : `eq`. Recherche du
