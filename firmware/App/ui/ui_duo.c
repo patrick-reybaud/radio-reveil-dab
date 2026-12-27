@@ -1,12 +1,14 @@
 /* Poste et enceinte ensemble : fenêtre ouverte depuis Réglages › Bluetooth. Ce que fait le
  * haut-parleur du poste quand une enceinte joue (il se tait, il joue aussi, ou chacun sa voie), le
- * retard qui le fait tomber avec l'enceinte, et le volume retiré de chaque côté (duo.h). Retard et
+ * retard qui le fait tomber avec l'enceinte, et l'écart de volume entre les deux (duo.h). Retard et
  * volumes sont ceux de l'enceinte reliée, gardés dans son profil (duoctl.h) ; ils se règlent ici à
- * l'oreille, ou depuis la page du poste avec le micro d'un téléphone. Chaque geste s'entend aussitôt. */
+ * l'oreille, au besoin sur des bips d'essai, ou depuis la page du poste avec le micro d'un téléphone.
+ * Chaque geste s'entend aussitôt. */
 #include <stdio.h>
 
 #include "duo.h"
 #include "duoctl.h"
+#include "spkprof.h"
 #include "ui_priv.h"
 
 #define GAP 12
@@ -19,10 +21,11 @@
 #define VOL_Y 250
 #define VOL_W ((UI_CONTENT_W - 32) / 2)
 #define VOL_STEP 5              /* le curseur va par demi-décibels */
-#define PHONE_H 52
+#define BOTTOM_H 52
 
 static lv_obj_t *win;           /* contenu de la fenêtre, NULL si fermée */
 static lv_obj_t *btn_mode[DUO_MODES], *lbl_hint, *lbl_delay, *sl_delay, *btn_less, *btn_more;
+static lv_obj_t *btn_ear;
 static lv_obj_t *lbl_vol[2], *sl_vol[2];        /* 0 : le poste, 1 : l'enceinte */
 static uint32_t shown_seq;
 /* « Régler avec le téléphone » : seconde fenêtre, qui prend la place de la première */
@@ -76,7 +79,13 @@ static void redraw(void)
         else
             lv_obj_remove_state(btn_mode[i], LV_STATE_CHECKED);
     }
-    ui_set_text(lbl_hint, mode_hint[s.mode]);
+    ui_set_text(lbl_hint, s.ear ? "Retard : jusqu'à ne plus entendre les bips doublés. Volumes : jusqu'à deux bruits aussi forts."
+                                : mode_hint[s.mode]);
+    ui_set_text_color(lbl_hint, s.ear ? UI_COL_ACCENT : UI_COL_DIM);
+    if (s.ear)
+        lv_obj_add_state(btn_ear, LV_STATE_CHECKED);
+    else
+        lv_obj_remove_state(btn_ear, LV_STATE_CHECKED);
     snprintf(buf, sizeof buf, "Retard du poste : %u ms%s", (unsigned)s.delay_ms, s.measured ? "  ·  mesuré au micro" : "");
     ui_set_text(lbl_delay, buf);
     if (lv_slider_get_value(sl_delay) != (int32_t)(s.delay_ms / DUO_DELAY_STEP_MS))
@@ -91,9 +100,9 @@ static void redraw(void)
         if (lv_slider_get_value(sl_vol[i]) != v)
             lv_slider_set_value(sl_vol[i], v, LV_ANIM_OFF);
     }
-    /* Le retard et le volume du poste sont sans objet tant qu'il se tait ; les volumes sont ceux d'une
-     * enceinte : sans enceinte connue, rien à régler */
-    bool silent = s.mode == DUO_OFF;
+    /* Le retard et le volume du poste sont sans objet tant qu'il se tait (il joue pourtant ses bips d'essai) ;
+     * les volumes sont ceux d'une enceinte : sans enceinte connue, rien à régler */
+    bool silent = s.mode == DUO_OFF && !s.ear;
     dim(lbl_delay, silent, false);
     dim(sl_delay, silent, true);
     dim(btn_less, silent, true);
@@ -102,6 +111,7 @@ static void redraw(void)
     dim(sl_vol[0], silent || !s.profile, true);
     dim(lbl_vol[1], !s.profile, false);
     dim(sl_vol[1], !s.profile, true);
+    dim(btn_ear, !s.speaker || !s.awake || (s.bips && !s.ear), true);
 }
 
 static void mode_cb(lv_event_t *e)
@@ -140,10 +150,25 @@ static void vol_cb(lv_event_t *e)
     redraw();
 }
 
+static void ear_cb(lv_event_t *e)
+{
+    duoctl_status_t s;
+    (void)e;
+    duoctl_get(&s);
+    if (!duoctl_ear(!s.ear))
+        ui_set_text(lbl_hint, "Pas de bips d'essai pour l'instant : un réveil sonne, ou la station n'est pas à 48 kHz.");
+    /* (le bouton et l'aide suivent dès que les bips commencent ou cessent : ui_duo_tick) */
+}
+
 static void closed_cb(lv_event_t *e)
 {
-    if (lv_event_get_target_obj(e) == win)
+    if (lv_event_get_target_obj(e) == win) {
+        duoctl_status_t s;
+        duoctl_get(&s);
+        if (s.ear)
+            duoctl_ear(false);
         win = NULL;
+    }
     if (lv_event_get_target_obj(e) == phone)
         phone = NULL;
 }
@@ -160,7 +185,8 @@ static void phone_refresh(void)
     else if (!s.awake)
         snprintf(buf, sizeof buf, "Le poste est en veille : allumez-le pour faire la mesure.");
     else if (s.bips)
-        snprintf(buf, sizeof buf, "Mesure en cours, bips forts : gardez le silence, sans déplacer le téléphone.");
+        snprintf(buf, sizeof buf, s.ear ? "Bips d'essai : bien réglés, le poste et l'enceinte n'en font qu'un."
+                                        : "Mesure en cours : gardez le silence, sans déplacer le téléphone.");
     else if (s.measured) {
         vol_text(a, sizeof a, "poste", s.vol_local);
         vol_text(b, sizeof b, "enceinte", s.vol_remote);
@@ -218,26 +244,26 @@ void ui_duo_open(void)
     lv_obj_set_pos(sl_delay, UI_SLIDER_MARGIN, DELAY_Y + STEP_H + 22);
     lv_obj_add_event_cb(sl_delay, slider_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
-    /* Volume retiré de chaque côté, pour que l'un ne couvre pas l'autre : 0 dB à droite, -20 dB à gauche */
+    /* Le plus fort des deux est baissé, pour qu'il ne couvre pas l'autre : 0 dB à droite, -25 dB à gauche */
     for (int i = 0; i < 2; i++) {
         int32_t x = i * (VOL_W + 32);
         lbl_vol[i] = ui_label(win, "", &ui_font_20, UI_COL_TEXT);
         lv_obj_set_pos(lbl_vol[i], x, VOL_Y);
         sl_vol[i] = lv_slider_create(win);
         ui_style_slider(sl_vol[i]);
-        lv_slider_set_range(sl_vol[i], -200 / VOL_STEP, 0);
+        lv_slider_set_range(sl_vol[i], -SPKPROF_VOL_MAX / VOL_STEP, 0);
         lv_obj_set_size(sl_vol[i], VOL_W - 2 * UI_SLIDER_MARGIN, 12);
         lv_obj_set_pos(sl_vol[i], x + UI_SLIDER_MARGIN, VOL_Y + 40);
         lv_obj_add_event_cb(sl_vol[i], vol_cb, LV_EVENT_VALUE_CHANGED, NULL);
     }
 
     lv_obj_t *b = ui_btn(win, "Régler avec le téléphone", &ui_font_20, phone_cb, NULL);
-    lv_obj_set_size(b, 300, PHONE_H);
+    lv_obj_set_size(b, BTN_W, BOTTOM_H);
     lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    lv_obj_t *l = ui_label(win, "Son micro mesure le retard et les volumes, et le poste se règle seul.", &ui_font_16, UI_COL_DIM);
-    lv_obj_set_width(l, UI_CONTENT_W - 300 - 16);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-    lv_obj_align(l, LV_ALIGN_BOTTOM_RIGHT, 0, -6);
+    btn_ear = ui_btn(win, "Bips d'essai, à l'oreille", &ui_font_20, ear_cb, NULL);
+    ui_btn_set_checked_style(btn_ear);
+    lv_obj_set_size(btn_ear, BTN_W, BOTTOM_H);
+    lv_obj_align(btn_ear, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
     redraw();
 }
 

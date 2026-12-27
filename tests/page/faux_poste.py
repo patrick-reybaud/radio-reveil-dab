@@ -72,8 +72,9 @@ rf = {"cle": ""}
 gh = {"jeton": "", "ticket": 0}     # jeton GitHub et dernier ticket (module 0.15.0)
 # réglage du poste avec son enceinte (synchro.c) : phase 0 sans enceinte, 1 prête, 2 bips en cours
 enceinte = {"phase": 1, "mode": 0, "retard": 350, "poste": 0, "enceinte": 0, "mesure": False,
-            "propre": int(os.environ.get("FAUX_PROPRE", 127))}     # volume propre de l'enceinte : -1 pas su, -2 ne se règle pas
+            "np": 0, "ne": 0, "propre": int(os.environ.get("FAUX_PROPRE", 127))}     # volume propre de l'enceinte : -1 pas su, -2 ne se règle pas
 enceinte_fin = [0.0]
+demandes = []       # bips demandés
 bilans = []         # « BILAN … », ce que la page a dit de ses mesures
 # télécommande (tele.c du module, telctl.c de la radio) : ce que montre le poste, ses touches, ses stations
 STATIONS = [(0xF224, "FIP"), (0xF22A, "FIP JAZZ"), (0xF229, "FIP ROCK"), (0xF202, "FRANCE CULTURE"), (0xF206, "FRANCE INFO"),
@@ -321,7 +322,7 @@ class Poste(BaseHTTPRequestHandler):
         chemin = urlparse(self.path).path
         if chemin == "/faux":       # propre au faux poste, hors du compte
             with compte_verrou:
-                self.repondre(200, json.dumps({**compte, **etat, "blocs": blocs(), "tel": tel, "bilans": bilans}), "application/json")
+                self.repondre(200, json.dumps({**compte, **etat, "blocs": blocs(), "tel": tel, "bilans": bilans, "demandes": demandes}), "application/json")
             return
         self.un_seul(self.servir_get)
 
@@ -403,7 +404,8 @@ class Poste(BaseHTTPRequestHandler):
             self.repondre(404, "Rien ici.")
 
     def servir_synchro(self, demande):
-        """Comme synchro.c du module et la radio : « ETAT », « BIPS n », « REGLE retard poste enceinte mesuré », « MODE m »"""
+        """Comme synchro.c du module et la radio : « ETAT », « BIPS n [poste enceinte] », « ESSAI n », « REGLE retard poste
+        enceinte mesuré », « MODE m ». Volume maximal du poste : 90, soit -5 dB pour lui et -2,5 dB pour l'enceinte."""
         e = enceinte
         if demande.startswith("BILAN "):
             bilans.append(demande[6:])
@@ -412,19 +414,21 @@ class Poste(BaseHTTPRequestHandler):
         if self.muette():
             time.sleep(0 if etat["muet"] else 2.5)
             self.repondre(409, "La radio n'est pas reliée au module." if etat["muet"] else
-                          "Le poste ne répond pas : il faut la version 0.18.0 de la radio, et qu'elle soit allumée.")
+                          "Le poste ne répond pas : il faut la version 0.18.2 de la radio, et qu'elle soit allumée.")
             return
         time.sleep(0.05)
         if e["phase"] == 2 and time.time() > enceinte_fin[0]:
-            e["phase"] = 1
-        b, r, m = (re.fullmatch(x, demande) for x in (r"BIPS (\d+)", r"REGLE (\d+) (-?\d+) (-?\d+) ([01])", r"MODE ([0-3])"))
+            e.update(phase=1, np=0, ne=0)
+        b, r, m = (re.fullmatch(x, demande) for x in (r"(?:BIPS|ESSAI) (\d+)(?: (-?\d+) (-?\d+))?", r"REGLE (\d+) (-?\d+) (-?\d+) ([01])", r"MODE ([0-3])"))
         if b and int(b[1]) <= 30:
             if not e["phase"]:
                 self.repondre(409, "Aucune enceinte n'est reliée au poste.")
                 return
+            demandes.append(demande)
             e["phase"] = 2 if int(b[1]) else 1
+            e["np"], e["ne"] = (min(int(b[2] or -125), -50), min(int(b[3] or -125), -25)) if int(b[1]) else (0, 0)
             enceinte_fin[0] = time.time() + 1 + 4 * int(b[1])
-        elif r and int(r[1]) <= 1000 and -200 <= int(r[2]) <= 0 and -200 <= int(r[3]) <= 0:
+        elif r and int(r[1]) <= 1000 and -250 <= int(r[2]) <= 0 and -250 <= int(r[3]) <= 0:
             e.update(retard=int(r[1]), poste=int(r[2]), enceinte=int(r[3]), mesure=r[4] == "1")
         elif m:
             e["mode"] = int(m[1])

@@ -1,20 +1,29 @@
-/* Bips de mesure pour régler le poste et l'enceinte ensemble avec le micro d'un téléphone (duo.h).
+/* Bips pour régler le poste et l'enceinte ensemble (duo.h), au micro d'un téléphone ou à l'oreille.
  *
- * Un cycle de 4 s à 48 kHz, une voie pour le haut-parleur du poste, une pour l'enceinte :
+ * Cycle de mesure, 4 s à 48 kHz, une voie pour le haut-parleur du poste, une pour l'enceinte :
  *
- *      0 ms      balayage de 80 ms, fenêtre de Hann, en même temps dans les deux voies :
- *                montant de 1000 à 5000 Hz dans le poste, descendant de 5000 à 1000 Hz dans l'enceinte.
- *                Le téléphone les entend l'un après l'autre : l'écart est le retard à donner au poste.
+ *      0 ms      balayage de 80 ms, fenêtre de Hann, en même temps dans les deux voies : montant de 1000 à
+ *                5000 Hz dans le poste, descendant dans l'enceinte
  *   1200 ms      bruit de 500 ms, bande 500–4000 Hz, dans le poste seul
- *   2200 ms      le même bruit dans l'enceinte seule. La différence de niveau des deux bruits donne
- *                le volume à retirer d'un côté.
+ *   2200 ms      le même bruit, joué à l'envers, dans l'enceinte seule
+ *
+ * Le téléphone mesure tout sur les deux bruits : l'écart entre leurs arrivées, moins une seconde, est le
+ * retard à donner au poste ; l'écart entre leurs forces, le volume à retirer d'un côté. Joués l'un après
+ * l'autre, le plus fort ne couvre jamais l'autre (jusqu'à la radio 0.18.1 le retard se mesurait sur les deux
+ * balayages, joués ensemble : 18 dB d'écart suffisaient à perdre l'enceinte). À l'envers, l'un ne peut pas
+ * être pris pour l'autre.
+ *
+ * Cycle d'essai à l'oreille, 4 s aussi : le même balayage montant des deux côtés à 0, 500, 1000 et 1500 ms
+ * (bien réglés, ils n'en font qu'un), puis le bruit du poste à 2200 ms et celui de l'enceinte à 3000 ms (ils
+ * doivent paraître aussi forts).
  *
  * Tout est déterminé par la position dans le cycle : la même suite d'échantillons à chaque cycle et sur
- * chaque poste. Crête à -6 dBFS. Sans matériel : essayé sur Mac, qui écrit aussi les deux voies dans des
- * fichiers pour la page de mesure (make -C tests/duo). */
+ * chaque poste. Crête à -1 dBFS : à l'appelant de baisser. Sans matériel : essayé sur Mac, qui écrit aussi
+ * les deux voies dans des fichiers pour la page de mesure (make -C tests/duo). */
 #ifndef BIPS_H
 #define BIPS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define BIPS_RATE 48000u
@@ -25,17 +34,28 @@
 #define BIPS_NOISE_LOCAL (BIPS_RATE * 1200u / 1000u)    /* début du bruit du poste */
 #define BIPS_NOISE_REMOTE (BIPS_RATE * 2200u / 1000u)   /* début du bruit de l'enceinte */
 #define BIPS_NOISE (BIPS_RATE / 2u)             /* durée d'un bruit */
+#define BIPS_EAR_STEP (BIPS_RATE / 2u)          /* essai à l'oreille : un balayage toutes les 500 ms, */
+#define BIPS_EAR_SWEEPS 4u                      /* quatre fois */
+#define BIPS_EAR_LOCAL (BIPS_RATE * 2200u / 1000u)
+#define BIPS_EAR_REMOTE (BIPS_RATE * 3000u / 1000u)
 #define BIPS_NOISE_LOW 500u
 #define BIPS_NOISE_HIGH 4000u
 #define BIPS_FADE (BIPS_RATE / 100u)            /* fondu de 10 ms à chaque bout du bruit */
-#define BIPS_PEAK 16384                         /* -6 dBFS */
+#define BIPS_PEAK 29204                         /* -1 dBFS */
+/* Son grave et très faible, dans l'enceinte seulement, du silence de départ à la fin : beaucoup d'enceintes
+ * coupent leur ampli dès qu'elles ne reçoivent plus rien, et avalent alors le début du son suivant. 120 Hz :
+ * un nombre entier de périodes par seconde, et hors de ce que le téléphone écoute. */
+#define BIPS_HOLD_PERIOD (BIPS_RATE / 120u)
+#define BIPS_HOLD_PEAK 328                      /* -40 dBFS */
 
 /* Calcule les tables (63 Ko) ; à appeler une fois, au démarrage, avant bips_render(). 41 ms de calcul sans
  * rendre la main : dans une tâche en marche, il retenait l'interface, et le tactile n'en revenait pas
  * (poste du 27/12/2026, i2c_bus.h). */
 void bips_init(void);
 /* `n` échantillons de chaque voie à partir de la position `pos` (comptée depuis le début des bips :
- * le cycle recommence tous les BIPS_CYCLE) */
-void bips_render(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n);
+ * le cycle recommence tous les BIPS_CYCLE). `ear` : cycle d'essai à l'oreille, sinon cycle de mesure. */
+void bips_render(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n, bool ear);
+/* Son grave de l'enceinte, à l'instant `pos` (un multiple de la seconde y vaut zéro) */
+int16_t bips_hold(uint32_t pos);
 
 #endif

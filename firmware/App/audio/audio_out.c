@@ -61,13 +61,17 @@ static duo_t duo;
 static duo_mode_t duo_mode;
 static uint16_t duo_ms;
 static volatile int32_t duo_att_local = 32768, duo_att_remote = 32768;      /* Q15 : volume propre à chaque côté */
+static volatile int32_t duo_tap_target;     /* Q15 : gain de l'enceinte quand elle joue avec le poste */
+static uint8_t duo_local_tenths, duo_remote_tenths;     /* l'équilibre demandé (audio_out_duo_volumes) */
+static bool duo_ringing;
 /* Bips de mesure : position dans la suite (négative pendant le silence de départ), et sa fin. Seule
  * l'interruption les écrit ; une tâche dépose une demande (numéro et nombre de cycles), qu'elle prend au
  * bloc suivant. */
 #define BIPS_LEAD ((int32_t)BIPS_RATE)
 static volatile int32_t bips_pos, bips_end;
 static volatile uint32_t bips_req, bips_seen;
-static volatile int32_t bips_gain;      /* Q15 : leur volume propre, le même des deux côtés */
+static volatile int32_t bips_gain_local, bips_gain_remote;      /* Q15 : leur niveau, de chaque côté */
+static volatile bool bips_ear;          /* essai à l'oreille : ceux du poste passent par son retard */
 static int16_t bips_local[DMA_FRAMES] __attribute__((section(".sdram"), aligned(32)));    /* la mémoire interne est comptée */
 static int16_t bips_remote[DMA_FRAMES] __attribute__((section(".sdram"), aligned(32)));
 
@@ -150,6 +154,18 @@ static void set_ppm(int32_t ppm)
     __HAL_RCC_PLL2FRACN_ENABLE();
 }
 
+/* Ajoute les bips du poste, déjà calculés, à un bloc */
+static void beep_local(int16_t *dst)
+{
+    int32_t bg = bips_gain_local;
+    for (uint32_t i = 0; i < DMA_FRAMES; i++) {
+        int32_t b = (bips_local[i] * bg) >> 15;
+        int32_t l = dst[2 * i] + b, r = dst[2 * i + 1] + b;
+        dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+        dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+    }
+}
+
 /* Remplit une moitié du tampon DMA depuis l'anneau, avec le gain */
 static void fill(int16_t *dst)
 {
@@ -174,16 +190,17 @@ static void fill(int16_t *dst)
     if (bips)
         gt = 0;
     if (beep)
-        bips_render((uint32_t)bp, bips_local, bips_remote, DMA_FRAMES);
+        bips_render((uint32_t)bp, bips_local, bips_remote, DMA_FRAMES, bips_ear);
     /* rampe de gain sur la moitié de tampon (pas de clic) */
     int32_t step = (gt - g) / DMA_FRAMES;
     void (*fn)(const int16_t *, uint32_t) = tap_fn;
-    /* Seule, l'enceinte suit une pente douce ; avec le poste, la même que lui : l'équilibre des deux, réglé
-     * ou mesuré à un volume, vaut alors à tous */
-    int32_t tg = tap_gain_cur, tgt = duo_mode != DUO_OFF ? gain_target : tap_gain_target;
+    /* Seule, l'enceinte suit une pente douce ; avec le poste, une pente qui garde le même écart avec lui à
+     * tous les volumes (duo_apply) : l'équilibre des deux, réglé ou mesuré à un volume, vaut alors à tous */
+    int32_t tg = tap_gain_cur, tgt = duo_mode != DUO_OFF ? duo_tap_target : (tap_gain_target * duo_att_remote) >> 15;
     if (ov_n)
         tgt >>= 2;
-    tgt = bips ? 0 : (tgt * duo_att_remote) >> 15;
+    if (bips)
+        tgt = 0;
     int32_t tstep = (tgt - tg) / DMA_FRAMES;
     uint32_t rd = ring_rd;
     for (uint32_t i = 0; i < n; i++) {
@@ -229,10 +246,10 @@ static void fill(int16_t *dst)
 
     if (fn) {
         duo_remote(&duo, tap_buf, DMA_FRAMES);     /* en stéréo, l'enceinte ne joue que sa voie */
-        if (beep) {             /* ses bips, aussi forts que ceux du poste, sans volume par côté */
-            int32_t bg = bips_gain;
+        if (bips) {             /* ses bips, et le son grave qui la tient éveillée dès le silence de départ */
+            int32_t bg = bips_gain_remote;
             for (uint32_t i = 0; i < DMA_FRAMES; i++) {
-                int32_t b = (bips_remote[i] * bg) >> 15;
+                int32_t b = (beep ? (bips_remote[i] * bg) >> 15 : 0) + bips_hold((uint32_t)(bp + BIPS_LEAD) + i);
                 int32_t l = tap_buf[2 * i] + b, r = tap_buf[2 * i + 1] + b;
                 tap_buf[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
                 tap_buf[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
@@ -240,20 +257,15 @@ static void fill(int16_t *dst)
         }
         fn(tap_buf, DMA_FRAMES);   /* sans le son des touches : il n'a de sens que dans le poste */
     }
+    if (beep && bips_ear)       /* essai à l'oreille : ceux du poste sont retardés comme le programme */
+        beep_local(dst);
     /* Le poste joue avec l'enceinte : son haut-parleur est retardé pour tomber avec elle, et en
      * stéréo il ne joue que sa voie. Sans enceinte, retard nul : le bloc ressort tel quel. */
     duo_local(&duo, dst, DMA_FRAMES);
-    /* Bips du poste : remis à sa sortie au même échantillon que ceux de l'enceinte à la recopie, après le
-     * retard. L'écart qu'entend le micro du téléphone est donc le retard à donner au poste, tel quel. */
-    if (beep) {
-        int32_t bg = bips_gain;
-        for (uint32_t i = 0; i < DMA_FRAMES; i++) {
-            int32_t b = (bips_local[i] * bg) >> 15;
-            int32_t l = dst[2 * i] + b, r = dst[2 * i + 1] + b;
-            dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
-            dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
-        }
-    }
+    /* Bips de mesure du poste : remis à sa sortie au même échantillon que ceux de l'enceinte à la recopie,
+     * après le retard. L'écart qu'entend le micro du téléphone est donc le retard à donner au poste, tel quel. */
+    if (beep && !bips_ear)
+        beep_local(dst);
     if (bips)
         bips_pos = bp + (int32_t)DMA_FRAMES;
     /* Mixage du son de touche, à son propre niveau (celui de l'écoute, donné par audio_out_click :
@@ -339,18 +351,48 @@ void audio_out_mute_internal(bool mute)
     mute_internal = mute;
 }
 
-void audio_out_duo_volumes(uint8_t local_tenths, uint8_t remote_tenths)
+/* Gain (Q15) de `db` décibels, 0 au plus */
+static int32_t db_gain(float db)
 {
-    duo_att_local = (int32_t)lroundf(32768.0f * powf(10.0f, -(float)(local_tenths > 200 ? 200 : local_tenths) / 200.0f));
-    duo_att_remote = (int32_t)lroundf(32768.0f * powf(10.0f, -(float)(remote_tenths > 200 ? 200 : remote_tenths) / 200.0f));
+    return db >= 0 ? 32767 : (int32_t)(32767.0f * powf(10.0f, db / 20.0f));
 }
 
-bool audio_out_bips(uint8_t cycles, uint8_t volume)
+/* Gains des deux côtés, d'après le volume et l'équilibre demandé (audio_out.h). Le poste doit rester de
+ * `a` dB en dessous de l'enceinte. Au volume v, de 0 à 1 : il perd a·v, elle gagne a·(1 - v). En bas de la
+ * molette le poste joue donc comme sans elle, en haut c'est elle qui est à son maximum.
+ * Appelée par la tâche radio (volume) et par celle de la liaison (équilibre) : une à la fois. */
+static void duo_apply(void)
+{
+    vTaskSuspendAll();
+    float a = (float)duo_local_tenths / 10.0f, b = (float)duo_remote_tenths / 10.0f, v = (float)tap_volume / 100.0f;
+    duo_att_local = duo_ringing || !duo_local_tenths ? 32768 : db_gain(-a * v);
+    duo_att_remote = duo_remote_tenths ? db_gain(-b) : 32768;
+    duo_tap_target = tap_volume ? db_gain(-50.0f * (1.0f - v) + a * (1.0f - v) - b) : 0;
+    xTaskResumeAll();
+}
+
+void audio_out_duo_volumes(uint8_t local_tenths, uint8_t remote_tenths, bool ringing)
+{
+    duo_local_tenths = local_tenths > AUDIO_DUO_MAX ? AUDIO_DUO_MAX : local_tenths;
+    duo_remote_tenths = remote_tenths > AUDIO_DUO_MAX ? AUDIO_DUO_MAX : remote_tenths;
+    duo_ringing = ringing;
+    duo_apply();
+}
+
+void audio_out_bips_level(int16_t local_tenths, int16_t remote_tenths)
+{
+    bips_gain_local = db_gain((float)local_tenths / 10.0f);
+    bips_gain_remote = db_gain((float)remote_tenths / 10.0f);
+}
+
+bool audio_out_bips(uint8_t cycles, int16_t local_tenths, int16_t remote_tenths, bool ear)
 {
     if (cycles && rate != BIPS_RATE)
         return false;
-    if (cycles)
-        bips_gain = volume_gain(volume);
+    if (cycles) {
+        audio_out_bips_level(local_tenths, remote_tenths);
+        bips_ear = ear;
+    }
     taskENTER_CRITICAL();       /* deux tâches peuvent demander : le numéro ne se perd pas */
     bips_req = ((bips_req >> 8) + 1u) << 8 | cycles;
     taskEXIT_CRITICAL();
@@ -484,7 +526,7 @@ bool audio_out_init(void)
     }
     ring_rd = ring_wr = 0;
     duo_init(&duo, duo_ring, DUO_RING);
-    bips_init();    /* tables des bips de mesure : maintenant, rien ne tourne encore à côté (bips.h) */
+    bips_init();    /* tables des bips : maintenant, rien ne tourne encore à côté (bips.h) */
     eq_apply();     /* préréglage « Normal » en attendant les réglages (radio_eq_update) */
     /* AMP_EN (D8, PJ5) : sortie à 0, ampli éteint. Avant cela, et pendant un reset, le chargeur ou
      * une mise à jour, R4 du shield le tient éteint. */
@@ -508,7 +550,7 @@ void audio_out_set_rate(uint32_t r)
     eq_apply();     /* les filtres se calculent pour une fréquence d'échantillonnage */
     audio_out_duo(duo_mode, duo_ms);    /* le retard est en trames */
     if (rate != BIPS_RATE)
-        audio_out_bips(0, 0);           /* les bips de mesure sont faits pour 48 kHz */
+        audio_out_bips(0, 0, 0, false); /* les bips sont faits pour 48 kHz */
     /* Codec coupé pour la veille : il prendra cette fréquence quand il sera rallumé. Le relancer ici
      * le laisserait « en marche » avec une PLL arrêtée par le Stop suivant. */
     if (!want_on)
@@ -600,6 +642,7 @@ void audio_out_volume(uint8_t volume)
         volume = 100;
     tap_volume = volume;
     tap_apply();
+    duo_apply();
     if (volume != eq_volume) {
         eq_volume = volume;
         if (eq_user.loudness)

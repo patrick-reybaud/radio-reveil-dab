@@ -30,15 +30,18 @@ static struct {
     uint8_t vol_local, vol_remote;
     bool measured;
     uint8_t bips;
+    bool ear;                   /* bips d'essai à l'oreille, et non de mesure */
+    int16_t lvl_local, lvl_remote;      /* niveaux des bips en cours */
     uint32_t seq;
     uint32_t changed_ms;        /* dernier changement d'un profil */
     /* module */
     bool peer;                  /* il a parlé SYNC depuis que la liaison est là */
-    char etat[40];              /* dernier « SYNC ETAT » parti */
+    char etat[56];              /* dernier « SYNC ETAT » parti */
     /* ce qui est appliqué à la sortie audio */
     int8_t out_mode;
     uint16_t out_delay;
     uint8_t out_local, out_remote;
+    bool out_ringing;
     bool out_muted;
 } d = {.out_mode = -1};
 
@@ -55,7 +58,7 @@ static void load(bool use)
 {
     const spkprof_t *p = d.has_addr ? spkprof_find(d.addr, use) : NULL;
     d.delay_ms = duo_delay_ms(p ? p->delay : settings_get()->spk_delay);
-    d.vol_local = p ? p->vol_local : 0;
+    d.vol_local = p ? p->vol_local : d.has_addr ? DUOCTL_LOCAL_DEFAULT : 0;
     d.vol_remote = p ? p->vol_remote : 0;
     d.measured = p && p->measured;
     if (spkprof_dirty())
@@ -86,6 +89,7 @@ void duoctl_get(duoctl_status_t *out)
     out->vol_remote = d.vol_remote;
     out->measured = d.measured;
     out->bips = d.bips;
+    out->ear = d.bips && d.ear;
     out->seq = d.seq;
     UNLOCK();
 }
@@ -145,14 +149,65 @@ void duoctl_link(bool up)
     d.etat[0] = 0;
     UNLOCK();
     if (!up)
-        audio_out_bips(0, 0);
+        audio_out_bips(0, 0, 0, false);
 }
 
-static uint8_t bips_volume(void)
+/* Plus haut niveau permis de chaque côté, en dixièmes de dB : celui que donne le volume maximal réglé, au
+ * haut-parleur du poste et à une enceinte qui joue seule (audio_out.c) */
+static int cap_local(void)
 {
-    const settings_t *s = settings_get();
-    uint8_t v = s->volume > DUOCTL_BIPS_VOLUME ? s->volume : DUOCTL_BIPS_VOLUME;
-    return v > s->volume_max ? s->volume_max : v;
+    uint8_t m = settings_get()->volume_max;
+    return m < 100 ? -5 * (100 - m) : 0;
+}
+
+static int cap_remote(void)
+{
+    return cap_local() / 2;
+}
+
+/* Niveaux des bips d'essai : l'écart réglé entre les deux, le plus fort possible sans que le poste dépasse
+ * DUOCTL_EAR_LEVEL ni aucun des deux son plus haut niveau. Sous verrou. */
+static void ear_levels(int16_t *local, int16_t *remote)
+{
+    int diff = (int)d.vol_local - (int)d.vol_remote, r = DUOCTL_EAR_LEVEL + diff, cap = cap_remote();
+    if (r > cap)
+        r = cap;
+    if (r - diff > cap_local())
+        r = cap_local() + diff;
+    *local = (int16_t)(r - diff);
+    *remote = (int16_t)r;
+}
+
+/* Lance les bips ; rend NULL, ou pourquoi ils sont refusés (le mot de « SYNC ERR »). Hors verrou. */
+static const char *start(uint8_t cycles, int local, int remote, bool ear)
+{
+    int16_t l = (int16_t)(local > cap_local() ? cap_local() : local), r = (int16_t)(remote > cap_remote() ? cap_remote() : remote);
+    LOCK();
+    const char *no = !d.spk ? "ENCEINTE" : d.ringing ? "REVEIL" : !d.awake ? "VEILLE" /* ampli coupé : le poste ne s'entendrait pas */ : NULL;
+    if (ear)
+        ear_levels(&l, &r);
+    UNLOCK();
+    if (no)
+        return no;
+    if (!audio_out_bips(cycles, l, r, ear))
+        return "SON";           /* la sortie audio n'est pas à 48 kHz : les bips n'auraient pas leur durée */
+    LOCK();
+    d.ear = ear;
+    d.lvl_local = l;
+    d.lvl_remote = r;
+    d.seq++;
+    UNLOCK();
+    LOG("bt", "bips %s : %u cycle(s), poste %d, enceinte %d dixièmes de dB (volume d'écoute %u)",
+        ear ? "d'essai" : "de mesure", (unsigned)cycles, l, r, (unsigned)settings_get()->volume);
+    return NULL;
+}
+
+bool duoctl_ear(bool on)
+{
+    if (on)
+        return !start(DUOCTL_BIPS_MAX, 0, 0, true);
+    audio_out_bips(0, 0, 0, false);
+    return true;
 }
 
 /* Quatre nombres au plus, séparés par des espaces, sans rien d'autre. Rend leur nombre, -1 si illisible. */
@@ -180,23 +235,21 @@ bool duoctl_event(const char *m)
     LOCK();
     d.peer = true;
     d.etat[0] = 0;              /* la réponse part au prochain tour, quoi qu'il arrive */
-    bool spk = d.spk, ringing = d.ringing, awake = d.awake, has_addr = d.has_addr;
+    bool has_addr = d.has_addr;
     UNLOCK();
     if (!strcmp(a, "?")) {
         ;
-    } else if (!strncmp(a, "BIPS ", 5)) {
-        if (numbers(a + 5, v) != 1 || v[0] < 0 || v[0] > DUOCTL_BIPS_MAX)
+    } else if (!strncmp(a, "BIPS ", 5) || !strncmp(a, "ESSAI ", 6)) {
+        bool ear = a[0] == 'E';
+        int n = numbers(a + (ear ? 6 : 5), v);
+        if (n == 1)
+            v[1] = v[2] = DUOCTL_BIPS_LEVEL;
+        if ((n != 1 && (n != 3 || ear)) || v[0] < 0 || v[0] > DUOCTL_BIPS_MAX || v[1] > 0 || v[1] < -900 || v[2] > 0 || v[2] < -900)
             err = "ARG";
-        else if (v[0] && !spk)
-            err = "ENCEINTE";
-        else if (v[0] && ringing)
-            err = "REVEIL";
-        else if (v[0] && !awake)
-            err = "VEILLE";         /* ampli coupé : le poste ne s'entendrait pas */
-        else if (!audio_out_bips((uint8_t)v[0], bips_volume()))
-            err = "SON";            /* la sortie audio n'est pas à 48 kHz : les bips n'auraient pas leur durée */
+        else if (v[0])
+            err = start((uint8_t)v[0], (int)v[1], (int)v[2], ear);
         else
-            LOG("bt", "bips de mesure : %ld cycle(s), volume %u (écoute %u)", v[0], bips_volume(), settings_get()->volume);
+            audio_out_bips(0, 0, 0, false);
     } else if (!strncmp(a, "REGLE ", 6)) {
         if (numbers(a + 6, v) != 4 || v[0] < 0 || v[0] > (long)DUO_DELAY_MAX_MS || v[1] > 0 || v[1] < -SPKPROF_VOL_MAX ||
             v[2] > 0 || v[2] < -SPKPROF_VOL_MAX || v[3] < 0 || v[3] > 1)
@@ -236,7 +289,7 @@ void duoctl_tick(bool speaker_on, const char *addr, bool ringing, bool awake)
     uint8_t left = audio_out_bips_left();
     /* les bips n'ont de sens qu'avec une enceinte et un poste en marche, et un réveil ou un minuteur passe avant */
     if (left && (!speaker_on || ringing || !awake)) {
-        audio_out_bips(0, 0);
+        audio_out_bips(0, 0, 0, false);
         left = 0;
     }
     LOCK();
@@ -258,18 +311,25 @@ void duoctl_tick(bool speaker_on, const char *addr, bool ringing, bool awake)
     uint8_t set = settings_get()->spk_duo;
     duo_mode_t mode = speaker_on && set < DUO_MODES ? (duo_mode_t)set : DUO_OFF;
     uint16_t delay = speaker_on ? d.delay_ms : 0;
-    /* Volume retiré de chaque côté : celui de l'enceinte dès qu'elle joue ; celui du poste quand il joue
-     * avec elle, pas pendant un réveil (il doit s'entendre) */
+    /* Équilibre des deux : l'enceinte en dessous du poste dès qu'elle joue ; le poste en dessous d'elle quand
+     * il joue avec elle (pendant un réveil il garde son volume entier : il doit s'entendre) */
     uint8_t vol_remote = speaker_on ? d.vol_remote : 0;
-    uint8_t vol_local = speaker_on && mode != DUO_OFF && !ringing ? d.vol_local : 0;
+    uint8_t vol_local = speaker_on && mode != DUO_OFF ? d.vol_local : 0;
+    /* Essai à l'oreille : l'équilibre retouché pendant qu'il joue s'entend aussitôt */
+    int16_t l = d.lvl_local, r = d.lvl_remote;
+    if (left && d.ear)
+        ear_levels(&l, &r);
+    bool level = l != d.lvl_local || r != d.lvl_remote;
+    d.lvl_local = l;
+    d.lvl_remote = r;
     /* Enceinte en marche : le haut-parleur du poste se tait, sauf si l'on a demandé les deux (duo.h),
      * sauf pendant un réveil (l'enceinte peut être éteinte ou hors de portée : la sonnerie doit
      * s'entendre), et sauf pendant les bips de mesure, que le poste joue toujours */
     bool mute = speaker_on && mode == DUO_OFF && !ringing && !left;
     bool peer = d.peer;
     char etat[sizeof d.etat];
-    snprintf(etat, sizeof etat, "SYNC ETAT %d %d %u %d %d %d", !speaker_on ? 0 : left ? 2 : 1, set < DUO_MODES ? set : 0,
-             (unsigned)d.delay_ms, -(int)d.vol_local, -(int)d.vol_remote, d.measured ? 1 : 0);
+    snprintf(etat, sizeof etat, "SYNC ETAT %d %d %u %d %d %d %d %d", !speaker_on ? 0 : left ? 2 : 1, set < DUO_MODES ? set : 0,
+             (unsigned)d.delay_ms, -(int)d.vol_local, -(int)d.vol_remote, d.measured ? 1 : 0, left ? l : 0, left ? r : 0);
     bool tell = peer && strcmp(etat, d.etat);
     UNLOCK();
 
@@ -282,11 +342,14 @@ void duoctl_tick(bool speaker_on, const char *addr, bool ringing, bool awake)
         d.out_mode = (int8_t)mode;
         d.out_delay = delay;
     }
-    if (vol_local != d.out_local || vol_remote != d.out_remote) {
-        audio_out_duo_volumes(vol_local, vol_remote);
+    if (vol_local != d.out_local || vol_remote != d.out_remote || ringing != d.out_ringing) {
+        audio_out_duo_volumes(vol_local, vol_remote, ringing);
         d.out_local = vol_local;
         d.out_remote = vol_remote;
+        d.out_ringing = ringing;
     }
+    if (level)
+        audio_out_bips_level(l, r);
     if (mute != d.out_muted) {
         d.out_muted = mute;
         audio_out_mute_internal(mute);

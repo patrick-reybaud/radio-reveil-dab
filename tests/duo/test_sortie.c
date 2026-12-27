@@ -88,44 +88,70 @@ int main(void)
     CHECK(tap_out[0] == (PROG_L * tg) >> 15 && tap_out[1] == (PROG_R * tg) >> 15 && audio_out_bips_left() == 0);
 
     /* --- Volume propre à chaque côté : chacun le sien, en dixièmes de dB, l'autre n'est pas touché */
-    audio_out_duo_volumes(60, 0);           /* poste -6,0 dB */
-    blocks(3);
-    {
-        int want = (int)((PROG_L * ((g * duo_att_local) >> 15)) >> 15);
-        CHECK(abs(spk_out[0] - want) <= 1 && abs(spk_out[0] * 1995 / 1000 - ((PROG_L * g) >> 15)) < 12);
-        CHECK(tap_out[0] == (PROG_L * tg) >> 15);
-    }
-    audio_out_duo_volumes(0, 200);          /* enceinte -20,0 dB */
+#define DB(out, prog) (20.0 * log10(fabs((double)(out)) / (prog)))
+    audio_out_duo_volumes(0, 200, false);   /* enceinte -20,0 dB, seule */
     blocks(3);
     CHECK(spk_out[0] == (PROG_L * g) >> 15 && abs(tap_out[0] * 10 - ((PROG_L * tg) >> 15)) < 12);
-    audio_out_duo_volumes(255, 255);        /* hors bornes : -20 dB, pas davantage */
-    blocks(3);
-    CHECK(abs(spk_out[0] * 10 - ((PROG_L * g) >> 15)) < 12);
-    audio_out_duo_volumes(100, 100);        /* gardé pour la suite : les bips n'en tiennent pas compte */
-    audio_out_duo(DUO_BOTH, 300);           /* ni du retard du poste */
-    blocks(40);
+    audio_out_duo_volumes(0, 0, false);
 
     /* --- Poste et enceinte ensemble : la même courbe de volume des deux côtés, donc l'équilibre réglé à un
      * volume vaut à tous. (Seule, l'enceinte garde sa pente douce : premier essai de ce fichier.) */
     CHECK(tg > 2 * g);
+    audio_out_duo(DUO_BOTH, 300);
     for (int v = 100; v >= 30; v -= 10) {
         audio_out_volume((uint8_t)v);
         blocks(40);
         CHECK(spk_out[0] != 0 && abs(spk_out[0] - tap_out[0]) <= 1);
     }
+    /* une enceinte plus faible que le poste de `a` dB : cet écart entre les deux à tous les volumes, l'enceinte à son
+     * maximum tout en haut, le poste comme sans elle tout en bas, et toute la molette sert */
+    static const uint8_t faible[] = {30, 120, 200, 250, 255};
+    for (unsigned k = 0; k < sizeof faible; k++) {
+        double a = (faible[k] > 250 ? 250 : faible[k]) / 10.0, was_l = -200, was_r = -200;
+        audio_out_duo_volumes(faible[k], 0, false);
+        for (int v = 1; v <= 100; v++) {
+            audio_out_volume((uint8_t)v);
+            double l = 20 * log10(gain_target / 32767.0 * duo_att_local / 32768.0), r = 20 * log10(duo_tap_target / 32767.0);
+            CHECK(fabs(r - l - a) < 0.12 && l > was_l && r > was_r && r <= 0.0 && l <= volume_gain((uint8_t)v));
+            if (v == 1)
+                CHECK(fabs(l + 49.5) < 0.5);
+            if (v == 100)
+                CHECK(duo_tap_target >= 32766 && fabs(l + a) < 0.05);
+            was_l = l;
+            was_r = r;
+        }
+        audio_out_volume(70);
+        blocks(40);
+        CHECK(fabs(DB(tap_out[0], PROG_L) - DB(spk_out[0], PROG_L) - a) < 0.3);
+    }
+    /* un réveil sonne : le poste à son volume entier, l'enceinte garde le sien */
+    audio_out_duo_volumes(200, 0, true);
+    blocks(40);
+    CHECK(spk_out[0] == (PROG_L * g) >> 15 && fabs(DB(tap_out[0], PROG_L) + 15.0 - 6.0) < 0.3);
+    /* une enceinte plus forte : baissée d'autant, le poste ne change pas */
+    audio_out_duo_volumes(0, 100, false);
+    blocks(40);
+    CHECK(spk_out[0] == (PROG_L * g) >> 15 && fabs(DB(spk_out[0], PROG_L) - DB(tap_out[0], PROG_L) - 10.0) < 0.1);
+    audio_out_volume(0);                    /* muet : muet des deux côtés */
+    blocks(40);
+    CHECK(silent(spk_out) && silent(tap_out));
+    audio_out_duo_volumes(100, 0, false);   /* gardé pour la suite : les bips de mesure n'en tiennent pas compte, */
+    blocks(40);                             /* ni du retard du poste */
     audio_out_volume(70);
     blocks(40);
-    int32_t bg = volume_gain(85);           /* les bips ont leur volume, le même des deux côtés */
-    CHECK(bg > 2 * g);
+    int32_t bl_g = db_gain(-20.0f), br_g = db_gain(-3.0f);      /* chaque côté a son niveau */
+    CHECK(fabs(20 * log10(bl_g / 32767.0) + 20) < 0.01 && fabs(20 * log10(br_g / 32767.0) + 3) < 0.01);
 
     /* --- Bips : une seconde de silence (l'ampli démarre), puis les cycles, puis le programme revient */
-    CHECK(audio_out_bips(2, 85) && audio_out_bips_left() == 2);
+    CHECK(audio_out_bips(2, -200, -30, false) && audio_out_bips_left() == 2);
     block();                                /* le programme s'efface en un bloc */
     for (int b = 1; b < 100; b++) {
         block();
-        /* l'enceinte se tait tout de suite ; le poste finit de jouer ce que sa ligne à retard tenait
+        /* l'enceinte se tait tout de suite, à son grave près, qui la tient éveillée ; le poste finit de jouer ce que sa ligne à retard tenait
          * encore (300 ms), puis se tait : le silence de départ dure plus que le plus long retard */
-        CHECK(silent(tap_out) && audio_out_bips_left() == 2);
+        CHECK(audio_out_bips_left() == 2);
+        for (uint32_t i = 0; i < DMA_FRAMES; i++)
+            CHECK(tap_out[2 * i] == bips_hold((uint32_t)b * DMA_FRAMES + i) && tap_out[2 * i + 1] == tap_out[2 * i]);
         if (b > 31)
             CHECK(silent(spk_out));
         else if (b < 29)
@@ -136,9 +162,9 @@ int main(void)
     int first_spk = -1, first_tap = -1;
     for (int b = 0; b < 2 * 400; b++) {
         block();
-        bips_render((uint32_t)b * DMA_FRAMES, bl, br, DMA_FRAMES);
+        bips_render((uint32_t)b * DMA_FRAMES, bl, br, DMA_FRAMES, false);
         for (uint32_t i = 0; i < DMA_FRAMES; i++) {
-            int ws = (bl[i] * bg) >> 15, wt = (br[i] * bg) >> 15;
+            int ws = (bl[i] * bl_g) >> 15, wt = ((br[i] * br_g) >> 15) + bips_hold((uint32_t)b * DMA_FRAMES + i);
             if (spk_out[2 * i] != ws || spk_out[2 * i + 1] != ws || tap_out[2 * i] != wt || tap_out[2 * i + 1] != wt) {
                 CHECK(!"bips : un échantillon n'est pas celui attendu");
                 b = 100000;
@@ -148,7 +174,7 @@ int main(void)
              * (la fenêtre des balayages part de zéro, et ils ne passent pas par zéro au même instant) */
             if (first_spk < 0 && spk_out[2 * i])
                 first_spk = b * (int)DMA_FRAMES + (int)i;
-            if (first_tap < 0 && tap_out[2 * i])
+            if (first_tap < 0 && br[i])
                 first_tap = b * (int)DMA_FRAMES + (int)i;
         }
         checks++;
@@ -164,7 +190,8 @@ int main(void)
     audio_out_mute_internal(true);
     blocks(400);                            /* l'ampli s'éteint, faute d'usage */
     CHECK(silent(spk_out) && !audio_out_amp_on());
-    CHECK(audio_out_bips(1, 85));
+    CHECK(audio_out_bips(1, -75, -75, false));
+    int32_t bg = db_gain(-7.5f);
     blocks(100);                            /* silence de départ : l'ampli a eu le temps de démarrer */
     CHECK(audio_out_amp_on());
     {
@@ -173,7 +200,7 @@ int main(void)
             block();
             for (uint32_t i = 0; i < DMA_FRAMES; i++)
                 energy += abs(spk_out[2 * i]);
-            bips_render((uint32_t)b * DMA_FRAMES, bl, br, DMA_FRAMES);
+            bips_render((uint32_t)b * DMA_FRAMES, bl, br, DMA_FRAMES, false);
             if (b == 4)                     /* au cœur du premier balayage : à plein niveau */
                 CHECK(spk_out[2 * 100] == (bl[100] * bg) >> 15 && bl[100] != 0);
         }
@@ -185,18 +212,18 @@ int main(void)
     blocks(100);
 
     /* --- Arrêt demandé en cours : dès le bloc suivant */
-    CHECK(audio_out_bips(30, 85) && audio_out_bips_left() == 30);
+    CHECK(audio_out_bips(30, -75, -75, false) && audio_out_bips_left() == 30);
     blocks(150);
     CHECK(!silent(tap_out) || !silent(spk_out) || audio_out_bips_left() == 30);
-    CHECK(audio_out_bips(0, 0) && audio_out_bips_left() == 0);
+    CHECK(audio_out_bips(0, 0, 0, false) && audio_out_bips_left() == 0);
     blocks(3);
     CHECK(tap_out[0] != 0);                                     /* le programme : l'enceinte tout de suite, */
     blocks(32);
     CHECK(spk_out[0] != 0 && tap_out[0] != 0);                  /* le poste après son retard, donc ensemble à l'oreille */
     /* une demande pendant une autre : la nouvelle repart de son début */
-    CHECK(audio_out_bips(3, 85));
+    CHECK(audio_out_bips(3, -75, -75, false));
     blocks(250);
-    CHECK(audio_out_bips(1, 85) && audio_out_bips_left() == 1);
+    CHECK(audio_out_bips(1, -75, -75, false) && audio_out_bips_left() == 1);
     block();
     blocks(50);
     CHECK(silent(spk_out) && audio_out_bips_left() == 1);       /* de nouveau dans le silence de départ */
@@ -204,14 +231,41 @@ int main(void)
     CHECK(audio_out_bips_left() == 0);
 
     /* --- Station à 32 kHz : refusés ; des bips en cours s'arrêtent au changement de fréquence */
-    audio_out_bips(5, 85);
+    audio_out_bips(5, -75, -75, false);
     blocks(120);
     audio_out_set_rate(32000);
-    CHECK(audio_out_bips_left() == 0 && !audio_out_bips(2, 85) && audio_out_bips_left() == 0);
-    CHECK(audio_out_bips(0, 0));
+    CHECK(audio_out_bips_left() == 0 && !audio_out_bips(2, -75, -75, false) && audio_out_bips_left() == 0);
+    CHECK(audio_out_bips(0, 0, 0, false));
     audio_out_set_rate(48000);
-    CHECK(audio_out_bips(1, 85) && audio_out_bips_left() == 1);
-    audio_out_bips(0, 0);
+    CHECK(audio_out_bips(1, -75, -75, false) && audio_out_bips_left() == 1);
+    audio_out_bips(0, 0, 0, false);
+    blocks(60);
+
+    /* --- Essai à l'oreille : ceux du poste passent par son retard, ceux de l'enceinte non ; le niveau change en cours */
+    CHECK(audio_out_bips(2, -120, 0, true));
+    {
+        int32_t gl = db_gain(-12.0f);
+        const uint32_t late = 300 * BIPS_RATE / 1000;
+        int wrong = 0;
+        blocks(100);
+        for (uint32_t b = 0; b < 400; b++) {
+            block();
+            bips_render(b * DMA_FRAMES, bl, br, DMA_FRAMES, true);
+            for (uint32_t i = 0; i < DMA_FRAMES; i++)
+                wrong += tap_out[2 * i] != ((br[i] * 32767) >> 15) + bips_hold(b * DMA_FRAMES + i);
+            if (b * DMA_FRAMES >= late) {
+                bips_render(b * DMA_FRAMES - late, bl, br, DMA_FRAMES, true);
+                for (uint32_t i = 0; i < DMA_FRAMES; i++)
+                    wrong += spk_out[2 * i] != (bl[i] * gl) >> 15 || spk_out[2 * i + 1] != spk_out[2 * i];
+            } else {
+                wrong += !silent(spk_out);
+            }
+        }
+        CHECK(wrong == 0);
+        audio_out_bips_level(-60, -100);
+        CHECK(bips_gain_local == db_gain(-6.0f) && bips_gain_remote == db_gain(-10.0f) && audio_out_bips_left() == 1);
+    }
+    audio_out_bips(0, 0, 0, false);
 
     /* --- Volume d'écoute sous le seuil de l'ampli (la radio passe false) : les bips l'allument, à leur volume */
     audio_out_volume(3);
@@ -221,7 +275,7 @@ int main(void)
         fill(spk_out);
     }
     CHECK(!audio_out_amp_on());
-    CHECK(audio_out_bips(1, 85));
+    CHECK(audio_out_bips(1, -75, -75, false));
     {
         long energy = 0;
         for (int b = 0; b < 500; b++) {

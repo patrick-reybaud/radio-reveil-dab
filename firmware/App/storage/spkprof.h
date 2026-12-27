@@ -1,6 +1,6 @@
 /* Profils des enceintes Bluetooth : ce qui fait jouer le poste et une enceinte ensemble dépend de
  * l'enceinte (duo.h). Pour chacune, reconnue à son adresse : le retard à donner au haut-parleur du
- * poste, le volume à retirer de chaque côté, et si ces valeurs viennent d'une mesure par le micro
+ * poste, l'écart de volume entre les deux, et si ces valeurs viennent d'une mesure par le micro
  * d'un téléphone ou d'un réglage à la main. Huit enceintes ; la neuvième prend la place de celle qui
  * a servi il y a le plus longtemps.
  *
@@ -13,13 +13,13 @@
 #include <stdint.h>
 
 #define SPKPROF_MAX 8
-#define SPKPROF_VOL_MAX 200         /* dixièmes de dB retirés : jusqu'à -20,0 dB */
+#define SPKPROF_VOL_MAX 250         /* dixièmes de dB : jusqu'à 25,0 dB entre les deux (200 avant la radio 0.18.2) */
 
 typedef struct {
     uint8_t addr[6];
     uint8_t delay;          /* comme settings_t.spk_delay : 0 = valeur d'origine, sinon (n - 1) pas de 5 ms (duo_delay_ms) */
-    uint8_t vol_local;      /* dixièmes de dB retirés au haut-parleur du poste, 0 à SPKPROF_VOL_MAX */
-    uint8_t vol_remote;     /* de même pour l'enceinte */
+    uint8_t vol_local;      /* de combien le poste reste en dessous de l'enceinte, 0 à SPKPROF_VOL_MAX */
+    uint8_t vol_remote;     /* ou elle en dessous de lui */
     uint8_t measured;       /* 1 : valeurs mesurées par le micro d'un téléphone */
     uint16_t stamp;         /* dernier usage : le plus petit est le plus ancien */
 } spkprof_t;

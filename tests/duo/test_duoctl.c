@@ -56,7 +56,7 @@ bool blob_save(store_key_t key, uint16_t ver, const void *data, size_t len)
 }
 
 /* liaison : ce que la radio envoie au module */
-static char sent[16][48];
+static char sent[16][64];
 static int n_sent;
 static bool link_full;
 bool btlink_send(const char *text)
@@ -64,26 +64,29 @@ bool btlink_send(const char *text)
     CHECK(!stub_critical);
     if (link_full)
         return false;
-    if (n_sent < 16)
-        snprintf(sent[n_sent], sizeof sent[0], "%s", text);
+    snprintf(sent[n_sent % 16], sizeof sent[0], "%s", text);
     n_sent++;
     return true;
 }
 static const char *last(void) { return n_sent ? sent[(n_sent - 1) % 16] : ""; }
 
 /* sortie audio : ce que duoctl lui commande */
-static struct { int mode, delay, local, remote, muted, bips_asked, bips_left, bips_calls, bips_vol; bool refuse; } out = {.mode = -1};
+static struct { int mode, delay, local, remote, muted, bips_asked, bips_left, bips_calls, lvl_l, lvl_r; bool refuse, ringing, ear; } out = {.mode = -1};
 void audio_out_duo(duo_mode_t mode, uint16_t delay_ms) { out.mode = mode; out.delay = delay_ms; }
-void audio_out_duo_volumes(uint8_t l, uint8_t r) { out.local = l; out.remote = r; }
+void audio_out_duo_volumes(uint8_t l, uint8_t r, bool ringing) { out.local = l; out.remote = r; out.ringing = ringing; }
+void audio_out_bips_level(int16_t l, int16_t r) { out.lvl_l = l; out.lvl_r = r; }
 void audio_out_mute_internal(bool mute) { out.muted = mute; }
-bool audio_out_bips(uint8_t cycles, uint8_t volume)
+bool audio_out_bips(uint8_t cycles, int16_t l, int16_t r, bool ear)
 {
-    CHECK(!cycles || volume);
-    if (cycles)
-        out.bips_vol = volume;
+    CHECK(!stub_critical);
     out.bips_calls++;
     if (cycles && out.refuse)
         return false;
+    if (cycles) {
+        out.lvl_l = l;
+        out.lvl_r = r;
+        out.ear = ear;
+    }
     out.bips_asked = out.bips_left = cycles;
     return true;
 }
@@ -117,25 +120,26 @@ int main(void)
     /* --- Le module demande où on en est : il a sa réponse, une fois */
     CHECK(duoctl_event("SYNC ?"));
     tick(false, "", false);
-    CHECK(n_sent == 1 && !strcmp(last(), "SYNC ETAT 0 0 350 0 0 0"));
+    CHECK(n_sent == 1 && !strcmp(last(), "SYNC ETAT 0 0 350 0 0 0 0 0"));
     tick(false, "", false);
     CHECK(n_sent == 1);
 
     /* --- Une enceinte jamais vue se relie : réglages d'origine, le poste se tait (mode 0) */
     tick(true, A, false);
     CHECK(s.speaker && s.profile && !s.measured && s.delay_ms == 350);
-    CHECK(out.muted && out.mode == DUO_OFF && out.delay == 350 && !strcmp(last(), "SYNC ETAT 1 0 350 0 0 0"));
+    /* le poste 12 dB en dessous, en attendant mieux : une petite enceinte ne s'entendrait pas à côté de lui */
+    CHECK(out.muted && out.mode == DUO_OFF && out.delay == 350 && !strcmp(last(), "SYNC ETAT 1 0 350 -120 0 0 0 0") && out.local == 0);
     CHECK(spkprof_count() == 0);            /* pas de profil tant que rien n'est réglé */
 
     /* --- Réglage à l'écran : « le poste joue aussi », retard, volumes ; gardés dans le profil de l'enceinte */
     duoctl_set_mode(DUO_BOTH);
     tick(true, A, false);
     CHECK(!out.muted && out.mode == DUO_BOTH && set.spk_duo == DUO_BOTH && set_saves == 1);
-    CHECK(!strcmp(last(), "SYNC ETAT 1 1 350 0 0 0"));
+    CHECK(!strcmp(last(), "SYNC ETAT 1 1 350 -120 0 0 0 0") && out.local == 120 && !out.ringing);
     duoctl_set_delay(243);                  /* par pas de 5 ms */
     duoctl_set_volumes(35, 10);
     tick(true, A, false);
-    CHECK(out.delay == 245 && out.local == 35 && out.remote == 10 && !strcmp(last(), "SYNC ETAT 1 1 245 -35 -10 0"));
+    CHECK(out.delay == 245 && out.local == 35 && out.remote == 10 && !strcmp(last(), "SYNC ETAT 1 1 245 -35 -10 0 0 0"));
     CHECK(spkprof_count() == 1 && set.spk_delay == 0);      /* le retard d'origine n'a pas bougé */
     /* écrit deux secondes après le dernier geste, une seule fois, et pas dans la tâche de liaison */
     duoctl_poll();
@@ -147,32 +151,32 @@ int main(void)
 
     /* --- La page de mesure : bips, puis réglage mesuré */
     n_sent = 0;
-    CHECK(duoctl_event("SYNC BIPS 5"));
-    CHECK(out.bips_asked == 5 && n_sent == 0);
-    CHECK(out.bips_vol == DUOCTL_BIPS_VOLUME);      /* forts, où que soit le volume d'écoute */
+    CHECK(duoctl_event("SYNC BIPS 5 -200 -100"));
+    CHECK(out.bips_asked == 5 && n_sent == 0 && !out.ear);
+    CHECK(out.lvl_l == -200 && out.lvl_r == -100);  /* chaque côté à son niveau, où que soit le volume d'écoute */
     tick(true, A, false);
-    CHECK(s.bips == 5 && !strcmp(last(), "SYNC ETAT 2 1 245 -35 -10 0"));
+    CHECK(s.bips == 5 && !strcmp(last(), "SYNC ETAT 2 1 245 -35 -10 0 -200 -100"));
     out.bips_left = 2;
     tick(true, A, false);
     CHECK(s.bips == 2 && n_sent == 1);      /* la phase n'a pas changé : rien de plus à dire */
     out.bips_left = 0;
     tick(true, A, false);
-    CHECK(s.bips == 0 && !strcmp(last(), "SYNC ETAT 1 1 245 -35 -10 0"));
+    CHECK(s.bips == 0 && !strcmp(last(), "SYNC ETAT 1 1 245 -35 -10 0 0 0"));
     CHECK(duoctl_event("SYNC REGLE 187 -62 0 1"));
     tick(true, A, false);
     CHECK(s.measured && s.delay_ms == 185 && s.vol_local == 62 && s.vol_remote == 0);
-    CHECK(out.delay == 185 && out.local == 62 && out.remote == 0 && !strcmp(last(), "SYNC ETAT 1 1 185 -62 0 1"));
+    CHECK(out.delay == 185 && out.local == 62 && out.remote == 0 && !strcmp(last(), "SYNC ETAT 1 1 185 -62 0 1 0 0"));
     CHECK(duoctl_event("SYNC MODE 3"));
     tick(true, A, false);
-    CHECK(set.spk_duo == DUO_RIGHT && out.mode == DUO_RIGHT && !strcmp(last(), "SYNC ETAT 1 3 185 -62 0 1"));
+    CHECK(set.spk_duo == DUO_RIGHT && out.mode == DUO_RIGHT && !strcmp(last(), "SYNC ETAT 1 3 185 -62 0 1 0 0"));
     /* retouché à la main ensuite : ce n'est plus une mesure */
     duoctl_set_delay(190);
     tick(true, A, false);
-    CHECK(!s.measured && !strcmp(last(), "SYNC ETAT 1 3 190 -62 0 0"));
+    CHECK(!s.measured && !strcmp(last(), "SYNC ETAT 1 3 190 -62 0 0 0 0"));
     /* de même quand c'est aux curseurs de la page */
     CHECK(duoctl_event("SYNC REGLE 200 -15 -5 0"));
     tick(true, A, false);
-    CHECK(!s.measured && s.delay_ms == 200 && !strcmp(last(), "SYNC ETAT 1 3 200 -15 -5 0"));
+    CHECK(!s.measured && s.delay_ms == 200 && !strcmp(last(), "SYNC ETAT 1 3 200 -15 -5 0 0 0"));
     CHECK(duoctl_event("SYNC REGLE 187 -62 0 1"));
     tick(true, A, false);
 
@@ -186,31 +190,74 @@ int main(void)
     duoctl_event("SYNC BIPS 0");
     CHECK(out.bips_asked == 0);
     tick(true, A, false);
-    CHECK(out.muted && s.bips == 0 && !strcmp(last(), "SYNC ETAT 1 0 185 -62 0 1"));
+    CHECK(out.muted && s.bips == 0 && !strcmp(last(), "SYNC ETAT 1 0 185 -62 0 1 0 0"));
     duoctl_set_mode(DUO_BOTH);
     tick(true, A, false);
 
-    /* --- Volume des bips : celui de l'écoute s'il est plus haut, jamais plus que le volume maximal réglé */
+    /* --- Niveau des bips : celui demandé, jamais plus que ce que donne le volume maximal réglé, de chaque côté ; la page
+     * l'apprend. Sans niveaux (page du module 0.17.1) : le même des deux côtés */
     {
-        static const uint8_t v[][3] = {{53, 90, 85}, {1, 100, 85}, {0, 90, 85}, {88, 90, 88}, {100, 100, 100}, {53, 60, 60}, {60, 60, 60}, {85, 85, 85}};
+        static const struct { int vmax; const char *ask; int l, r; } v[] = {
+            {100, "SYNC BIPS 2 0 0", 0, 0}, {90, "SYNC BIPS 2 0 0", -50, -25}, {90, "SYNC BIPS 2 -60 -10", -60, -25}, {90, "SYNC BIPS 2 -250 0", -250, -25},
+            {60, "SYNC BIPS 2 -120 -30", -200, -100}, {90, "SYNC BIPS 2 -900 -900", -900, -900}, {90, "SYNC BIPS 2", DUOCTL_BIPS_LEVEL, DUOCTL_BIPS_LEVEL}};
         for (unsigned i = 0; i < sizeof v / sizeof v[0]; i++) {
-            set.volume = v[i][0];
-            set.volume_max = v[i][1];
-            duoctl_event("SYNC BIPS 2");
-            CHECK(out.bips_vol == v[i][2]);
+            char want[64];
+            set.volume_max = (uint8_t)v[i].vmax;
+            duoctl_event(v[i].ask);
+            CHECK(out.lvl_l == v[i].l && out.lvl_r == v[i].r && !out.ear);
+            tick(true, A, false);
+            snprintf(want, sizeof want, "SYNC ETAT 2 1 185 -62 0 1 %d %d", v[i].l, v[i].r);
+            CHECK(!strcmp(last(), want) && strlen(want) < 56);
             duoctl_event("SYNC BIPS 0");
+            tick(true, A, false);
         }
-        set.volume = 53;
-        set.volume_max = 90;
-        tick(true, A, false);
+        set.volume_max = 100;
     }
+
+    /* --- Essai à l'oreille : l'équilibre réglé, le poste à -12 dB au plus ; retouché, il s'entend aussitôt */
+    CHECK(duoctl_event("SYNC ESSAI 2") && out.ear && out.bips_asked == 2);
+    CHECK(out.lvl_l == -120 && out.lvl_r == -58);
+    tick(true, A, false);
+    CHECK(s.ear && s.bips == 2 && !strcmp(last(), "SYNC ETAT 2 1 185 -62 0 1 -120 -58"));
+    duoctl_set_volumes(200, 0);
+    tick(true, A, false);
+    CHECK(out.lvl_l == -200 && out.lvl_r == 0);     /* l'enceinte ne peut pas plus : c'est le poste qui baisse */
+    duoctl_set_volumes(0, 80);
+    tick(true, A, false);
+    CHECK(out.lvl_l == -120 && out.lvl_r == -200);
+    set.volume_max = 60;                            /* volume maximal bas : tous deux baissés, l'écart reste */
+    duoctl_set_volumes(100, 0);
+    tick(true, A, false);
+    CHECK(out.lvl_l == -200 && out.lvl_r == -100);
+    set.volume_max = 90;
+    duoctl_set_delay(300);                          /* le retard aussi, par la même ligne que le programme */
+    tick(true, A, false);
+    CHECK(out.delay == 300 && s.ear);
+    CHECK(duoctl_ear(false));
+    tick(true, A, false);
+    CHECK(!s.ear && s.bips == 0 && out.bips_asked == 0);
+    CHECK(duoctl_ear(true));                        /* depuis l'écran */
+    tick(true, A, false);
+    CHECK(s.ear && s.bips == DUOCTL_BIPS_MAX);
+    CHECK(duoctl_event("SYNC BIPS 3 -200 -100"));   /* la page prend la suite : ses niveaux, pas ceux de l'essai */
+    tick(true, A, false);
+    CHECK(!s.ear && s.bips == 3 && !out.ear && out.lvl_l == -200 && out.lvl_r == -100);
+    duoctl_event("SYNC BIPS 0");
+    tick(true, A, true);
+    CHECK(!duoctl_ear(true) && !duoctl_ear(true));  /* un réveil sonne */
+    tick(false, A, false);
+    CHECK(!duoctl_ear(true));                       /* plus d'enceinte */
+    tick(true, A, false);
+    CHECK(duoctl_event("SYNC REGLE 187 -62 0 1"));
+    tick(true, A, false);
 
     /* --- Demandes refusées : dites, sans rien changer */
     {
         static const struct { const char *msg, *err; } bad[] = {
-            {"SYNC", "ARG"}, {"SYNC BIPS", "ARG"}, {"SYNC BIPS 31", "ARG"}, {"SYNC BIPS -1", "ARG"}, {"SYNC BIPS 3 4", "ARG"},
+            {"SYNC", "ARG"}, {"SYNC BIPS", "ARG"}, {"SYNC BIPS 31", "ARG"}, {"SYNC BIPS -1", "ARG"}, {"SYNC BIPS 3 4", "ARG"}, {"SYNC BIPS 3 1 0", "ARG"}, {"SYNC BIPS 3 0 -901", "ARG"}, {"SYNC BIPS 3 -1 -1 0", "ARG"},
+            {"SYNC ESSAI", "ARG"}, {"SYNC ESSAI 31", "ARG"}, {"SYNC ESSAI 2 -100 -100", "ARG"},
             {"SYNC BIPS x", "ARG"}, {"SYNC BIPS 3x", "ARG"}, {"SYNC REGLE 100 0", "ARG"}, {"SYNC REGLE 1001 0 0 1", "ARG"},
-            {"SYNC REGLE -1 0 0 1", "ARG"}, {"SYNC REGLE 100 5 0 1", "ARG"}, {"SYNC REGLE 100 0 -201 1", "ARG"},
+            {"SYNC REGLE -1 0 0 1", "ARG"}, {"SYNC REGLE 100 5 0 1", "ARG"}, {"SYNC REGLE 100 0 -251 1", "ARG"},
             {"SYNC REGLE 100 0 0", "ARG"}, {"SYNC REGLE 100 0 0 2", "ARG"}, {"SYNC REGLE 100 0 0 1 1", "ARG"}, {"SYNC MODE 4", "ARG"}, {"SYNC MODE", "ARG"}, {"SYNC AUTRE 1", "ARG"},
             {"SYNC REGLE 99999999999999999999 0 0 1", "ARG"},
         };
@@ -226,12 +273,12 @@ int main(void)
     }
     /* un réveil sonne : pas de bips, et le poste sonne à plein volume */
     tick(true, A, true);
-    CHECK(out.local == 0 && out.remote == 0 + 0 && !out.muted);
+    CHECK(out.local == 62 && out.ringing && !out.muted);
     n_sent = 0;
     duoctl_event("SYNC BIPS 2");
     CHECK(!strcmp(sent[0], "SYNC ERR REVEIL") && out.bips_asked == 0);
     tick(true, A, false);
-    CHECK(out.local == 62);
+    CHECK(out.local == 62 && !out.ringing);
     /* poste en veille : son ampli est coupé, il ne jouerait pas ses bips ; refusés, et arrêtés s'ils étaient en cours */
     awake = false;
     tick(true, A, false);
@@ -267,7 +314,7 @@ int main(void)
     tick(true, A, false);
     tick(false, A, false);
     CHECK(out.bips_asked == 0 && !s.speaker && s.profile && out.delay == 0 && out.local == 0 && out.remote == 0 && !out.muted);
-    CHECK(!strcmp(last(), "SYNC ETAT 0 1 185 -62 0 1"));
+    CHECK(!strcmp(last(), "SYNC ETAT 0 1 185 -62 0 1 0 0"));
     n_sent = 0;
     duoctl_event("SYNC BIPS 2");
     CHECK(!strcmp(sent[0], "SYNC ERR ENCEINTE"));
@@ -278,7 +325,7 @@ int main(void)
 
     /* --- Une autre enceinte : réglages d'origine ; la première revient : les siens */
     tick(true, B, false);
-    CHECK(s.delay_ms == 350 && s.vol_local == 0 && !s.measured && out.delay == 350);
+    CHECK(s.delay_ms == 350 && s.vol_local == DUOCTL_LOCAL_DEFAULT && !s.measured && out.delay == 350);
     duoctl_event("SYNC REGLE 410 0 -80 1");
     tick(true, B, false);
     CHECK(out.delay == 410 && out.remote == 80 && spkprof_count() == 2);
@@ -307,7 +354,7 @@ int main(void)
     CHECK(n_sent == 0);
     link_full = false;
     tick(true, A, false);
-    CHECK(n_sent == 1 && !strcmp(last(), "SYNC ETAT 1 1 250 -62 0 0"));
+    CHECK(n_sent == 1 && !strcmp(last(), "SYNC ETAT 1 1 250 -62 0 0 0 0"));
 
     /* --- Liaison perdue puis revenue : le module doit redemander, la radio ne parle pas dans le vide */
     duoctl_event("SYNC BIPS 2");
@@ -320,7 +367,7 @@ int main(void)
     CHECK(n_sent == 0);
     duoctl_event("SYNC ?");
     tick(true, A, false);
-    CHECK(n_sent == 1 && !strcmp(last(), "SYNC ETAT 1 1 260 -62 0 0"));
+    CHECK(n_sent == 1 && !strcmp(last(), "SYNC ETAT 1 1 260 -62 0 0 0 0"));
 
     /* --- Adresse illisible : comme sans enceinte gardée, rien ne déborde */
     tick(true, "pas une adresse", false);

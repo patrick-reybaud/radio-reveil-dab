@@ -219,11 +219,16 @@ fi
 # ---- Poste et enceinte (synchro.c), réglés par la page
 [ -n "$SANS_EXT" ] && { X="$A"; K=""; } || { X="$S"; K="-k"; }
 sync() { attendu "$1" "$2" "$3" -- $K -H "$T" --data "$4" "$X/synchro"; }
-sync 200 '{"phase":1,"mode":0,"retard":350,"poste":0,"enceinte":0,"mesure":false,"propre":127}' "enceinte : l'état de la radio" "ETAT"
+sync 200 '{"phase":1,"mode":0,"retard":350,"poste":0,"enceinte":0,"mesure":false,"propre":127,"np":0,"ne":0}' "enceinte : l'état de la radio" "ETAT"
 sync 200 '"phase":2' "enceinte : bips lancés, et pas confondus avec un état qui arrivait" "BIPS 5"
+sync 200 '"np":-200,"ne":-100' "enceinte : bips de mesure, chaque côté à son niveau" "BIPS 6 -200 -100"
 sync 200 '"phase":1' "enceinte : bips arrêtés" "BIPS 0"
+sync 200 '"phase":2' "enceinte : bips d'essai à l'oreille" "ESSAI 30"
+sync 200 '"phase":1' "enceinte : bips d'essai arrêtés" "BIPS 0"
+sync 200 '"np":1,"ne":1' "enceinte : radio d'avant la 0.18.2, qui ne dit pas ses niveaux" "BIPS 27"
+sync 200 '"phase":1' "enceinte : ces bips arrêtés" "BIPS 0"
 sync 200 '"retard":265,"poste":0,"enceinte":-10,"mesure":true' "enceinte : réglage mesuré" "REGLE 263 0 -10 1"
-sync 200 '"retard":270,"poste":-200,"enceinte":0,"mesure":false' "enceinte : réglage à la main" "REGLE 270 -200 0 0"
+sync 200 '"retard":270,"poste":-250,"enceinte":0,"mesure":false' "enceinte : réglage à la main" "REGLE 270 -250 0 0"
 sync 200 '"mode":3' "enceinte : mode" "MODE 3"
 sync 200 "Noté" "enceinte : bilan d'une mesure" "BILAN bon retard=263.4 ecart=-4 cycles=6"
 sleep 1
@@ -231,7 +236,7 @@ grep -q "synchro: mesure au micro : bon retard=263.4 ecart=-4 cycles=6" "$C" && 
 sync 409 "en veille" "enceinte : poste en veille, refusé avec la raison" "BIPS 28"
 sync 409 "pas à 48 kHz" "enceinte : refus de la radio, avec sa cause" "BIPS 29"
 sync 200 '"mode":3' "enceinte : un refus ne gêne pas la demande suivante" "ETAT"
-for d in "" "BIPS" "BIPS 31" "BIPS -1" "BIPS 5 5" "MODE 4" "REGLE 100 0 0" "REGLE 1001 0 0 1" "REGLE 100 5 0 1" "REGLE 100 0 -201 1" "REGLE 100 0 0 2" \
+for d in "" "BIPS" "BIPS 31" "BIPS -1" "BIPS 5 5" "MODE 4" "REGLE 100 0 0" "REGLE 1001 0 0 1" "REGLE 100 5 0 1" "REGLE 100 0 -251 1" "BIPS 5 1 0" "BIPS 5 0 -901" "BIPS 5 -1 -1 -1" "BIPS 0 -10 -10" "ESSAI" "ESSAI 31" "ESSAI 2 -10 -10" "REGLE 100 0 0 2" \
     "HELLO" "BIPS 5; UPDATE OFF" "BILAN" "ETAT et une demande bien trop longue" "BILAN $(printf '%0200d' 0)"; do
     sync 400 "incomprise" "enceinte : « $d » refusé" "$d"
 done
@@ -241,7 +246,7 @@ sync 409 "Aucune enceinte" "enceinte détachée : pas de bips" "BIPS 5"
 sync 200 '"phase":0' "enceinte détachée : l'état le dit" "ETAT"
 sleep 3      # les états que la radio envoie d'elle-même sont arrivés : après, elle se tait vraiment
 curl -s -m 20 -H "$H" -H "$T" --data "radio-muette-1" "$A/rpkey" > /dev/null
-sync 409 "il faut la version 0.18.0" "radio d'avant : la page dit ce qu'il faut" "ETAT"
+sync 409 "il faut la version 0.18.2" "radio d'avant : la page dit ce qu'il faut" "ETAT"
 curl -s -m 20 -H "$H" -H "$T" --data "radio-revient-1" "$A/rpkey" > /dev/null
 curl -s -m 20 -H "$H" -H "$T" -X POST "$A/rpkey" > /dev/null
 

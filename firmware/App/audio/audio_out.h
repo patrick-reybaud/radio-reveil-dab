@@ -59,15 +59,24 @@ void audio_out_mute_internal(bool mute);
  * pour tomber avec celui de l'enceinte, et en stéréo chacun ne joue que sa voie. Les sonneries
  * suivent ; le son des touches n'est pas retardé. DUO_OFF et 0 : comme sans enceinte. */
 void audio_out_duo(duo_mode_t mode, uint16_t delay_ms);
-/* Volume propre à chaque côté quand une enceinte joue : dixièmes de dB retirés au volume d'écoute, de 0
- * à 200, pour le haut-parleur du poste et pour l'enceinte. 0 et 0 : comme sans enceinte. */
-void audio_out_duo_volumes(uint8_t local_tenths, uint8_t remote_tenths);
+/* Équilibre des deux quand une enceinte joue avec le poste : de combien le poste doit rester en dessous
+ * d'elle, ou elle en dessous de lui, en dixièmes de dB (0 à AUDIO_DUO_MAX).
+ *
+ * Une petite enceinte est bien moins forte que le poste pour le même signal. Retirer simplement ces
+ * décibels au poste la laisserait aussi faible qu'avant, et baisserait tout le reste : c'est donc elle qui
+ * monte aux volumes bas, et le poste qui baisse aux volumes hauts. À 100, elle joue à son maximum ; de l'un
+ * à l'autre bout de la molette, l'écart entre les deux reste le même.
+ * `ringing` : un réveil sonne, le poste joue à son volume entier. 0 et 0 : comme sans enceinte. */
+#define AUDIO_DUO_MAX 250
+void audio_out_duo_volumes(uint8_t local_tenths, uint8_t remote_tenths, bool ringing);
 /* Bips de mesure (bips.h) : `cycles` cycles de 4 s, après une seconde de silence qui laisse l'ampli du
  * poste démarrer ; 0 les arrête. Pendant ce temps le programme se tait des deux côtés, et le poste joue
- * les siens même coupé (audio_out_mute_internal) ou sous le seuil de l'ampli. `volume` (0..100, même courbe
- * que audio_out_volume) est celui des bips, des deux côtés, où que soit celui de l'écoute ; sans le retard
- * ni les volumes par côté. false : refusé, la sortie n'est pas à 48 kHz. */
-bool audio_out_bips(uint8_t cycles, uint8_t volume);
+ * les siens même coupé (audio_out_mute_internal) ou sous le seuil de l'ampli. Chaque côté a son niveau, en
+ * dixièmes de dB sous le plein niveau (0 à -900), où que soit le volume de l'écoute. `ear` : bips d'essai à
+ * l'oreille, que le poste joue avec son retard, comme le programme ; sinon bips de mesure, sans ce retard.
+ * false : refusé, la sortie n'est pas à 48 kHz. */
+bool audio_out_bips(uint8_t cycles, int16_t local_tenths, int16_t remote_tenths, bool ear);
+void audio_out_bips_level(int16_t local_tenths, int16_t remote_tenths);     /* change ceux qui jouent */
 uint8_t audio_out_bips_left(void);      /* cycles encore à jouer, celui en cours compris */
 
 /* Égaliseur du haut-parleur du poste (eq.h) : préréglage, graves, aigus, compensation à bas volume.

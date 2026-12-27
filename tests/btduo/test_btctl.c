@@ -74,8 +74,9 @@ void telctl_link(bool up) { (void)up; }
 
 /* le reste de ce que demande duoctl.c, à qui btctl.c confie la décision : volumes par côté, bips,
  * profils gardés (aucun ici), heure */
-void audio_out_duo_volumes(uint8_t l, uint8_t r) { (void)l, (void)r; }
-bool audio_out_bips(uint8_t cycles, uint8_t volume) { (void)cycles, (void)volume; return true; }
+void audio_out_duo_volumes(uint8_t l, uint8_t r, bool ringing) { (void)l, (void)r, (void)ringing; }
+void audio_out_bips_level(int16_t l, int16_t r) { (void)l, (void)r; }
+bool audio_out_bips(uint8_t cycles, int16_t l, int16_t r, bool ear) { (void)cycles, (void)l, (void)r, (void)ear; return true; }
 static bool tap_full;
 void audio_out_tap_full(bool full) { tap_full = full; }
 uint8_t audio_out_bips_left(void) { return 0; }

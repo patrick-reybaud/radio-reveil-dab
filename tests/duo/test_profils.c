@@ -95,8 +95,8 @@ int main(void)
         const spkprof_t *p = spkprof_find(a, false);
         CHECK(p && p->delay == 80 && p->vol_remote == 12 && p->measured == 0);
     }
-    /* volumes hors bornes : ramenés à -20 dB */
-    spkprof_put(a, 80, 255, 201, false);
+    /* volumes hors bornes : ramenés à -25 dB */
+    spkprof_put(a, 80, 255, 251, false);
     CHECK(spkprof_find(a, false)->vol_local == SPKPROF_VOL_MAX && spkprof_find(a, false)->vol_remote == SPKPROF_VOL_MAX);
 
     /* --- Huit enceintes, puis une neuvième : celle qui a servi il y a le plus longtemps laisse la place */

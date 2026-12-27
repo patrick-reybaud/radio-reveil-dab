@@ -157,17 +157,20 @@ static void tel_message(const char *a)
 
 /* Poste et enceinte (duoctl.c de la radio) : son état après chaque demande. L'enceinte se détache et
  * revient avec les clés « enceinte-absente » et « enceinte-revient ». */
-static struct { int phase, mode, retard, poste, enceinte, mesure; } duo = {1, 0, 350, 0, 0, 0};
+static struct { int phase, mode, retard, poste, enceinte, mesure, np, ne; } duo = {1, 0, 350, 0, 0, 0, 0, 0};
 
 static void duo_state(void)
 {
-    answer("SYNC ETAT %d %d %d %d %d %d", duo.phase, duo.mode, duo.retard, duo.poste, duo.enceinte, duo.mesure);
+    if (duo.np > 0)         /* radio d'avant la version 0.18.2 : elle ne dit pas les niveaux des bips */
+        answer("SYNC ETAT %d %d %d %d %d %d", duo.phase, duo.mode, duo.retard, duo.poste, duo.enceinte, duo.mesure);
+    else
+        answer("SYNC ETAT %d %d %d %d %d %d %d %d", duo.phase, duo.mode, duo.retard, duo.poste, duo.enceinte, duo.mesure, duo.np, duo.ne);
 }
 
 static void duo_message(const char *a)
 {
-    int n;
-    if (sscanf(a, "BIPS %d", &n) == 1) {
+    int n, np = -125, ne = -125;
+    if (sscanf(a, "BIPS %d %d %d", &n, &np, &ne) >= 1 || sscanf(a, "ESSAI %d", &n) == 1) {
         if (n && !duo.phase) {
             answer("SYNC ERR ENCEINTE");
         } else if (n == 28) {
@@ -178,6 +181,8 @@ static void duo_message(const char *a)
             duo_state();                    /* un changement annoncé juste avant : pas la réponse aux bips */
             vTaskDelay(pdMS_TO_TICKS(60));
             duo.phase = duo.phase ? n ? 2 : 1 : 0;
+            duo.np = n == 27 ? 1 : n ? np : 0;
+            duo.ne = n ? ne : 0;
         }
     } else if (sscanf(a, "REGLE %d %d %d %d", &duo.retard, &duo.poste, &duo.enceinte, &duo.mesure) == 4) {
         duo.retard = (duo.retard + 2) / 5 * 5;

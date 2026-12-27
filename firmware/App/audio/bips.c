@@ -10,6 +10,7 @@
 #define BIPS_BIG
 #endif
 static int16_t sweep_up[BIPS_SWEEP] BIPS_BIG, sweep_down[BIPS_SWEEP] BIPS_BIG, noise[BIPS_NOISE] BIPS_BIG;
+static int16_t hold[BIPS_HOLD_PERIOD] BIPS_BIG;
 static bool ready;
 
 /* Balayage linéaire en fréquence de f0 à f1, sous une fenêtre de Hann */
@@ -82,10 +83,17 @@ void bips_init(void)
     make_sweep(sweep_up, BIPS_SWEEP_LOW, BIPS_SWEEP_HIGH);
     make_sweep(sweep_down, BIPS_SWEEP_HIGH, BIPS_SWEEP_LOW);
     make_noise();
+    for (uint32_t i = 0; i < BIPS_HOLD_PERIOD; i++)
+        hold[i] = (int16_t)lrint(BIPS_HOLD_PEAK * sin(2.0 * 3.14159265358979323846 * i / BIPS_HOLD_PERIOD));
     ready = true;
 }
 
-void bips_render(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n)
+int16_t bips_hold(uint32_t pos)
+{
+    return hold[pos % BIPS_HOLD_PERIOD];        /* tant que les tables ne sont pas faites : zéro */
+}
+
+void bips_render(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n, bool ear)
 {
     if (!ready) {               /* tables pas encore faites : du silence, jamais n'importe quoi */
         memset(local, 0, n * sizeof local[0]);
@@ -95,13 +103,23 @@ void bips_render(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n)
     for (uint32_t i = 0; i < n; i++) {
         uint32_t p = (pos + i) % BIPS_CYCLE;
         int16_t l = 0, r = 0;
-        if (p < BIPS_SWEEP) {
+        if (ear) {
+            uint32_t s = p % BIPS_EAR_STEP;
+            if (p < BIPS_EAR_SWEEPS * BIPS_EAR_STEP) {
+                if (s < BIPS_SWEEP)
+                    l = r = sweep_up[s];
+            } else if (p >= BIPS_EAR_LOCAL && p < BIPS_EAR_LOCAL + BIPS_NOISE) {
+                l = noise[p - BIPS_EAR_LOCAL];
+            } else if (p >= BIPS_EAR_REMOTE && p < BIPS_EAR_REMOTE + BIPS_NOISE) {
+                r = noise[p - BIPS_EAR_REMOTE];
+            }
+        } else if (p < BIPS_SWEEP) {
             l = sweep_up[p];
             r = sweep_down[p];
         } else if (p >= BIPS_NOISE_LOCAL && p < BIPS_NOISE_LOCAL + BIPS_NOISE) {
             l = noise[p - BIPS_NOISE_LOCAL];
         } else if (p >= BIPS_NOISE_REMOTE && p < BIPS_NOISE_REMOTE + BIPS_NOISE) {
-            r = noise[p - BIPS_NOISE_REMOTE];
+            r = noise[BIPS_NOISE - 1u - (p - BIPS_NOISE_REMOTE)];
         }
         local[i] = l;
         remote[i] = r;
