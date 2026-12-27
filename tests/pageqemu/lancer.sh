@@ -196,9 +196,21 @@ for debut in (b"\x16", b"\x16\x03\x01\x02\x00\x01", b"\x16\x03\x01\x00\x05abcde"
 s = socket.create_connection(("127.0.0.1", port)); s.sendall(b"\x16\x03\x01")     # commence et se tait
 d = page("http")
 print("   derrière un échange commencé et muet : %.1f s" % d)
+# échange mené jusqu'au bout, puis rien : la connexion que Chrome ouvre d'avance
+c = ssl._create_unverified_context()
+avance = c.wrap_socket(socket.create_connection(("127.0.0.1", port)))
+time.sleep(1)
+e = page("http")
+print("   derrière une connexion chiffrée ouverte d'avance et muette : %.1f s" % e)
+avance.settimeout(5)
+try:
+    reste = avance.recv(100)
+except OSError as x:
+    reste = b""
+print("   ce que reçoit cette connexion : %r" % reste[:40])
 for _ in range(12):
     page("https")
-sys.exit(0 if d < 12 else 1)
+sys.exit(0 if d < 12 and e < 3 and not reste else 1)
 PY
     [ "$(empreinte)" = "$EMP" ] && [ -n "$EMP" ] && echo "BON    HTTPS : toujours le même certificat" || { echo "ÉCHEC  HTTPS : le certificat a changé"; fails=$((fails + 1)); }
     grep "https: connexion chiffrée" "$C" | tail -1

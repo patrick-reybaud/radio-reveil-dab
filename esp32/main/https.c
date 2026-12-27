@@ -1,6 +1,7 @@
 #include "https.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -9,6 +10,8 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/inet.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/net_sockets.h"
@@ -25,6 +28,10 @@ static const char *TAG = "https";
 #define NVS_SPACE "https"
 #define TLS_FIRST_BYTE 0x16          /* « handshake » : aucune demande HTTP ne commence ainsi */
 #define HANDSHAKE_MS 6000            /* le serveur ne traite qu'une demande à la fois : un client muet ne le tient pas longtemps */
+/* Chrome ouvre d'avance des connexions, et mène pour elles l'échange jusqu'au bout : la demande vient plus
+ * tard, ou jamais. Passé ce délai, la connexion est refermée sans un mot, et le navigateur en ouvre une autre. */
+#define FIRST_REQUEST_MS 2000
+#define READ_MS 10000                /* ensuite : comme recv_wait_timeout, pour les dépôts de fichiers */
 #define KEY_MAX 200
 #define CERT_MAX 1024
 
@@ -271,7 +278,6 @@ static bool tls_open(httpd_handle_t hd, int fd)
             r = mbedtls_ssl_handshake(&t->ssl);
         while ((r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) &&
                esp_timer_get_time() - t0 < HANDSHAKE_MS * 1000);
-        set_timeouts(fd, 10000);
     }
     if (r) {
         /* Attendu à la première visite : le navigateur ferme la connexion pour afficher son avertissement */
@@ -279,7 +285,15 @@ static bool tls_open(httpd_handle_t hd, int fd)
         tls_free(t);
         return false;
     }
-    ESP_LOGI(TAG, "connexion chiffrée en %d ms (%s)", (int)((esp_timer_get_time() - t0) / 1000), mbedtls_ssl_get_ciphersuite(&t->ssl));
+    /* La première, puis seulement quand la marge de pile baisse : les traces du module tournent en rond,
+     * et un navigateur ouvre beaucoup de connexions */
+    static unsigned low = UINT_MAX;
+    unsigned margin = (unsigned)uxTaskGetStackHighWaterMark(NULL);
+    if (margin < low) {
+        low = margin;
+        ESP_LOGI(TAG, "connexion chiffrée en %d ms (%s), pile du serveur : %u octets de marge",
+                 (int)((esp_timer_get_time() - t0) / 1000), mbedtls_ssl_get_ciphersuite(&t->ssl), margin);
+    }
     httpd_sess_set_transport_ctx(hd, fd, t, tls_free);
     httpd_sess_set_recv_override(hd, fd, tls_recv);
     httpd_sess_set_send_override(hd, fd, tls_send);
@@ -301,8 +315,14 @@ static int first_recv(httpd_handle_t hd, int fd, char *buf, size_t n, int flags)
     int r = recv(fd, &b, 1, MSG_PEEK);
     if (r <= 0)
         return r == 0 ? 0 : again() ? HTTPD_SOCK_ERR_TIMEOUT : HTTPD_SOCK_ERR_FAIL;
-    if (b == TLS_FIRST_BYTE)
-        return tls_open(hd, fd) ? tls_recv(hd, fd, buf, n, flags) : HTTPD_SOCK_ERR_FAIL;
+    if (b == TLS_FIRST_BYTE) {
+        if (!tls_open(hd, fd))
+            return HTTPD_SOCK_ERR_FAIL;
+        set_timeouts(fd, FIRST_REQUEST_MS);
+        r = tls_recv(hd, fd, buf, n, flags);
+        set_timeouts(fd, READ_MS);
+        return r == HTTPD_SOCK_ERR_TIMEOUT ? 0 : r;     /* 0 : refermée, sans la réponse 408 du serveur */
+    }
     httpd_sess_set_recv_override(hd, fd, plain_recv);
     return plain_recv(hd, fd, buf, n, flags);
 }
