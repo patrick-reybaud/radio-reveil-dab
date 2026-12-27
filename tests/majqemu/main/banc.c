@@ -94,6 +94,7 @@ static SemaphoreHandle_t have_ip;
 static bool updating;
 bool bt_started(void) { return false; }
 bool bt_is_on(void) { return false; }
+int bt_speaker_volume(void) { return -1; }      /* (synchro.c, module 0.17.1) pas d'enceinte dans ce banc */
 uint32_t replay_net_hold_left(void) { return 0; }
 const char *board_codec_state(void) { return ""; }
 const char *net_ip(void) { return ip; }
