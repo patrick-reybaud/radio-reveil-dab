@@ -69,7 +69,7 @@
 #define DUOCTL_MIC_SETTLE_MS 3000u      /* après la connexion : le temps que l'avance du module et celle de l'enceinte se posent */
 #define DUOCTL_MIC_TRIES 2              /* à la connexion : un essai, et un second, écoute longue, s'il n'a rien trouvé */
 #define DUOCTL_MIC_TRIES_ASKED 5        /* demandée à l'écran : jusqu'à deux mesures d'accord */
-#define DUOCTL_MIC_AGREE_MS 3           /* « d'accord » : à 3 ms près */
+#define DUOCTL_MIC_AGREE_MS 8           /* « d'accord » : à 8 ms près, bien en dessous de ce que l'oreille sépare */
 #define DUOCTL_MIC_LOCAL (-300)         /* niveau d'origine du bip du poste, dixièmes de dB */
 #define DUOCTL_MIC_REMOTE (-200)        /* et de celui d'une enceinte jamais mesurée */
 

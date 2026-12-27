@@ -3,155 +3,164 @@
 #include <math.h>
 #include <string.h>
 
-#define N 4096u                         /* taille des transformées de Fourier */
-#define M (ECOUTE_FE * 80u / 1000u)     /* un balayage : 80 ms (BIPS_SWEEP à 48 kHz) */
-#define PAS (N - M)                     /* corrélations justes par transformée */
+/* Le calcul se fait sur une version réduite du son : la bande des balayages (1000 à 5000 Hz) ramenée autour
+ * de zéro, en nombres complexes, à 4000 échantillons par seconde au lieu de 16000. Elle garde tout ce qu'il
+ * faut pour reconnaître un balayage et le situer, et le calcul y est cent fois plus court qu'avec les
+ * transformées de Fourier de la version 0.18.0 du module : celles-ci prenaient deux secondes par micro, en
+ * mémoire externe, et privaient pendant ce temps le Bluetooth de l'accès à cette mémoire (son de l'enceinte
+ * haché, retard qui bouge sous la mesure : journal du poste du 27/12/2026). Ici, chaque étape lit le son dans
+ * l'ordre, ce que le cache de la mémoire externe sert sans peine. */
+#define M16 (ECOUTE_FE * 80u / 1000u)   /* un balayage à 16 kHz : 80 ms (BIPS_SWEEP à 48 kHz) */
+#define D 4u                            /* un échantillon réduit pour quatre */
+#define FB (ECOUTE_FE / D)              /* 4000 par seconde */
+#define NT 63u                          /* filtre passe-bas avant réduction */
+#define PRE ((NT - 1u) / 2u / D)        /* le filtre fait commencer le modèle un peu avant le balayage */
+#define MT ((M16 + NT - 1u) / D + 1u)   /* longueur du modèle réduit, avec ce qui déborde du filtre */
 #define F_BAS 1000.0f                   /* BIPS_SWEEP_LOW, BIPS_SWEEP_HIGH */
 #define F_HAUT 5000.0f
+#define F_MIL 3000.0f                   /* milieu de la bande, ramené à zéro ; 3000 / 16000 = 3 / 16 */
+#define FC 2000.0f                      /* demi-largeur de la bande gardée */
 #define PI 3.14159265358979f
-/* Ressemblance en dessous de laquelle ce n'est pas un bip. Sur 300 écoutes sans enceinte, le bruit et le
- * programme n'ont jamais dépassé 0,19 (tests/micro) ; un bip dix fois moins fort que le bruit reçu avec lui
- * donne encore 0,3. */
+/* Ressemblance en dessous de laquelle ce n'est pas un bip (réglée sur tests/micro : le bruit et le programme
+ * seuls restent en dessous ; un bip plus faible que le bruit reçu avec lui la dépasse encore) */
 #define SEUIL 0.30f
-#define RECUL (ECOUTE_FE * 8u / 1000u)  /* le son direct peut précéder de 8 ms un écho plus fort */
+#define POSTE_MAX_MS 600u               /* le bip du poste arrive dans les premières centaines de ms de l'écoute */
+#define RECUL (FB * 8u / 1000u)         /* le son direct peut précéder de 8 ms un écho plus fort */
 #define RECUL_PART 0.6f
-#define TRANCHE (ECOUTE_FE * 20u / 1000u)   /* le bruit de fond se lit par tranches de 20 ms */
+#define TRANCHE (FB * 20u / 1000u)      /* le bruit de fond se lit par tranches de 20 ms */
 #define PLEIN 32000                     /* à partir de là, le micro sature */
 #define SATURES 8
 
-_Static_assert((N & (N - 1u)) == 0 && M < N / 2u, "transformée : puissance de 2, plus de deux balayages");
+typedef struct {
+    float re, im;
+} cplx;
 
-/* Transformée de Fourier sur place : N nombres complexes, partie réelle puis imaginaire. `tw` : cosinus
- * puis sinus de 2πk/N, pour k de 0 à N/2. */
-static void fourier(float *z, const float *tw)
+/* Filtre passe-bas de demi-largeur FC à 16 kHz (sinus cardinal sous fenêtre de Hann), gain 1 en continu */
+static void filtre(float *fir)
 {
-    for (uint32_t i = 1, j = 0; i < N; i++) {
-        uint32_t bit = N >> 1;
-        for (; j & bit; bit >>= 1)
-            j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            float a = z[2 * i], b = z[2 * i + 1];
-            z[2 * i] = z[2 * j];
-            z[2 * i + 1] = z[2 * j + 1];
-            z[2 * j] = a;
-            z[2 * j + 1] = b;
-        }
+    float s = 0;
+    for (uint32_t t = 0; t < NT; t++) {
+        float m = (float)t - (float)(NT - 1u) / 2.0f, x = 2.0f * PI * FC * m / ECOUTE_FE;
+        float sinc = m == 0 ? 1.0f : sinf(x) / x;
+        fir[t] = sinc * (0.5f - 0.5f * cosf(2.0f * PI * (float)t / (float)(NT - 1u)));
+        s += fir[t];
     }
-    for (uint32_t len = 2; len <= N; len <<= 1) {
-        uint32_t half = len >> 1, step = N / len;
-        for (uint32_t i = 0; i < N; i += len) {
-            for (uint32_t k = 0; k < half; k++) {
-                float c = tw[k * step], s = -tw[N / 2 + k * step];
-                float *u = &z[2 * (i + k)], *v = &z[2 * (i + k + half)];
-                float re = v[0] * c - v[1] * s, im = v[0] * s + v[1] * c;
-                v[0] = u[0] - re;
-                v[1] = u[1] - im;
-                u[0] += re;
-                u[1] += im;
-            }
+    for (uint32_t t = 0; t < NT; t++)
+        fir[t] /= s;
+}
+
+/* Son réduit : y[m] = somme sur t de fir[t] · x[4m + t] · e^(−2πi·3000·(4m + t)/16000). `x(i)` lit l'échantillon i
+ * (0 au-delà de `n`), `n_out` sorties à partir de m = `m0` (négatif : le filtre déborde avant le début). */
+typedef float (*lecture_t)(const void *src, int32_t i, size_t n);
+
+static float lit_son(const void *src, int32_t i, size_t n)
+{
+    return i >= 0 && (size_t)i < n ? (float)((const int16_t *)src)[i] : 0.0f;
+}
+
+static float lit_bip(const void *src, int32_t i, size_t n)
+{
+    return i >= 0 && (size_t)i < n ? ((const float *)src)[i] : 0.0f;
+}
+
+static void reduit(cplx *y, int32_t m0, size_t n_out, const void *src, size_t n, lecture_t lit, const float *fir, const cplx *rot)
+{
+    for (size_t k = 0; k < n_out; k++) {
+        int32_t base = 4 * (m0 + (int32_t)k);
+        float re = 0, im = 0;
+        for (uint32_t t = 0; t < NT; t++) {
+            int32_t i = base + (int32_t)t;
+            float v = lit(src, i, n) * fir[t];
+            const cplx *r = &rot[(uint32_t)i & 15u];
+            re += v * r->re;
+            im += v * r->im;
         }
+        y[k].re = re;
+        y[k].im = im;
     }
 }
 
-/* Modèle d'un balayage, tel que la radio le joue (bips.c, make_sweep) : fréquence qui va de `fa` à `fb`
- * sous une fenêtre de Hann. Complexe : la corrélation donne alors sa force quelle que soit la phase du son
- * reçu. Rendu transformé, prêt à multiplier ; retourne la somme des carrés de la fenêtre. */
-static float modele(float *h, const float *tw, float fa, float fb)
+/* Modèle d'un balayage, tel que la radio le joue (bips.c, make_sweep) : fréquence qui va de `fa` à `fb` sous
+ * une fenêtre de Hann, réduit comme le son. `tmp` : M16 nombres. Rend la somme des carrés du modèle. */
+static float modele(cplx *h, float *tmp, float fa, float fb, const float *fir, const cplx *rot)
 {
-    const float T = (float)M / ECOUTE_FE;
-    float w2 = 0;
-    memset(h, 0, 2u * N * sizeof h[0]);
-    for (uint32_t j = 0; j < M; j++) {
+    const float T = (float)M16 / ECOUTE_FE;
+    for (uint32_t j = 0; j < M16; j++) {
         float t = (float)j / ECOUTE_FE;
         float ph = 2.0f * PI * (fa * t + (fb - fa) * t * t / (2.0f * T));
-        float w = 0.5f - 0.5f * cosf(2.0f * PI * (float)j / (float)(M - 1u));
-        h[2 * j] = w * cosf(ph);
-        h[2 * j + 1] = w * sinf(ph);
-        w2 += w * w;
+        tmp[j] = (0.5f - 0.5f * cosf(2.0f * PI * (float)j / (float)(M16 - 1u))) * cosf(ph);
     }
-    fourier(h, tw);
-    return w2;
+    reduit(h, -(int32_t)PRE, MT, tmp, M16, lit_bip, fir, rot);
+    float e = 0;
+    for (uint32_t j = 0; j < MT; j++)
+        e += h[j].re * h[j].re + h[j].im * h[j].im;
+    return e;
 }
 
-/* Force de la corrélation du son `f` avec le modèle `h`, pour chaque position de `de` à `a` (exclu), dans
- * `env`. Par blocs : une transformée du son, le produit avec le modèle, une transformée de retour. */
-static void correle(float *env, const float *f, size_t n, const float *h, float *z, const float *tw, size_t de, size_t a)
+/* Force de la corrélation du son réduit avec le modèle, à la position k */
+static float force(const cplx *y, const cplx *h, size_t k)
 {
-    for (size_t s = de; s < a; s += PAS) {
-        size_t got = n - s < N ? n - s : N;
-        for (size_t i = 0; i < got; i++) {
-            z[2 * i] = f[s + i];
-            z[2 * i + 1] = 0;
-        }
-        memset(&z[2 * got], 0, 2u * (N - got) * sizeof z[0]);
-        fourier(z, tw);
-        /* conj(X)·H : sa transformée est la conjuguée de la corrélation, dont seule la force compte */
-        for (uint32_t k = 0; k < N; k++) {
-            float xr = z[2 * k], xi = -z[2 * k + 1], hr = h[2 * k], hi = h[2 * k + 1];
-            z[2 * k] = xr * hr - xi * hi;
-            z[2 * k + 1] = xr * hi + xi * hr;
-        }
-        fourier(z, tw);
-        size_t out = a - s < PAS ? a - s : PAS;
-        for (size_t i = 0; i < out; i++)
-            env[s + i] = sqrtf(z[2 * i] * z[2 * i] + z[2 * i + 1] * z[2 * i + 1]) / (float)N;
+    float re = 0, im = 0;
+    for (uint32_t j = 0; j < MT; j++) {
+        const cplx *a = &y[k + j], *b = &h[j];
+        re += a->re * b->re + a->im * b->im;    /* a · conj(b) */
+        im += a->im * b->re - a->re * b->im;
     }
+    return sqrtf(re * re + im * im);
 }
 
-/* Cellule du second ordre de Butterworth, passe-haut ou passe-bas, appliquée sur place */
-static void cellule(float *x, size_t n, float hz, bool haut)
+/* Position de `de` à `a` (exclu) où le son ressemble le plus au modèle, et cette ressemblance : la force de la
+ * corrélation rapportée à tout ce que le micro a reçu pendant le balayage (1 : le balayage seul). L'énergie
+ * glisse en double précision : exacte même quand un son très fort en précède un très faible. */
+static float cherche(const cplx *y, const cplx *h, float eh, size_t de, size_t a, size_t *ou, float *crete)
 {
-    const float w = 2.0f * PI * hz / ECOUTE_FE, c = cosf(w), alpha = sinf(w) / (2.0f * 0.70710678f), a0 = 1.0f + alpha;
-    const float b0 = (haut ? (1.0f + c) / 2.0f : (1.0f - c) / 2.0f) / a0, b1 = (haut ? -(1.0f + c) : (1.0f - c)) / a0;
-    const float a1 = -2.0f * c / a0, a2 = (1.0f - alpha) / a0;
-    float z1 = 0, z2 = 0;
-    for (size_t i = 0; i < n; i++) {
-        float y = b0 * x[i] + z1;
-        z1 = b1 * x[i] - a1 * y + z2;
-        z2 = b0 * x[i] - a2 * y;
-        x[i] = y;
-    }
-}
-
-static int64_t carre(float v)
-{
-    int32_t q = (int32_t)lrintf(v);
-    return (int64_t)q * q;
-}
-
-/* Position de `de` à `a` (exclu) où le son ressemble le plus au modèle, et cette ressemblance : la force
- * de la corrélation rapportée à tout ce que le micro a reçu pendant le balayage. Somme glissante en
- * entiers : exacte, même quand un son très fort en précède un très faible. */
-static float cherche(const float *env, const float *f, size_t de, size_t a, float w2, size_t *ou)
-{
-    int64_t e = 0;
+    double e = 0;
     float best = 0;
     *ou = de;
-    for (size_t i = de; i < de + M; i++)
-        e += carre(f[i]);
-    for (size_t i = de; i < a; i++) {
-        /* moins de deux pas de quantification en moyenne : rien que le souffle du convertisseur */
-        if (e > (int64_t)M * 4) {
-            float rho = env[i] / sqrtf((float)e * w2 / 2.0f);
+    *crete = 0;
+    for (size_t j = de; j < de + MT; j++)
+        e += (double)y[j].re * y[j].re + (double)y[j].im * y[j].im;
+    for (size_t k = de; k < a; k++) {
+        /* moins d'un pas de quantification en moyenne : rien que le souffle du convertisseur */
+        if (e > (double)MT * 0.25) {
+            float c = force(y, h, k), rho = c / sqrtf((float)e * eh);
             if (rho > best) {
                 best = rho;
-                *ou = i;
+                *ou = k;
+                *crete = c;
             }
         }
-        e += carre(f[i + M]) - carre(f[i]);     /* (l'appelant garde M échantillons après `a`) */
+        const cplx *in = &y[k + MT], *out = &y[k];      /* (l'appelant garde MT positions après `a`) */
+        e += (double)in->re * in->re + (double)in->im * in->im - (double)out->re * out->re - (double)out->im * out->im;
+        if (e < 0)
+            e = 0;
     }
     return best;
 }
 
 /* Le son direct, s'il précède de peu un écho plus fort que lui */
-static size_t direct(const float *env, size_t de, size_t pic)
+static size_t direct(const cplx *y, const cplx *h, size_t de, size_t pic, float fpic)
 {
     size_t a = pic > de + RECUL ? pic - RECUL : de;
-    for (size_t i = a + 1; i < pic; i++)
-        if (env[i] >= RECUL_PART * env[pic] && env[i] >= env[i - 1] && env[i] >= env[i + 1])
+    float prev = a > de ? force(y, h, a - 1) : 0, cur = force(y, h, a);
+    for (size_t i = a; i < pic; i++) {
+        float next = force(y, h, i + 1);
+        if (cur >= RECUL_PART * fpic && cur >= prev && cur >= next)
             return i;
+        prev = cur;
+        cur = next;
+    }
     return pic;
+}
+
+/* Position fine du maximum, entre deux échantillons réduits : parabole sur les trois forces autour */
+static float affine(const cplx *y, const cplx *h, size_t k, size_t lo, size_t hi)
+{
+    if (k <= lo || k + 1 >= hi)
+        return (float)k;
+    float a = force(y, h, k - 1), b = force(y, h, k), c = force(y, h, k + 1), den = a - 2.0f * b + c;
+    float d = den < 0 ? 0.5f * (a - c) / den : 0;
+    return (float)k + (d > 0.5f ? 0.5f : d < -0.5f ? -0.5f : d);
 }
 
 static int16_t dixiemes(float amplitude)
@@ -160,12 +169,14 @@ static int16_t dixiemes(float amplitude)
     return (int16_t)lrintf(db < -1200.0f ? -1200.0f : db > 0 ? 0 : db);
 }
 
-static int satures(const int16_t *son, size_t de)
+/* Échantillons au bord de la saturation pendant un balayage qui commence à `k` (position réduite) */
+static int satures(const int16_t *son, size_t n, size_t k)
 {
-    int k = 0;
-    for (size_t i = de; i < de + M; i++)
-        k += son[i] >= PLEIN || son[i] <= -PLEIN;
-    return k;
+    size_t de = D * (k + PRE), a = de + M16 < n ? de + M16 : n;
+    int c = 0;
+    for (size_t i = de; i < a; i++)
+        c += son[i] >= PLEIN || son[i] <= -PLEIN;
+    return c;
 }
 
 const char *ecoute_mot(ecoute_raison_t raison)
@@ -185,84 +196,86 @@ void ecoute_analyse(const int16_t *son, size_t n, unsigned min_ms, unsigned max_
             crete = v;
     }
     r->crete = dixiemes((float)crete);
-    if (min_ms < ECOUTE_ECART_MIN_MS)
-        min_ms = ECOUTE_ECART_MIN_MS;
-    const size_t ecart_min = (size_t)min_ms * ECOUTE_FE / 1000u;
     if (crete < 8) {
         r->raison = ECOUTE_MUET;
         return;
     }
-    /* trop courte pour tenir un bip, l'écart le plus court et l'autre bip */
-    if (n > ECOUTE_MAX_MS * ECOUTE_FE / 1000u || n < 2u * M + ecart_min + 1u) {
+    if (min_ms < ECOUTE_ECART_MIN_MS)
+        min_ms = ECOUTE_ECART_MIN_MS;
+    const size_t ecart = (size_t)min_ms * FB / 1000u, nb = n >= NT ? (n - NT) / D + 1u : 0;
+    /* trop courte pour tenir un bip, l'écart le plus court et l'autre bip, avec la marge des recherches */
+    if (n > ECOUTE_MAX_MS * ECOUTE_FE / 1000u || nb < 2u * MT + ecart + 4u) {
         r->raison = ECOUTE_POSTE;
         return;
     }
-    float *bloc = mem->prendre((2u * n + 5u * N) * sizeof(float));
-    if (!bloc) {
+    cplx *y = mem->prendre(nb * sizeof(cplx) + MT * sizeof(cplx) + M16 * sizeof(float) + NT * sizeof(float));
+    if (!y) {
         r->raison = ECOUTE_MEMOIRE;
         return;
     }
-    float *f = bloc, *env = f + n, *z = env + n, *h = z + 2u * N, *tw = h + 2u * N;
-    for (uint32_t k = 0; k < N / 2u; k++) {
-        tw[k] = cosf(2.0f * PI * (float)k / (float)N);
-        tw[N / 2u + k] = sinf(2.0f * PI * (float)k / (float)N);
+    cplx *h = y + nb, rot[16];
+    float *tmp = (float *)(h + MT), *fir = tmp + M16;
+    for (uint32_t i = 0; i < 16; i++) {
+        rot[i].re = cosf(2.0f * PI * F_MIL * (float)i / ECOUTE_FE);
+        rot[i].im = -sinf(2.0f * PI * F_MIL * (float)i / ECOUTE_FE);
     }
-    /* Le son, sans ce qui est hors de la bande des balayages : ronflements, souffle aigu, tension continue
-     * du micro. Ils ne gênent pas la corrélation, mais comptent dans « tout ce que le micro a reçu ». */
-    for (size_t i = 0; i < n; i++)
-        f[i] = son[i];
-    cellule(f, n, 700.0f, true);
-    cellule(f, n, 6000.0f, false);
+    filtre(fir);
+    reduit(y, 0, nb, son, n, lit_son, fir, rot);
+    const size_t fin = nb - MT - 2u;    /* dernière position qui laisse un balayage entier, et l'affinage */
 
     /* 1. Le bip du poste : assez tôt pour que celui de l'enceinte tienne encore dans l'écoute */
-    size_t fin_p = n - 2u * M - ecart_min + 1u, np, ne = 0;
-    float w2 = modele(h, tw, F_BAS, F_HAUT);
-    correle(env, f, n, h, z, tw, 0, fin_p);
-    float net_p = cherche(env, f, 0, fin_p, w2, &np);
-    np = direct(env, 0, np);
+    size_t fin_p = fin - ecart, np, ne = 0;
+    if (fin_p > POSTE_MAX_MS * FB / 1000u)
+        fin_p = POSTE_MAX_MS * FB / 1000u;
+    float eh = modele(h, tmp, F_BAS, F_HAUT, fir, rot), cp, ce;
+    float net_p = cherche(y, h, eh, 0, fin_p, &np, &cp);
+    np = direct(y, h, 0, np, cp);
+    float fp = affine(y, h, np, 0, fin);
     r->net_poste = (int16_t)lrintf(net_p * 1000.0f);
-    r->niv_poste = dixiemes(2.0f * env[np] / w2);
-    r->ms_poste = (uint16_t)(np * 1000u / ECOUTE_FE);
+    r->niv_poste = dixiemes(force(y, h, np) / eh);
+    r->ms_poste = (uint16_t)(np * 1000u / FB);
     if (net_p < SEUIL) {
         r->raison = ECOUTE_POSTE;
         goto fin;
     }
 
     /* 2. Celui de l'enceinte, là où il est attendu après lui */
-    size_t de = np + ecart_min, a = np + (size_t)max_ms * ECOUTE_FE / 1000u + 1u;
-    if (a > n - M)
-        a = n - M;              /* cherche() lit un balayage entier, et un échantillon de plus, après chaque position */
+    size_t de = np + ecart, a = np + (size_t)max_ms * FB / 1000u + 1u;
+    if (a > fin)
+        a = fin;
     if (a < de + 1u || max_ms < min_ms) {
         r->raison = ECOUTE_ENCEINTE;
         goto fin;
     }
-    /* bruit de fond : la tranche la plus calme de ce qui suit le bip du poste */
+    /* bruit de fond : la tranche la plus calme de ce qui suit le bip du poste ; le son réduit garde la moitié
+     * de la puissance de la bande, d'où le facteur 2 pour revenir à la valeur efficace du micro */
     float calme = -1.0f;
-    for (size_t s = np + M; s + TRANCHE <= a + M - 1u; s += TRANCHE) {
+    for (size_t s = np + MT; s + TRANCHE <= a + MT; s += TRANCHE) {
         float e = 0;
         for (size_t i = s; i < s + TRANCHE; i++)
-            e += f[i] * f[i];
+            e += y[i].re * y[i].re + y[i].im * y[i].im;
         if (calme < 0 || e < calme)
             calme = e;
     }
     if (calme >= 0)
-        r->fond = dixiemes(sqrtf(calme / (float)TRANCHE));
-    modele(h, tw, F_HAUT, F_BAS);
-    correle(env, f, n, h, z, tw, de, a);
-    float net_e = cherche(env, f, de, a, w2, &ne);
-    ne = direct(env, de, ne);
+        r->fond = dixiemes(sqrtf(2.0f * calme / (float)TRANCHE));
+    eh = modele(h, tmp, F_HAUT, F_BAS, fir, rot);
+    float net_e = cherche(y, h, eh, de, a, &ne, &ce);
+    ne = direct(y, h, de, ne, ce);
+    float fe = affine(y, h, ne, de, fin);
     r->net_enceinte = (int16_t)lrintf(net_e * 1000.0f);
-    r->niv_enceinte = dixiemes(2.0f * env[ne] / w2);
+    r->niv_enceinte = dixiemes(force(y, h, ne) / eh);
     if (net_e < SEUIL) {
         r->raison = ECOUTE_ENCEINTE;
         goto fin;
     }
-    r->retard = (int32_t)((ne - np) * 10000u / ECOUTE_FE);
+    /* (même modèle à la fréquence près, même filtre : ce qui décale l'un décale l'autre, l'écart reste juste) */
+    r->retard = (int32_t)lrintf((fe - fp) * 10000.0f / (float)FB);
 fin:
     /* (même quand un bip manque : saturé, c'est peut-être pour cela qu'il n'a pas été reconnu) */
-    if (r->net_poste && satures(son, np) > SATURES)
+    if (r->net_poste && satures(son, n, np) > SATURES)
         r->sature |= 1u;
-    if (r->net_enceinte && satures(son, ne) > SATURES)
+    if (r->net_enceinte && satures(son, n, ne) > SATURES)
         r->sature |= 2u;
-    mem->rendre(bloc);
+    mem->rendre(y);
 }

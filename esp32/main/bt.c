@@ -521,6 +521,12 @@ static void spkvol_answer(uint8_t ctype, uint8_t volume)
     spkvol_say();
 }
 
+void bt_speaker_gaps(uint32_t *silence, uint32_t *late)
+{
+    *silence = spk_silence;     /* (mots de 32 bits, écrits par la seule tâche Bluetooth) */
+    *late = spk_late;
+}
+
 int bt_speaker_volume(void)
 {
     return spk.state == SPK_STREAMING ? spkvol.level : BT_SPK_VOL_UNKNOWN;

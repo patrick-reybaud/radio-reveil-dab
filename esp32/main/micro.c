@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "bt.h"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "ecoute.h"
@@ -26,7 +27,8 @@ static const char *TAG = "micro";
 #define PIN_DIN GPIO_NUM_35
 
 #define MAX_N (ECOUTE_MAX_MS * ECOUTE_FE / 1000u)
-#define REVEIL_MS 300u          /* référence de tension, polarisation des micros : le temps de se poser */
+#define REVEIL_MS 500u          /* référence de tension, polarisation des micros : le temps de se poser (300 ms
+                                 * ne suffisaient pas à la première écoute : journal du 27/12/2026) */
 #define DUREE_MIN_MS 400u
 #define PAQUET 256u             /* trames lues à la fois */
 #define PILE 5120
@@ -43,6 +45,9 @@ static struct {
 static int16_t *rec;
 static volatile size_t rec_n;
 static volatile uint32_t trous;     /* paquets du bus I2S perdus pendant l'écoute (tâche en retard) */
+static uint8_t voie_ok;         /* voie qui a entendu les deux bips la dernière fois : 0 gauche, 1 droite */
+/* Son manqué vers l'enceinte (bt_speaker_gaps) au début de l'écoute, à sa fin, et à la fin du calcul */
+static uint32_t trou_s[3], trou_l[3];
 static volatile bool annule;    /* la radio n'a pas joué son bip, ou l'a coupé : rien à tirer de cette écoute */
 
 /* En mémoire externe seulement : l'interne manque déjà au Bluetooth et au Wi-Fi (memoire.h) */
@@ -101,6 +106,7 @@ static const char *enregistre(size_t n)
             left -= k;
         }
         trous = 0;
+        bt_speaker_gaps(&trou_s[0], &trou_l[0]);
         if (!err)
             link_event("MIC PRET");
         for (size_t at = 0; !err && at < n;) {
@@ -115,6 +121,7 @@ static const char *enregistre(size_t n)
             }
             at += k;
         }
+        bt_speaker_gaps(&trou_s[1], &trou_l[1]);
         board_codec_sleep();
         i2s_channel_disable(rx);
         if (!err && trous)
@@ -141,20 +148,28 @@ static void tache(void *arg)
         ESP_LOGW(TAG, "écoute impossible : %s", err);
         link_event(!rec ? "MIC ERR MEMOIRE 0 0 0 0" : trous ? "MIC ERR TROU 0 0 0 0" : "MIC ERR CODEC 0 0 0 0");
     } else {
-        /* la voie gauche (entrée 1) ; la droite (entrée 2) si elle n'y entend pas les deux bips */
+        /* La voie qui a entendu les deux bips la dernière fois (sur le poste du 27/12/2026 : la droite, entrée 2),
+         * puis l'autre si elle ne les y entend pas. Une seule analyse dans le cas ordinaire. */
         ecoute_t r, r2;
-        int voie = 0;
+        int voie = voie_ok, autre = -1;
         int64_t t0 = esp_timer_get_time();
-        ecoute_analyse(rec, n, job.min, job.max, &MEM, &r);
+        ecoute_analyse(rec + (voie ? MAX_N : 0), n, job.min, job.max, &MEM, &r);
         if (r.raison != ECOUTE_OK && r.raison != ECOUTE_MEMOIRE) {
-            ecoute_analyse(rec + MAX_N, n, job.min, job.max, &MEM, &r2);
+            autre = !voie;
+            ecoute_analyse(rec + (autre ? MAX_N : 0), n, job.min, job.max, &MEM, &r2);
             if (r2.raison == ECOUTE_OK || (r.raison == ECOUTE_MUET && r2.raison != ECOUTE_MUET) ||
                 (r.raison == ECOUTE_POSTE && r2.raison == ECOUTE_ENCEINTE)) {
+                ecoute_t t = r;
                 r = r2;
-                voie = 1;
+                r2 = t;
+                voie = autre;
+                autre = !voie;
             }
         }
+        if (r.raison == ECOUTE_OK)
+            voie_ok = (uint8_t)voie;
         unsigned ms = (unsigned)((esp_timer_get_time() - t0) / 1000);
+        bt_speaker_gaps(&trou_s[2], &trou_l[2]);
         rec_n = n;
         if (annule) {
             ESP_LOGI(TAG, "écoute de %u ms annulée par la radio (%s, bip du poste à %u ms)", job.dur, ecoute_mot(r.raison), r.ms_poste);
@@ -164,11 +179,20 @@ static void tache(void *arg)
         } else {
             link_event("MIC ERR %s %d %d %d %u", ecoute_mot(r.raison), r.niv_poste, r.net_poste, r.net_enceinte, (unsigned)r.sature);
         }
-        if (!annule)
-            ESP_LOGI(TAG, "écoute de %u ms, micro %s : %s%s, retard %s ms, poste %s dB (ressemblance %d), enceinte %s dB (%d), "
-                 "fond %s dB, crête %d, bip du poste à %u ms, analyse %u ms", job.dur, voie ? "droit (entrée 2)" : "gauche (entrée 1)",
-                 ecoute_mot(r.raison), r.sature == 1 ? ", poste saturé" : r.sature == 2 ? ", enceinte saturée" : r.sature ? ", les deux saturés" : "", dixiemes(a, sizeof a, (int)r.retard), dixiemes(b, sizeof b, r.niv_poste), r.net_poste,
-                 dixiemes(c, sizeof c, r.niv_enceinte), r.net_enceinte, dixiemes(d, sizeof d, r.fond), r.crete / 10, r.ms_poste, ms);
+        /* deux lignes courtes : le journal coupe les lignes longues (« analys… », journal du 27/12/2026) */
+        if (!annule) {
+            ESP_LOGI(TAG, "écoute %u ms, analyse %u ms, micro %s : %s%s, retard %s ms", job.dur, ms, voie ? "droit (entrée 2)" : "gauche (entrée 1)",
+                     ecoute_mot(r.raison), r.sature == 1 ? ", poste saturé" : r.sature == 2 ? ", enceinte saturée" : r.sature ? ", les deux saturés" : "",
+                     dixiemes(a, sizeof a, (int)r.retard));
+            ESP_LOGI(TAG, "  poste %s dB (net %d) à %u ms, enceinte %s dB (net %d), fond %s dB, crête %d dB", dixiemes(b, sizeof b, r.niv_poste),
+                     r.net_poste, r.ms_poste, dixiemes(c, sizeof c, r.niv_enceinte), r.net_enceinte, dixiemes(d, sizeof d, r.fond), r.crete / 10);
+            if (autre >= 0)
+                ESP_LOGI(TAG, "  micro %s : %s, poste net %d, enceinte net %d, crête %d dB", autre ? "droit" : "gauche", ecoute_mot(r2.raison),
+                         r2.net_poste, r2.net_enceinte, r2.crete / 10);
+            ESP_LOGI(TAG, "  enceinte pendant l'écoute : %lu trames de silence, %lu sautées ; pendant l'analyse : %lu, %lu",
+                     (unsigned long)(trou_s[1] - trou_s[0]), (unsigned long)(trou_l[1] - trou_l[0]),
+                     (unsigned long)(trou_s[2] - trou_s[1]), (unsigned long)(trou_l[2] - trou_l[1]));
+        }
     }
     busy = false;
     vTaskDelete(NULL);

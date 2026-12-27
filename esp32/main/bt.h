@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Exécute une commande de la radio (« BT ON », « SCAN ON »…). Retourne false si elle est
  * inconnue. Appelable depuis n'importe quelle tâche : le travail se fait dans celle de BTstack. */
@@ -19,6 +20,9 @@ bool bt_speaker_streaming(void);
  * l'une de ces deux valeurs */
 #define BT_SPK_VOL_UNKNOWN (-1)     /* pas d'enceinte, ou pas encore demandé */
 #define BT_SPK_VOL_REFUSED (-2)     /* elle ne se laisse pas régler */
+/* Son manqué vers l'enceinte depuis le démarrage, en trames à 44,1 kHz : silence (rien reçu de la radio à temps)
+ * et sautées (la tâche Bluetooth en retard). Pour savoir ce qu'une écoute des micros lui a coûté (micro.c). */
+void bt_speaker_gaps(uint32_t *silence, uint32_t *late);
 int bt_speaker_volume(void);
 
 /* Du son Bluetooth circule-t-il (enceinte ou téléphone) ? Le Wi-Fi lui cède alors la priorité. */

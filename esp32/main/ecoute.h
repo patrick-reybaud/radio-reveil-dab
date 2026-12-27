@@ -7,7 +7,8 @@
  * carte, enfermés dans le poste, entendent celui du poste aussitôt, celui de l'enceinte après son retard :
  * l'écart entre les deux arrivées est le retard à donner au poste, tel quel.
  *
- * L'analyse cherche chaque balayage par corrélation avec son modèle, et juge la ressemblance : ce que la
+ * L'analyse ramène la bande des balayages autour de zéro, à 4000 échantillons par seconde, y cherche chaque
+ * balayage par corrélation avec son modèle, et juge la ressemblance : ce que la
  * corrélation trouve, rapporté à tout ce que le micro a reçu pendant ces 80 ms. Un balayage seul donne 1,
  * du bruit ou de la musique 0,1 environ, quelle que soit leur force : le programme encore audible au début
  * de l'écoute ne passe pas pour un bip, et un bip plus faible que le bruit de la pièce se trouve encore.
@@ -46,7 +47,8 @@ typedef struct {
                                          * corrélation) : c'est pour baisser les bips la fois suivante. */
 } ecoute_t;
 
-/* Mémoire de travail : 2 n + 5 × 4096 nombres de 4 octets, pris d'un bloc et rendus à la fin */
+/* Mémoire de travail : n / 2 + 1700 nombres de 4 octets environ (60 Ko au plus), pris d'un bloc et rendus à
+ * la fin. Calcul : de l'ordre de 0,1 s par écoute sur le module. */
 typedef struct {
     void *(*prendre)(size_t octets);
     void (*rendre)(void *bloc);
