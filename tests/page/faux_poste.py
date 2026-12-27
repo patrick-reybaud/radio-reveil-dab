@@ -71,8 +71,10 @@ sons = {}           # emplacement -> (nom, contenu)
 rf = {"cle": ""}
 gh = {"jeton": "", "ticket": 0}     # jeton GitHub et dernier ticket (module 0.15.0)
 # réglage du poste avec son enceinte (synchro.c) : phase 0 sans enceinte, 1 prête, 2 bips en cours
-enceinte = {"phase": 1, "mode": 0, "retard": 350, "poste": 0, "enceinte": 0, "mesure": False}
+enceinte = {"phase": 1, "mode": 0, "retard": 350, "poste": 0, "enceinte": 0, "mesure": False,
+            "propre": int(os.environ.get("FAUX_PROPRE", 127))}     # volume propre de l'enceinte : -1 pas su, -2 ne se règle pas
 enceinte_fin = [0.0]
+bilans = []         # « BILAN … », ce que la page a dit de ses mesures
 # télécommande (tele.c du module, telctl.c de la radio) : ce que montre le poste, ses touches, ses stations
 STATIONS = [(0xF224, "FIP"), (0xF22A, "FIP JAZZ"), (0xF229, "FIP ROCK"), (0xF202, "FRANCE CULTURE"), (0xF206, "FRANCE INFO"),
             (0xF201, "FRANCE INTER"), (0xF203, "FRANCE MUSIQUE"), (0xF21A, "FRANCE BLEU PROVENCE"), (0xF2F8, "MOUV'"),
@@ -319,7 +321,7 @@ class Poste(BaseHTTPRequestHandler):
         chemin = urlparse(self.path).path
         if chemin == "/faux":       # propre au faux poste, hors du compte
             with compte_verrou:
-                self.repondre(200, json.dumps({**compte, **etat, "blocs": blocs(), "tel": tel}), "application/json")
+                self.repondre(200, json.dumps({**compte, **etat, "blocs": blocs(), "tel": tel, "bilans": bilans}), "application/json")
             return
         self.un_seul(self.servir_get)
 
@@ -335,6 +337,8 @@ class Poste(BaseHTTPRequestHandler):
                     ecrire(ligne_radio(datetime.now(), "R", "E", "essai", q["ligne"][0]))
                 if "enceinte" in q:
                     enceinte["phase"] = int(q["enceinte"][0])
+                if "propre" in q:               # volume propre de l'enceinte
+                    enceinte["propre"] = int(q["propre"][0])
                 if "ticket" in q:
                     gh["ticket"] = int(q["ticket"][0])
                 if "reveil" in q:               # 2 : un réveil sonne, 3 : le minuteur
@@ -401,6 +405,10 @@ class Poste(BaseHTTPRequestHandler):
     def servir_synchro(self, demande):
         """Comme synchro.c du module et la radio : « ETAT », « BIPS n », « REGLE retard poste enceinte mesuré », « MODE m »"""
         e = enceinte
+        if demande.startswith("BILAN "):
+            bilans.append(demande[6:])
+            self.repondre(200, "Noté.")
+            return
         if self.muette():
             time.sleep(0 if etat["muet"] else 2.5)
             self.repondre(409, "La radio n'est pas reliée au module." if etat["muet"] else

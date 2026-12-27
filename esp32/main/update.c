@@ -789,11 +789,15 @@ static esp_err_t journal_module_get(httpd_req_t *req)
  * nombres ; rend l'état qui en résulte. */
 static esp_err_t synchro_post(httpd_req_t *req)
 {
-    char body[40] = "", msg[40], json[160];
+    char body[160] = "", msg[40], json[160];
     web_used();
     if (!from_our_page(req))
         return plain(req, "403 Forbidden", NOT_OURS);
-    if (req->content_len >= sizeof body || !recv_full(req, (uint8_t *)body, req->content_len) || !synchro_demand(body, msg, sizeof msg))
+    if (req->content_len >= sizeof body || !recv_full(req, (uint8_t *)body, req->content_len))
+        return plain(req, "400 Bad Request", "Demande incomprise.");
+    if (synchro_note(body))
+        return plain(req, "200 OK", "Noté.");
+    if (!synchro_demand(body, msg, sizeof msg))
         return plain(req, "400 Bad Request", "Demande incomprise.");
     const char *err = synchro_ask(msg, json, sizeof json);
     if (err)

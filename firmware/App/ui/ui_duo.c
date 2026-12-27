@@ -160,7 +160,7 @@ static void phone_refresh(void)
     else if (!s.awake)
         snprintf(buf, sizeof buf, "Le poste est en veille : allumez-le pour faire la mesure.");
     else if (s.bips)
-        snprintf(buf, sizeof buf, "Mesure en cours : gardez le silence, sans déplacer le téléphone.");
+        snprintf(buf, sizeof buf, "Mesure en cours, bips forts : gardez le silence, sans déplacer le téléphone.");
     else if (s.measured) {
         vol_text(a, sizeof a, "poste", s.vol_local);
         vol_text(b, sizeof b, "enceinte", s.vol_remote);

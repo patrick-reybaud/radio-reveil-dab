@@ -88,7 +88,7 @@ static uint32_t bips_t0, bips_n;
 void audio_out_mute_internal(bool mute) { (void)mute; }
 void audio_out_duo(duo_mode_t mode, uint16_t delay_ms) { (void)mode, (void)delay_ms; }
 void audio_out_duo_volumes(uint8_t local_tenths, uint8_t remote_tenths) { (void)local_tenths, (void)remote_tenths; }
-bool audio_out_bips(uint8_t cycles)
+bool audio_out_bips(uint8_t cycles, uint8_t volume)
 {
     bips_t0 = SDL_GetTicks();
     bips_n = cycles;

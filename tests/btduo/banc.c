@@ -2,9 +2,10 @@
  * AVDTP de BTstack, sur Mac, face à des appareils simulés.
  *
  * Ce qui est vrai : esp32/main/bt.c, et dans BTstack a2dp*.c, avdtp*.c (signalisation, états,
- * points de flux). Ce qui est simulé : tout ce qui est dessous (L2CAP, recherche SDP, contrôleur),
- * le temps (millisecondes comptées par le banc), le codec SBC, AVRCP, et les appareils : un
- * téléphone et des enceintes qui parlent AVDTP octet par octet, chacune avec ses manies.
+ * points de flux) et avrcp*.c (commandes, volume de l'enceinte). Ce qui est simulé : tout ce qui est
+ * dessous (L2CAP, recherche SDP, contrôleur), le temps (millisecondes comptées par le banc), le codec
+ * SBC, et les appareils : un téléphone et des enceintes qui parlent AVDTP et AVRCP octet par octet,
+ * chacune avec ses manies.
  *
  * Le banc ne dit donc rien de la radio (appel d'un appareil, cohabitation avec le Wi-Fi, rôles
  * maître/esclave) : seulement de ce que la pile et bt.c font des liaisons une fois établies.
@@ -652,97 +653,6 @@ uint32_t sdp_create_service_record_handle(void)
     return ++h;
 }
 
-/* ---------------------------------------------------------------- AVRCP (factice) */
-
-static uint16_t avrcp_next = 0x50;
-
-void avrcp_init(void)
-{
-}
-
-void avrcp_register_packet_handler(btstack_packet_handler_t cb)
-{
-    (void)cb;
-}
-
-void avrcp_controller_init(void)
-{
-}
-
-void avrcp_controller_register_packet_handler(btstack_packet_handler_t cb)
-{
-    (void)cb;
-}
-
-void avrcp_target_init(void)
-{
-}
-
-void avrcp_target_register_packet_handler(btstack_packet_handler_t cb)
-{
-    (void)cb;
-}
-
-void avrcp_controller_create_sdp_record(uint8_t *service, uint32_t handle, uint16_t features, const char *name, const char *provider)
-{
-    (void)service, (void)handle, (void)features, (void)name, (void)provider;
-}
-
-uint8_t avrcp_connect(bd_addr_t a, uint16_t *cid)
-{
-    (void)a;
-    *cid = avrcp_next++;
-    return 0;
-}
-
-uint8_t avrcp_disconnect(uint16_t cid)
-{
-    (void)cid;
-    return 0;
-}
-
-uint8_t avrcp_controller_get_now_playing_info(uint16_t cid)
-{
-    (void)cid;
-    return 0;
-}
-
-uint8_t avrcp_controller_get_supported_events(uint16_t cid)
-{
-    (void)cid;
-    return 0;
-}
-
-uint8_t avrcp_controller_enable_notification(uint16_t cid, avrcp_notification_event_id_t id)
-{
-    (void)cid, (void)id;
-    return 0;
-}
-
-uint8_t avrcp_controller_play(uint16_t cid)
-{
-    (void)cid;
-    return 0;
-}
-
-uint8_t avrcp_controller_pause(uint16_t cid)
-{
-    (void)cid;
-    return 0;
-}
-
-uint8_t avrcp_controller_forward(uint16_t cid)
-{
-    (void)cid;
-    return 0;
-}
-
-uint8_t avrcp_controller_backward(uint16_t cid)
-{
-    (void)cid;
-    return 0;
-}
-
 /* ---------------------------------------------------------------- appareils simulés */
 
 enum { CMD = 0, GREJ = 1, ACC = 2, REJ = 3 };
@@ -751,6 +661,8 @@ enum {
     SI_SUSPEND, SI_ABORT, SI_SEC, SI_GETALLCAP, SI_DELAY
 };
 typedef enum { INI_NONE, INI_PHONE, INI_PROBE, INI_SELFCONF } ini_t;
+/* La commande AVRCP de l'appareil : absente, volume absolu accepté, refusé (pas prévu), sans réponse */
+typedef enum { AV_NONE, AV_OK, AV_REFUSE, AV_MUTE } av_t;
 
 typedef struct chan chan_t;
 
@@ -770,13 +682,16 @@ typedef struct remote {
     bool no_caps;           /* INI_PROBE : sans demander les capacités d'abord */
     bool hangup;            /* raccroche si une de ses demandes reste sans réponse */
     bool send_media;        /* téléphone : envoie du son une fois le flux démarré */
+    av_t avrcp;
+    uint32_t avrcp_opens;   /* elle ouvre elle-même la commande, ce délai après la signalisation ; 0 : non */
+    uint32_t avrcp_lag;     /* temps que prend la recherche SDP de sa commande */
     uint32_t lag;           /* délai de chacun de ses messages */
     uint32_t rsp_lag;       /* délai de ses réponses, s'il diffère */
     uint32_t first_lag;     /* délai avant sa première demande */
     uint32_t page_ms;       /* temps pour la joindre la première fois */
     /* état */
     bool acl;
-    chan_t *sig, *media;
+    chan_t *sig, *media, *ctl;
     uint8_t label, pending;
     int step, probe_idx, n_our;
     struct {
@@ -795,6 +710,8 @@ typedef struct remote {
     uint8_t rejected_si, reject_code;
     int setconf_refused;    /* nos configurations qu'elle a refusées */
     int closed;             /* fins de liaison de signalisation */
+    int volume;             /* son volume propre, 0 à 127 */
+    int vol_cmds;           /* demandes de volume reçues */
     bool ini_done;
 } remote_t;
 
@@ -812,8 +729,18 @@ static remote_t *remote_new(const char *name, const char *addr, bool phone)
     r->lag = 4;
     r->first_lag = 10;
     r->page_ms = 600;
+    r->volume = 48;
     remotes[n_remotes++] = r;
     return r;
+}
+
+/* Numéro de sa liaison radio */
+static uint16_t remote_handle(const remote_t *r)
+{
+    int i = 0;
+    while (i < n_remotes && remotes[i] != r)
+        i++;
+    return (uint16_t)(0x80 + i);
 }
 
 static remote_t *remote_by_addr(const bd_addr_t a)
@@ -828,6 +755,7 @@ static remote_t *remote_by_addr(const bd_addr_t a)
 
 struct chan {
     uint16_t cid;           /* 0 : libre */
+    uint16_t psm;
     remote_t *dev;
     btstack_packet_handler_t handler;
     bool open, incoming, cansend;
@@ -835,14 +763,14 @@ struct chan {
 #define NCHAN 32
 static chan_t chans[NCHAN];
 static uint16_t next_cid = 0x40;
-static btstack_packet_handler_t avdtp_service;
+static btstack_packet_handler_t avdtp_service, avctp_service;
 static uint8_t out_buf[2048];
 
-static chan_t *chan_new(remote_t *dev, btstack_packet_handler_t handler, bool incoming)
+static chan_t *chan_new(remote_t *dev, btstack_packet_handler_t handler, bool incoming, uint16_t psm)
 {
     for (int i = 0; i < NCHAN; i++)
         if (!chans[i].cid) {
-            chans[i] = (chan_t){.cid = next_cid++, .dev = dev, .handler = handler, .incoming = incoming};
+            chans[i] = (chan_t){.cid = next_cid++, .psm = psm, .dev = dev, .handler = handler, .incoming = incoming};
             return &chans[i];
         }
     abort();
@@ -862,6 +790,8 @@ static void chan_free(chan_t *c)
         c->dev->sig = NULL;
     if (c->dev->media == c)
         c->dev->media = NULL;
+    if (c->dev->ctl == c)
+        c->dev->ctl = NULL;
     c->cid = 0;
 }
 
@@ -873,8 +803,8 @@ static void emit_opened(chan_t *c, uint8_t status)
 {
     uint8_t e[26] = {L2CAP_EVENT_CHANNEL_OPENED, 24, status};
     reverse_bd_addr(c->dev->addr, &e[3]);
-    little_endian_store_16(e, 9, (uint16_t)(0x80 + (c->dev - remotes[0])));
-    little_endian_store_16(e, 11, BLUETOOTH_PSM_AVDTP);
+    little_endian_store_16(e, 9, remote_handle(c->dev));
+    little_endian_store_16(e, 11, c->psm);
     little_endian_store_16(e, 13, c->cid);
     little_endian_store_16(e, 15, c->cid + 0x100);
     little_endian_store_16(e, 17, 1691);
@@ -890,7 +820,7 @@ static void job_out_result(void *a, uint32_t cid, const uint8_t *d, uint16_t n)
     if (!c)
         return;
     remote_t *r = c->dev;
-    uint8_t status = r->absent ? ERROR_CODE_PAGE_TIMEOUT : r->l2cap_busy ? L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_RESOURCES : 0;
+    uint8_t status = r->absent ? ERROR_CODE_PAGE_TIMEOUT : r->l2cap_busy && c->psm == BLUETOOTH_PSM_AVDTP ? L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_RESOURCES : 0;
     if (status) {
         btstack_packet_handler_t h = c->handler;
         chan_t copy = *c;
@@ -910,18 +840,20 @@ uint8_t l2cap_register_service(btstack_packet_handler_t handler, uint16_t psm, u
     (void)mtu, (void)level;
     if (psm == BLUETOOTH_PSM_AVDTP)
         avdtp_service = handler;
+    if (psm == BLUETOOTH_PSM_AVCTP)
+        avctp_service = handler;
     return 0;
 }
 
 uint8_t l2cap_create_channel(btstack_packet_handler_t handler, bd_addr_t address, uint16_t psm, uint16_t mtu, uint16_t *out_cid)
 {
-    (void)psm, (void)mtu;
+    (void)mtu;
     remote_t *r = remote_by_addr(address);
     if (!r) {
         printf("    banc : appel d'une adresse inconnue\n");
         abort();
     }
-    chan_t *c = chan_new(r, handler, false);
+    chan_t *c = chan_new(r, handler, false, psm);
     if (out_cid)
         *out_cid = c->cid;
     post(r->absent ? 5120 : r->acl ? 8 : r->page_ms, job_out_result, NULL, c->cid, NULL, 0);
@@ -1061,11 +993,15 @@ static void remote_send(remote_t *r, chan_t *c, const uint8_t *d, uint16_t n, ui
         post(delay ? delay : r->lag, job_to_local, NULL, c->cid, d, n);
 }
 
-/* L'appareil ouvre un canal AVDTP vers nous */
+/* L'appareil ouvre un canal vers nous : AVDTP, ou la commande (AVCTP) si x le dit */
 static void job_incoming(void *a, uint32_t x, const uint8_t *d, uint16_t n)
 {
-    (void)x, (void)d, (void)n;
+    (void)d, (void)n;
     remote_t *r = a;
+    uint16_t psm = x ? (uint16_t)x : BLUETOOTH_PSM_AVDTP;
+    btstack_packet_handler_t service = psm == BLUETOOTH_PSM_AVCTP ? avctp_service : avdtp_service;
+    if (psm == BLUETOOTH_PSM_AVCTP && (r->ctl || !r->acl))
+        return;
     if (!r->acl) {
         uint8_t e[12] = {HCI_EVENT_CONNECTION_REQUEST, 10};
         reverse_bd_addr(r->addr, &e[2]);
@@ -1074,14 +1010,14 @@ static void job_incoming(void *a, uint32_t x, const uint8_t *d, uint16_t n)
         hci_emit(e, sizeof e);
         r->acl = true;
     }
-    chan_t *c = chan_new(r, avdtp_service, true);
+    chan_t *c = chan_new(r, service, true, psm);
     uint8_t e[16] = {L2CAP_EVENT_INCOMING_CONNECTION, 14};
     reverse_bd_addr(r->addr, &e[2]);
-    little_endian_store_16(e, 8, (uint16_t)(0x80 + (r - remotes[0])));
-    little_endian_store_16(e, 10, BLUETOOTH_PSM_AVDTP);
+    little_endian_store_16(e, 8, remote_handle(r));
+    little_endian_store_16(e, 10, psm);
     little_endian_store_16(e, 12, c->cid);
     little_endian_store_16(e, 14, c->cid + 0x100);
-    avdtp_service(HCI_EVENT_PACKET, c->cid, e, sizeof e);
+    service(HCI_EVENT_PACKET, c->cid, e, sizeof e);
 }
 
 static void remote_connect(remote_t *r, uint32_t delay)
@@ -1097,10 +1033,21 @@ static void remote_close(remote_t *r, chan_t *c)
         post(2, job_closed, NULL, c->cid, NULL, 0);
 }
 
+static void job_acl_lost(void *a, uint32_t reason, const uint8_t *d, uint16_t n)
+{
+    (void)d, (void)n;
+    uint8_t e[6] = {HCI_EVENT_DISCONNECTION_COMPLETE, 4, 0};
+    little_endian_store_16(e, 3, remote_handle(a));
+    e[5] = (uint8_t)reason;
+    hci_emit(e, sizeof e);
+}
+
 static void remote_power_off(remote_t *r)
 {
     remote_close(r, r->media);
+    remote_close(r, r->ctl);
     remote_close(r, r->sig);
+    post(3, job_acl_lost, r, ERROR_CODE_CONNECTION_TIMEOUT, NULL, 0);
     r->acl = false;
     r->ini = INI_NONE;
     r->absent = true;
@@ -1170,6 +1117,22 @@ static void job_sdp_answer(void *a, uint32_t uuid, const uint8_t *d, uint16_t n)
             de_pop_sequence(v, s);
             sdp_attr(BLUETOOTH_ATTRIBUTE_PROTOCOL_DESCRIPTOR_LIST, v);
         }
+        if (uuid == BLUETOOTH_PROTOCOL_AVCTP && r->avrcp != AV_NONE) {
+            uint8_t v[64], *s;
+            de_create_sequence(v);
+            de_add_number(v, DE_UUID, DE_SIZE_16, BLUETOOTH_SERVICE_CLASS_AV_REMOTE_CONTROL_TARGET);
+            sdp_attr(BLUETOOTH_ATTRIBUTE_SERVICE_CLASS_ID_LIST, v);
+            de_create_sequence(v);
+            s = de_push_sequence(v);
+            de_add_number(s, DE_UUID, DE_SIZE_16, BLUETOOTH_PROTOCOL_L2CAP);
+            de_add_number(s, DE_UINT, DE_SIZE_16, BLUETOOTH_PSM_AVCTP);
+            de_pop_sequence(v, s);
+            s = de_push_sequence(v);
+            de_add_number(s, DE_UUID, DE_SIZE_16, BLUETOOTH_PROTOCOL_AVCTP);
+            de_add_number(s, DE_UINT, DE_SIZE_16, 0x0104);
+            de_pop_sequence(v, s);
+            sdp_attr(BLUETOOTH_ATTRIBUTE_PROTOCOL_DESCRIPTOR_LIST, v);
+        }
     }
     sdp_busy = false;
     uint8_t e[3] = {SDP_EVENT_QUERY_COMPLETE, 1, status};
@@ -1182,7 +1145,8 @@ uint8_t sdp_client_query_uuid16(btstack_packet_handler_t cb, bd_addr_t remote, u
     remote_t *r = remote_by_addr(remote);
     sdp_busy = true;
     sdp_cb = cb;
-    post(!r || r->absent ? 5120 : r->acl ? 20 : r->page_ms, job_sdp_answer, r, uuid, NULL, 0);
+    uint32_t lag = r && uuid == BLUETOOTH_PROTOCOL_AVCTP && r->avrcp_lag ? r->avrcp_lag : 20;
+    post(!r || r->absent ? 5120 : r->acl ? lag : r->page_ms, job_sdp_answer, r, uuid, NULL, 0);
     return 0;
 }
 
@@ -1373,8 +1337,39 @@ static void phone_start(remote_t *r)
     r_cmd(r, SI_START, &seid, 1, 1);
 }
 
+/* La commande (AVRCP). Le poste ne demande à une enceinte que son volume : SetAbsoluteVolume. Elle le
+ * prend au cran près, comme les vraies, et répond ce qu'elle a pris. Le reste est sans réponse. */
+static void r_avrcp(remote_t *r, const uint8_t *d, uint16_t n)
+{
+    static const uint8_t SAV[] = {0x00, 0x48, 0x00, 0x00, 0x19, 0x58, 0x50, 0x00, 0x00, 0x01};
+    if (n < 3 || (d[0] & 2) || d[1] != 0x11 || d[2] != 0x0E)
+        return;
+    if (n != 3 + sizeof SAV + 1 || memcmp(d + 3, SAV, sizeof SAV)) {
+        if (n >= 10 && d[9] == 0x50)
+            r->vol_cmds = -100;     /* demande de volume mal formée */
+        return;
+    }
+    r->vol_cmds++;
+    if (r->avrcp == AV_MUTE)
+        return;
+    uint8_t m[14];
+    memcpy(m, d, 14);
+    m[0] |= 2;                      /* réponse */
+    if (r->avrcp == AV_OK)
+        r->volume = d[13] / 8 * 8 + 7;
+    m[3] = r->avrcp == AV_OK ? AVRCP_CTYPE_RESPONSE_ACCEPTED : AVRCP_CTYPE_RESPONSE_NOT_IMPLEMENTED;
+    m[13] = (uint8_t)r->volume;
+    remote_send(r, r->ctl, m, sizeof m, 0);
+}
+
 static void remote_on_channel(remote_t *r, chan_t *c)
 {
+    if (c->psm == BLUETOOTH_PSM_AVCTP) {
+        r->ctl = c;
+        return;
+    }
+    if (!r->sig && r->avrcp_opens)
+        post(r->avrcp_opens, job_incoming, r, BLUETOOTH_PSM_AVCTP, NULL, 0);
     if (!r->sig) {
         r->sig = c;
         r->step = 0;
@@ -1400,6 +1395,10 @@ static void remote_on_closed(remote_t *r, chan_t *c)
 
 static void remote_rx(remote_t *r, chan_t *c, const uint8_t *d, uint16_t n)
 {
+    if (c == r->ctl) {
+        r_avrcp(r, d, n);
+        return;
+    }
     if (c == r->media) {
         r->rx_media++;
         /* en-tête RTP (12 octets), nombre de trames sur 4 bits, puis ces trames, entières */
@@ -1966,6 +1965,169 @@ static void sc_enceinte_perdue(void)
     CHECK(on == 2, "« SPK ON » redit à la radio (%d)", on);
 }
 
+/* 13. Volume propre de l'enceinte : le poste le met au maximum, une fois par liaison, et le dit à la radio */
+static remote_t *vol_spk(av_t av, uint32_t opens)
+{
+    remote_t *s = remote_new("enceinte", SPK_ADDR, false);
+    s->avrcp = av;
+    s->avrcp_opens = opens;
+    bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+    run(6000);
+    return s;
+}
+
+static void sc_volume(void)
+{
+    bt_on();
+    CHECK(bt_speaker_volume() == BT_SPK_VOL_UNKNOWN, "sans enceinte : volume inconnu");
+    remote_t *s = vol_spk(AV_OK, 0);
+    CHECK(s->vol_cmds == 1 && s->volume == 127, "demandé une fois, au maximum (%d demande(s), volume %d)", s->vol_cmds, s->volume);
+    CHECK(seen("SPK VOL 127") == 1 && bt_speaker_volume() == 127, "dit à la radio (%s)", last("SPK VOL"));
+    check_streaming(s, "pendant ce temps");
+    /* l'utilisateur la baisse : le poste ne le contrarie pas */
+    s->volume = 20;
+    run(60000);
+    CHECK(s->vol_cmds == 1 && s->volume == 20, "baissée depuis l'enceinte : elle le reste (%d)", s->volume);
+    /* la radio redémarre, et redemande où en est le module : le volume est redit */
+    int e0 = n_evs;
+    bt_command("MODE");
+    run(200);
+    CHECK(seen_from(e0, "SPK ON") == 1 && seen_from(e0, "SPK VOL 127") == 1, "redit avec l'état de l'enceinte");
+    /* lâchée : la commande aussi, sinon la liaison radio resterait tenue */
+    bt_command("SPK OFF");
+    run(500);
+    CHECK(!s->sig && !s->ctl && bt_speaker_volume() == BT_SPK_VOL_UNKNOWN, "« SPK OFF » : signalisation et commande fermées");
+    /* reprise : redemandé, la liaison est neuve */
+    bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+    run(6000);
+    CHECK(s->vol_cmds == 2 && s->volume == 127 && seen("SPK VOL 127") == 3, "reliée de nouveau : redemandé (%d)", s->vol_cmds);
+}
+
+static void sc_volume_ouverte(void)
+{
+    /* l'enceinte ouvre elle-même la commande : aussitôt (avant le flux), après lui, ou en même temps que le poste */
+    static const uint32_t when[] = {1, 40, 900, 1480, 1520, 1530, 1560, 3000};
+    for (unsigned i = 0; i < sizeof when / sizeof when[0]; i++) {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            fails = 0;
+            bt_on();
+            remote_t *s = vol_spk(AV_OK, when[i]);
+            CHECK(s->vol_cmds == 1 && s->volume == 127 && seen("SPK VOL 127") == 1,
+                  "ouverte par elle après %u ms : réglée une fois (%d demande(s), volume %d)", (unsigned)when[i], s->vol_cmds, s->volume);
+            check_streaming(s, "pendant ce temps");
+            bt_command("SPK OFF");
+            run(1000);
+            CHECK(!s->sig && !s->ctl, "lâchée : plus rien d'ouvert");
+            fflush(stdout);
+            _exit(fails != 0);
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && !WEXITSTATUS(st), "commande ouverte après %u ms", (unsigned)when[i]);
+    }
+}
+
+static void check_no_volume(remote_t *s, int cmds, const char *what)
+{
+    CHECK(s->vol_cmds == cmds && bt_speaker_volume() == BT_SPK_VOL_REFUSED && !seen("SPK VOL"),
+          "%s : rien n'est annoncé à la radio (%d demande(s))", what, s->vol_cmds);
+    check_streaming(s, what);
+    run(60000);
+    CHECK(s->vol_cmds == cmds && s->closed == 0, "%s : et le poste n'insiste pas", what);
+}
+
+static void sc_volume_refuse(void)
+{
+    bt_on();
+    check_no_volume(vol_spk(AV_REFUSE, 0), 1, "volume refusé");
+}
+
+static void sc_volume_muette(void)
+{
+    bt_on();
+    check_no_volume(vol_spk(AV_MUTE, 0), 1, "demande sans réponse");
+}
+
+static void sc_volume_absent(void)
+{
+    bt_on();
+    check_no_volume(vol_spk(AV_NONE, 0), 0, "enceinte sans commande");
+}
+
+/* Avec un téléphone relié et sa propre commande : chacun la sienne */
+static void sc_volume_tel(void)
+{
+    bt_on();
+    remote_t *p = remote_new("téléphone", PHONE_ADDR, true);
+    p->ini = INI_PHONE;
+    p->send_media = true;
+    p->avrcp = AV_OK;
+    p->volume = 33;
+    remote_connect(p, 0);
+    run(4000);
+    CHECK(p->ctl != NULL, "commande ouverte avec le téléphone");
+    remote_t *s = vol_spk(AV_OK, 0);
+    CHECK(s->vol_cmds == 1 && s->volume == 127 && seen("SPK VOL 127") == 1, "enceinte au maximum");
+    CHECK(p->vol_cmds == 0 && p->volume == 33, "le volume du téléphone n'est pas touché");
+    check_streaming(s, "avec un téléphone");
+    bt_command("SPK OFF");
+    run(500);
+    CHECK(!s->ctl && p->ctl, "enceinte lâchée : la commande du téléphone reste");
+    check_phone_alive(p);
+}
+
+/* L'enceinte est lâchée, ou s'éteint, pendant que sa commande s'ouvre : rien ne doit rester ouvert */
+static void sc_volume_interrompu(void)
+{
+    for (int how = 0; how < 3; how++) {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            fails = 0;
+            bt_on();
+            remote_t *s = remote_new("enceinte", SPK_ADDR, false);
+            s->avrcp = AV_OK;
+            s->avrcp_lag = 700;
+            bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+            for (int i = 0; i < 400 && !seen("SPK ON"); i++)
+                run(10);
+            run(1800);              /* la recherche de sa commande est en cours */
+            CHECK(s->started && !s->ctl && !s->vol_cmds, "flux parti, commande en train de s'ouvrir");
+            if (how == 0) {
+                bt_command("SPK OFF");
+                run(3000);
+                CHECK(!s->sig && !s->ctl && !s->vol_cmds && !seen("SPK VOL"), "lâchée : la commande ouverte trop tard est refermée");
+            } else if (how == 1) {
+                remote_power_off(s);
+                run(30000);
+                s->absent = false;
+                s->avrcp_lag = 0;
+                remote_connect(s, 10);
+                run(8000);
+                CHECK(s->vol_cmds == 1 && s->volume == 127, "éteinte puis revenue : réglée (%d)", s->vol_cmds);
+                check_streaming(s, "revenue");
+            } else {
+                /* l'utilisateur en choisit une autre : c'est elle qui est réglée */
+                remote_t *o = remote_new("autre enceinte", "F4:4E:FD:11:22:33", false);
+                o->avrcp = AV_OK;
+                bt_command("SPK CONNECT F4:4E:FD:11:22:33 Autre");
+                run(8000);
+                CHECK(o->vol_cmds == 1 && o->volume == 127 && !s->vol_cmds, "l'autre est réglée, pas la première (%d, %d)",
+                      o->vol_cmds, s->vol_cmds);
+                CHECK(!s->ctl && !s->sig, "plus rien d'ouvert avec la première");
+                check_streaming(o, "l'autre enceinte");
+            }
+            fflush(stdout);
+            _exit(fails != 0);
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && !WEXITSTATUS(st), "cas %d", how);
+    }
+}
+
 static const struct {
     const char *name, *title;
     void (*fn)(void);
@@ -1992,6 +2154,13 @@ static const struct {
     {"tel-part", "téléphone et enceinte, le téléphone s'en va, puis « SPK OFF »", sc_telephone_part},
     {"perdue", "téléphone et enceinte, l'enceinte s'éteint puis revient", sc_enceinte_perdue},
     {"tel-lent", "téléphone lent, puis enceinte", sc_telephone_lent},
+    {"volume", "volume propre de l'enceinte mis au maximum", sc_volume},
+    {"volume-ouverte", "la même, qui ouvre elle-même sa commande", sc_volume_ouverte},
+    {"volume-refuse", "enceinte qui refuse qu'on règle son volume", sc_volume_refuse},
+    {"volume-muette", "enceinte qui ne répond pas à la demande de volume", sc_volume_muette},
+    {"volume-absent", "enceinte sans commande", sc_volume_absent},
+    {"volume-tel", "volume de l'enceinte, avec un téléphone relié", sc_volume_tel},
+    {"volume-interrompu", "enceinte lâchée ou éteinte pendant l'ouverture de sa commande", sc_volume_interrompu},
 };
 #define N_SC (int)(sizeof scenarios / sizeof scenarios[0])
 

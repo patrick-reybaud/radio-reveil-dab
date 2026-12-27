@@ -20,6 +20,10 @@
 static btctl_status_t st;
 static btctl_device_t found[BTCTL_FOUND_MAX];
 static int n_found;
+/* Volume propre de l'enceinte reliée, 0 à 127, que le module met à son maximum depuis sa version 0.17.1
+ * (« SPK VOL ») ; -1 : pas dit, donc inconnu (module plus ancien, enceinte qui ne se laisse pas régler) */
+static int spk_vol = -1;
+#define SPK_VOL_FULL 120        /* à partir de là, elle est à son maximum, au cran près */
 
 #define LOCK() taskENTER_CRITICAL()
 #define UNLOCK() taskEXIT_CRITICAL()
@@ -160,6 +164,11 @@ void btctl_event(const char *m)
         return;
     LOCK();
     st.seq++;
+    /* il ne vaut que pour la liaison en cours ; « SPK ON » et « SPK NAME », redits avec lui, n'y touchent pas */
+    if (!strncmp(m, "SPK VOL ", 8))
+        spk_vol = (int)strtol(m + 8, NULL, 10);
+    else if (!strncmp(m, "MODE ", 5) || (!strncmp(m, "SPK ", 4) && strncmp(m, "SPK ON", 6) && strncmp(m, "SPK NAME ", 9)))
+        spk_vol = -1;
     if (!strncmp(m, "HELLO", 5)) {
         st.modem = true;
     } else if (!strncmp(m, "BT ON ", 6)) {
@@ -244,6 +253,7 @@ void btctl_link(bool up)
     LOCK();
     st.modem = up;
     if (!up) {
+        spk_vol = -1;
         st.phone = st.phone_playing = false;
         st.scanning = false;
         /* L'enceinte n'est plus reliée tant que le modem ne l'a pas redit : sans cela le
@@ -269,5 +279,6 @@ void btctl_tick(void)
     /* Qui joue quoi quand l'enceinte est en marche, son profil, les bips de mesure : duoctl.c */
     duoctl_tick(btctl_speaker_on(), st.speaker_addr, app_mode() == APP_RINGING || app_timer_ringing(),
                 app_mode() == APP_RADIO || st.phone_playing);
+    audio_out_tap_full(btctl_speaker_on() && spk_vol >= SPK_VOL_FULL);
     btspk_enable(btctl_speaker_on());
 }

@@ -75,7 +75,9 @@ void telctl_link(bool up) { (void)up; }
 /* le reste de ce que demande duoctl.c, à qui btctl.c confie la décision : volumes par côté, bips,
  * profils gardés (aucun ici), heure */
 void audio_out_duo_volumes(uint8_t l, uint8_t r) { (void)l, (void)r; }
-bool audio_out_bips(uint8_t cycles) { (void)cycles; return true; }
+bool audio_out_bips(uint8_t cycles, uint8_t volume) { (void)cycles, (void)volume; return true; }
+static bool tap_full;
+void audio_out_tap_full(bool full) { tap_full = full; }
 uint8_t audio_out_bips_left(void) { return 0; }
 size_t blob_load_max(store_key_t key, uint16_t ver, void *data, size_t max) { (void)key, (void)ver, (void)data, (void)max; return 0; }
 bool blob_save(store_key_t key, uint16_t ver, const void *data, size_t len) { (void)key, (void)ver, (void)data, (void)len; return true; }
@@ -209,6 +211,49 @@ int main(void)
     btctl_link(false);
     btctl_tick();
     CHECK(!out_muted && out_duo == DUO_OFF && out_delay == 0, "liaison avec le module perdue : le poste joue seul");
+
+    /* --- Volume propre de l'enceinte, mis à son maximum par le module (0.17.1) */
+    printf("radio : volume propre de l'enceinte\n");
+    btctl_link(true);
+    ev("MODE DUAL");
+    ev("SPK ON 00:11:22:33:44:55");
+    ev("SPK NAME Salon");
+    btctl_tick();
+    CHECK(!tap_full, "enceinte reliée, volume pas encore dit : inconnu");
+    ev("SPK VOL 127");
+    btctl_tick();
+    CHECK(tap_full && s.speaker == BTCTL_SPK_ON, "« SPK VOL 127 » : elle est à son maximum");
+    ev("MODE DUAL");
+    ev("SPK ON 00:11:22:33:44:55");
+    ev("SPK NAME Salon");
+    btctl_tick();
+    CHECK(!tap_full, "état redit sans volume (enceinte qui ne se règle pas) : inconnu");
+    ev("SPK VOL 123");
+    btctl_tick();
+    CHECK(tap_full, "au cran près : 123 vaut le maximum");
+    ev("SPK VOL 60");
+    btctl_tick();
+    CHECK(!tap_full, "elle n'a pris que 60 : pas son maximum");
+    static const char *const gone[] = {"SPK LOST", "SPK WAIT 00:11:22:33:44:55", "SPK OFF", "SPK FAIL 04", "MODE OFF",
+                                       "SPK CONNECTING 00:11:22:33:44:55"};
+    for (unsigned i = 0; i < sizeof gone / sizeof gone[0]; i++) {
+        ev("SPK ON 00:11:22:33:44:55");
+        ev("SPK VOL 127");
+        btctl_tick();
+        bool was = tap_full;
+        ev(gone[i]);
+        btctl_tick();
+        bool off = !tap_full;
+        ev("SPK ON 00:11:22:33:44:55");
+        btctl_tick();
+        CHECK(was && off && !tap_full, gone[i]);
+    }
+    ev("SPK VOL 127");
+    btctl_link(false);
+    btctl_link(true);
+    ev("SPK ON 00:11:22:33:44:55");
+    btctl_tick();
+    CHECK(!tap_full, "liaison avec le module perdue : à redire");
 
     printf("%s\n", fails ? "ÉCHEC" : "radio : tout passe");
     return fails ? 1 : 0;

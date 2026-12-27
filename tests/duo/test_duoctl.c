@@ -72,12 +72,15 @@ bool btlink_send(const char *text)
 static const char *last(void) { return n_sent ? sent[(n_sent - 1) % 16] : ""; }
 
 /* sortie audio : ce que duoctl lui commande */
-static struct { int mode, delay, local, remote, muted, bips_asked, bips_left, bips_calls; bool refuse; } out = {.mode = -1};
+static struct { int mode, delay, local, remote, muted, bips_asked, bips_left, bips_calls, bips_vol; bool refuse; } out = {.mode = -1};
 void audio_out_duo(duo_mode_t mode, uint16_t delay_ms) { out.mode = mode; out.delay = delay_ms; }
 void audio_out_duo_volumes(uint8_t l, uint8_t r) { out.local = l; out.remote = r; }
 void audio_out_mute_internal(bool mute) { out.muted = mute; }
-bool audio_out_bips(uint8_t cycles)
+bool audio_out_bips(uint8_t cycles, uint8_t volume)
 {
+    CHECK(!cycles || volume);
+    if (cycles)
+        out.bips_vol = volume;
     out.bips_calls++;
     if (cycles && out.refuse)
         return false;
@@ -102,6 +105,8 @@ static void tick(bool on, const char *addr, bool ringing)
 
 int main(void)
 {
+    set.volume = 53;            /* comme au poste, le jour où la mesure n'a pas abouti */
+    set.volume_max = 90;
     duoctl_init();
     /* --- Sans enceinte : le poste joue seul, et la radio ne dit rien au module qui n'a rien demandé */
     tick(false, "", false);
@@ -144,6 +149,7 @@ int main(void)
     n_sent = 0;
     CHECK(duoctl_event("SYNC BIPS 5"));
     CHECK(out.bips_asked == 5 && n_sent == 0);
+    CHECK(out.bips_vol == DUOCTL_BIPS_VOLUME);      /* forts, où que soit le volume d'écoute */
     tick(true, A, false);
     CHECK(s.bips == 5 && !strcmp(last(), "SYNC ETAT 2 1 245 -35 -10 0"));
     out.bips_left = 2;
@@ -183,6 +189,21 @@ int main(void)
     CHECK(out.muted && s.bips == 0 && !strcmp(last(), "SYNC ETAT 1 0 185 -62 0 1"));
     duoctl_set_mode(DUO_BOTH);
     tick(true, A, false);
+
+    /* --- Volume des bips : celui de l'écoute s'il est plus haut, jamais plus que le volume maximal réglé */
+    {
+        static const uint8_t v[][3] = {{53, 90, 85}, {1, 100, 85}, {0, 90, 85}, {88, 90, 88}, {100, 100, 100}, {53, 60, 60}, {60, 60, 60}, {85, 85, 85}};
+        for (unsigned i = 0; i < sizeof v / sizeof v[0]; i++) {
+            set.volume = v[i][0];
+            set.volume_max = v[i][1];
+            duoctl_event("SYNC BIPS 2");
+            CHECK(out.bips_vol == v[i][2]);
+            duoctl_event("SYNC BIPS 0");
+        }
+        set.volume = 53;
+        set.volume_max = 90;
+        tick(true, A, false);
+    }
 
     /* --- Demandes refusées : dites, sans rien changer */
     {

@@ -28,6 +28,11 @@ bool synchro_command(const char *cmd);
  * pour la radio. false : demande mal formée, ou hors des bornes. */
 bool synchro_demand(const char *body, char *msg, size_t size);
 
-/* Envoie le message et attend la réponse. L'état de la radio, en JSON, va dans `json` ; retourne NULL,
+/* « BILAN … » : ce qu'a donné une mesure, chiffres compris. Noté au journal du module, sans rien demander à
+ * la radio. true si c'en était un. */
+bool synchro_note(const char *body);
+
+/* Envoie le message et attend la réponse. L'état de la radio, en JSON, va dans `json`, avec
+ * « propre » : le volume propre de l'enceinte (bt_speaker_volume) ; retourne NULL,
  * ou ce qu'il faut dire à l'utilisateur. */
 const char *synchro_ask(const char *msg, char *json, size_t size);

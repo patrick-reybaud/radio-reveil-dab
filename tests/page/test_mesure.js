@@ -62,7 +62,7 @@ function micro(c) {
         for (let i = 0; i < P; i++) {
             const a = d0 + k * P + i;
             if (a < n) p[a] += src.poste[i];
-            if (a + de < n && !(c.coupe === k)) e[a + de] += src.enceinte[i];
+            if (a + de < n && !(c.coupe === k) && !(c.coupes && c.coupes.includes(k))) e[a + de] += src.enceinte[i];
         }
     }
     const hP = c.hP || piece(S, 1, [], .01, 0), hE = c.hE || piece(S, 1, [], .01, 0);
@@ -88,6 +88,7 @@ function essai(nom, c, attendu) {
         ok = !r.raison && Math.abs(r.retard - c.retard) <= (attendu.tol || 1);
         if (attendu.ecart !== undefined) ok = ok && r.ecart !== undefined && Math.abs(r.ecart - attendu.ecart) <= (attendu.tolE || .7);
         if (attendu.sansVolume) ok = ok && r.ecart === undefined;
+        ok = ok && !!r.sature === !!attendu.sature && r.netP >= 8 && r.netE >= 8;
     }
     n++; if (!ok) ko++;
     console.log((ok ? 'BON    ' : 'ÉCHEC  ') + nom + ' : ' + dit + ' (' + ms + ' ms)');
@@ -118,10 +119,17 @@ essai('horloges décalées de 100 ppm', { ...base, ppm: 100, retard: 371 }, { ec
 essai('horloges décalées de -200 ppm, pièce vive', { ...base, ppm: -200, hP: vif(), hE: vif(), retard: 371 }, {});
 essai('pièce bruyante', { ...base, bruit: .02, retard: 298 }, {});
 essai('très bruyante : le retard, mais pas les volumes', { ...base, bruit: .15, retard: 298 }, { sansVolume: true });
+essai('bips si forts que le micro écrête : le retard, mais pas les volumes', { ...base, gP: 6, gE: 3, retard: 298 }, { sansVolume: true, sature: true });
+essai('enceinte seule à écrêter', { ...base, gP: .5, gE: 6, retard: 298 }, { sansVolume: true, sature: true });
+essai('forts, sans écrêter', { ...base, gP: 1.4, gE: 1.4, retard: 298 }, { ecart: 0 });
 essai('claquements de porte', { ...base, claquement: [2.0, 5.55, 9.1, 13.4, 17.2], retard: 298 }, { ecart: 0, tolE: 1.2 });
 essai("l'enceinte saute un cycle", { ...base, coupe: 2, retard: 298 }, { ecart: 0 });
 essai('dernier cycle décalé de 40 ms', { ...base, saut: { cycle: 4, ms: 40 } }, {});
 essai('retard qui change au milieu', { ...base, cycles: 6, saut: { cycle: 3, ms: 60 } }, { raison: 'instable' });
+essai('retard qui change aux deux tiers', { ...base, cycles: 6, saut: { cycle: 4, ms: 60 } }, { raison: 'instable' });
+essai('retard qui change après le premier tiers', { ...base, cycles: 6, saut: { cycle: 2, ms: -45 } }, { raison: 'instable' });
+for (const coupes of [[1], [0, 3], [2, 5]]) essai("enceinte qui manque " + coupes.length + " cycle(s) sur 6", { ...base, cycles: 6, coupes, retard: 420 }, { ecart: 0, tolE: 1 });
+essai('enceinte qui manque la moitié des cycles', { ...base, cycles: 6, coupes: [1, 3, 4], retard: 420 }, { refus: true });
 essai('début et fin pris dans les bips', { ...base, cycles: 5, avant: 0, apres: 0, retard: 298 }, { ecart: 0 });
 essai('démarrage lent : 5 s de silence avant', { ...base, avant: 5.2, retard: 298 }, { ecart: 0 });
 essai('enceinte muette', { ...base, gE: 0 }, { raison: 'enceinte' });

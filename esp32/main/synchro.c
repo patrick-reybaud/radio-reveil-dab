@@ -4,12 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bt.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "link.h"
 
 #define ANSWER_MS 2500
+static const char *TAG = "synchro";
 
 typedef struct {
     int phase, mode, retard, poste, enceinte, mesure;
@@ -40,6 +43,19 @@ bool synchro_command(const char *cmd)
     }
     if (sem)
         xSemaphoreGive(sem);
+    return true;
+}
+
+bool synchro_note(const char *body)
+{
+    if (strncmp(body, "BILAN ", 6))
+        return false;
+    char t[128];
+    size_t n = 0;
+    for (const char *p = body + 6; *p && n + 1 < sizeof t; p++)
+        t[n++] = (unsigned char)*p < ' ' ? ' ' : *p;     /* une seule ligne au journal */
+    t[n] = 0;
+    ESP_LOGI(TAG, "mesure au micro : %s", t);
     return true;
 }
 
@@ -114,7 +130,7 @@ const char *synchro_ask(const char *msg, char *json, size_t size)
                !strcmp(why, "VEILLE")   ? "Le poste est en veille : allumez-le, puis recommencez." :
                !strcmp(why, "SON")      ? "Ce que joue le poste n'est pas à 48 kHz : écoutez une autre station DAB+, puis recommencez." :
                                           "Le poste a refusé cette demande.";
-    snprintf(json, size, "{\"phase\":%d,\"mode\":%d,\"retard\":%d,\"poste\":%d,\"enceinte\":%d,\"mesure\":%s}", e.phase, e.mode,
-             e.retard, e.poste, e.enceinte, e.mesure ? "true" : "false");
+    snprintf(json, size, "{\"phase\":%d,\"mode\":%d,\"retard\":%d,\"poste\":%d,\"enceinte\":%d,\"mesure\":%s,\"propre\":%d}", e.phase, e.mode,
+             e.retard, e.poste, e.enceinte, e.mesure ? "true" : "false", bt_speaker_volume());
     return NULL;
 }

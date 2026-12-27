@@ -30,7 +30,9 @@
 #define BIPS_FADE (BIPS_RATE / 100u)            /* fondu de 10 ms à chaque bout du bruit */
 #define BIPS_PEAK 16384                         /* -6 dBFS */
 
-/* Calcule les tables (63 Ko) ; à appeler une fois, hors interruption, avant bips_render() */
+/* Calcule les tables (63 Ko) ; à appeler une fois, au démarrage, avant bips_render(). 41 ms de calcul sans
+ * rendre la main : dans une tâche en marche, il retenait l'interface, et le tactile n'en revenait pas
+ * (poste du 27/12/2026, i2c_bus.h). */
 void bips_init(void);
 /* `n` échantillons de chaque voie à partir de la position `pos` (comptée depuis le début des bips :
  * le cycle recommence tous les BIPS_CYCLE) */

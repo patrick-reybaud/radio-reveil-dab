@@ -63,6 +63,11 @@ static const char *TAG = "bt";
 #define TX_TIMER_MS 10
 #define SBC_STORAGE 1030
 #define AVRCP_CONNECT_DELAY_MS 2000
+#define SPK_VOL_DELAY_MS 1500     /* flux parti depuis ce temps : la commande de volume, si l'enceinte ne l'a pas ouverte */
+#define SPK_VOL_RETRY_MS 300      /* demande refusée par la pile (une autre est en cours) : on la refait */
+#define SPK_VOL_TRIES 10
+#define SPK_VOL_ANSWER_MS 3000    /* sans réponse de l'enceinte passé ce temps : elle ne se laisse pas régler */
+#define SPK_VOL_MAX 127
 #define DEV_NAME_MAX 37
 #define META_MAX 40               /* octets d'un titre, d'un artiste, d'un album envoyés à la radio */
 
@@ -127,9 +132,24 @@ static struct {
     spk_id_t next;
     uint8_t last_status;
     bool start_asked; /* le démarrage du flux est demandé à l'enceinte pour l'essai en cours */
-} spk;
+    hci_con_handle_t handle;    /* sa liaison, pour savoir pourquoi elle tombe */
+} spk = {.handle = HCI_CON_HANDLE_INVALID};
 
-static btstack_timer_source_t spk_timer, spk_watchdog, spk_check;
+/* Volume propre de l'enceinte. Beaucoup n'ont pas de bouton (KALLSUP d'IKEA) et gardent, sans qu'on le leur
+ * dise, un volume bien plus bas que leur maximum ; d'autres l'ont, et leur réglage s'ajoute à celui du poste
+ * sans qu'on le voie. Une fois le flux parti, le poste leur demande donc leur maximum (« volume absolu »
+ * d'AVRCP), une fois par liaison : son propre volume fait le reste. */
+static struct {
+    uint16_t cid;               /* liaison AVRCP avec l'enceinte, ouverte par elle ou par le poste ; 0 : aucune */
+    bool asked;                 /* le poste est en train de l'ouvrir, vers `addr` */
+    bd_addr_t addr;
+    bool sent;                  /* demande partie, réponse attendue */
+    bool done;                  /* répondu, ou renoncé : rien de plus pour cette liaison */
+    int tries;
+    int8_t level;               /* BT_SPK_VOL_UNKNOWN, BT_SPK_VOL_REFUSED, ou le volume qu'elle annonce (0 à 127) */
+} spkvol = {.level = BT_SPK_VOL_UNKNOWN};
+
+static btstack_timer_source_t spk_timer, spk_watchdog, spk_check, spkvol_timer;
 static uint32_t spk_watch_ms;      /* délai de garde en cours (25 s, ou 3 s après un refus) : pour la trace */
 static const btstack_sbc_encoder_t *enc;
 static btstack_sbc_encoder_bluedroid_t enc_ctx;
@@ -142,15 +162,21 @@ static struct {
     uint16_t sbc_count;
     uint8_t frames;            /* trames SBC rangées dans `sbc` : 15 au plus, leur nombre tient sur 4 bits */
     bool ready_to_send;
+    uint32_t asked_ms;         /* depuis quand le paquet attend que la liaison radio le prenne */
     uint32_t rtp_ts;
 } tx;
 static volatile uint32_t spk_out_frames, spk_silence, spk_packets, spk_late;
+static volatile uint32_t spk_wait_max;     /* la plus longue de ces attentes, en ms (bt_stats_log) */
 
 static void spk_connect(bool announce);
 static void spk_schedule(uint32_t ms);
 static void spk_released(void);
 static void spk_take_pending(void);
 static void spk_check_cb(btstack_timer_source_t *t);
+
+/* Dans `ms`, la suite de la demande de volume (spkvol_cb) */
+static void spkvol_after(uint32_t ms);
+static void spkvol_reset(void);
 
 /* Lâche la liaison en cours avec l'enceinte. Sa fin arrive par un événement ; si BTstack n'a
  * rien à couper (appel encore en cours), on la constate tout de suite. */
@@ -245,6 +271,9 @@ static uint16_t sbc_len;
 static void send_media(void)
 {
     tx.ready_to_send = false;
+    uint32_t waited = btstack_run_loop_get_time_ms() - tx.asked_ms;
+    if (waited > spk_wait_max)
+        spk_wait_max = waited;
     if (!tx.frames)
         return;
     tx.sbc[0] = tx.frames;  /* en-tête SBC du paquet A2DP : nombre de trames */
@@ -328,6 +357,7 @@ static void tx_timer_cb(btstack_timer_source_t *t)
      * et le son s'arrêtait, quand l'enceinte accepte de longs paquets de trames courtes) */
     if (tx.frames && (tx.sbc_count + 1 + sbc_len > tx.max_payload || tx.frames == 15)) {
         tx.ready_to_send = true;
+        tx.asked_ms = now;
         a2dp_source_stream_endpoint_request_can_send_now(spk.cid, source_seid);
     }
 }
@@ -362,16 +392,24 @@ void bt_stats_log(void)
         silence = spk_silence;
         packets = spk_packets;
         late = spk_late;
+        spk_wait_max = 0;
         starved = 0;
         return;
     }
-    /* Au journal du poste seulement quand le son a manqué : c'est ce qui dit, quand l'enceinte hache,
-     * si le son n'arrive pas de la radio ou si c'est l'enceinte qui ne suit pas. Les cinq premières
-     * fois, puis une fois par minute : le journal ne s'en remplit pas. */
+    /* Au journal du poste seulement quand le son a manqué. Deux causes, que cette ligne départage : le
+     * module garde 93 ms de son d'avance. Si la liaison radio avec l'enceinte a tenu un paquet plus longtemps
+     * que cela, c'est elle (portée, Wi-Fi au même moment) : tout est dû d'un coup à la reprise, et l'avance
+     * n'y suffit pas. Sinon c'est le son de la radio qui n'est pas arrivé à temps. Les cinq premières fois,
+     * puis une fois par minute : le journal ne s'en remplit pas. */
+    uint32_t stall = spk_wait_max, waiting = tx.ready_to_send ? btstack_run_loop_get_time_ms() - tx.asked_ms : 0;
+    spk_wait_max = 0;
+    if (waiting > stall)
+        stall = waiting;        /* il attend encore */
     if (spk_silence != silence || spk_late != late) {
         if (starved < 5 || starved % 12 == 0)
-            ESP_LOGW(TAG, "enceinte : en 5 s, %lu trames de silence (son non reçu de la radio), %lu sautées (enceinte en retard), tampon %lu",
+            ESP_LOGW(TAG, "enceinte : en 5 s, %lu trames de silence, %lu sautées ; %s (un paquet a attendu %lu ms), tampon %lu",
                      (unsigned long)(spk_silence - silence), (unsigned long)(spk_late - late),
+                     stall >= 80 ? "liaison Bluetooth bloquée" : "son non reçu de la radio", (unsigned long)stall,
                      (unsigned long)audio_level(audio_spk));
         starved++;
     }
@@ -383,6 +421,93 @@ void bt_stats_log(void)
     silence = spk_silence;
     packets = spk_packets;
     late = spk_late;
+}
+
+/* ---------------------------------------------------------------- volume propre de l'enceinte */
+
+static void spkvol_give_up(const char *why, unsigned code)
+{
+    spkvol.done = true;
+    spkvol.sent = false;
+    spkvol.level = BT_SPK_VOL_REFUSED;
+    ESP_LOGI(TAG, "enceinte : son volume propre ne se règle pas d'ici (%s, 0x%02x)", why, code);
+}
+
+static void spkvol_cb(btstack_timer_source_t *t)
+{
+    (void)t;
+    if (spk.state != SPK_STREAMING || spkvol.done)
+        return;
+    if (spkvol.sent) {
+        spkvol_give_up("pas de réponse", 0);
+        return;
+    }
+    if (!spkvol.cid) {
+        if (spkvol.asked)
+            return;             /* en train de s'ouvrir : la suite viendra d'avrcp_handler */
+        uint16_t cid = 0;
+        bd_addr_copy(spkvol.addr, spk.id.addr);
+        spkvol.asked = true;
+        uint8_t s = avrcp_connect(spk.id.addr, &cid);
+        if (s) {
+            spkvol.asked = false;
+            spkvol_give_up("commande impossible à ouvrir", s);
+        }
+        return;
+    }
+    uint8_t s = avrcp_controller_set_absolute_volume(spkvol.cid, SPK_VOL_MAX);
+    if (!s) {
+        spkvol.sent = true;
+        spkvol_after(SPK_VOL_ANSWER_MS);
+    } else if (++spkvol.tries < SPK_VOL_TRIES) {
+        spkvol_after(SPK_VOL_RETRY_MS);
+    } else {
+        spkvol_give_up("demande refusée par la pile", s);
+    }
+}
+
+static void spkvol_after(uint32_t ms)
+{
+    btstack_run_loop_remove_timer(&spkvol_timer);
+    btstack_run_loop_set_timer_handler(&spkvol_timer, spkvol_cb);
+    btstack_run_loop_set_timer(&spkvol_timer, ms);
+    btstack_run_loop_add_timer(&spkvol_timer);
+}
+
+/* La liaison avec l'enceinte finit : sa commande aussi. Laissée ouverte, elle tiendrait à elle seule la
+ * liaison radio, et l'enceinte resterait prise. Une ouverture encore en cours est refermée quand elle
+ * aboutit (avrcp_handler). */
+static void spkvol_reset(void)
+{
+    btstack_run_loop_remove_timer(&spkvol_timer);
+    if (spkvol.cid)
+        avrcp_disconnect(spkvol.cid);
+    spkvol.cid = 0;
+    spkvol.sent = spkvol.done = false;
+    spkvol.tries = 0;
+    spkvol.level = BT_SPK_VOL_UNKNOWN;
+}
+
+/* Réponse de l'enceinte : le volume qu'elle a pris, ou son refus */
+static void spkvol_answer(uint8_t ctype, uint8_t volume)
+{
+    if (!spkvol.sent)
+        return;
+    btstack_run_loop_remove_timer(&spkvol_timer);
+    if (ctype != AVRCP_CTYPE_RESPONSE_ACCEPTED) {
+        spkvol_give_up("refusé par l'enceinte", ctype);
+        return;
+    }
+    spkvol.sent = false;
+    spkvol.done = true;
+    spkvol.level = (int8_t)(volume & 0x7F);
+    ESP_LOGI(TAG, "enceinte : son volume propre est mis à %d/127", spkvol.level);
+    link_event("SPK VOL %d", spkvol.level);
+}
+
+int bt_speaker_volume(void)
+{
+    return spk.state == SPK_STREAMING ? spkvol.level : BT_SPK_VOL_UNKNOWN;
 }
 
 /* ---------------------------------------------------------------- connexion à l'enceinte */
@@ -609,6 +734,7 @@ static void spk_released(void)
     bool was_streaming = spk.state == SPK_STREAMING, was_connecting = spk.state == SPK_CONNECTING;
     spk.cid = 0;
     tx_stop();
+    spkvol_reset();
     btstack_run_loop_remove_timer(&spk_check);
     if (was_connecting) {
         spk_failed(spk.last_status ? spk.last_status : ERROR_CODE_CONNECTION_TIMEOUT);
@@ -642,6 +768,8 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
         a2dp_subevent_signaling_connection_established_get_bd_addr(packet, a);
         uint16_t cid = a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet);
         s = a2dp_subevent_signaling_connection_established_get_status(packet);
+        if (!s && spk.want && !bd_addr_cmp(a, spk.id.addr))
+            spk.handle = a2dp_subevent_signaling_connection_established_get_con_handle(packet);
         if (cid == spk.cid && spk.state == SPK_CONNECTING) {
             if (s) {
                 spk.cid = 0;   /* pas de liaison : pas de fin de liaison à attendre */
@@ -719,6 +847,7 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
             ESP_LOGI(TAG, "enceinte %s reliée", spk.id.name);
             link_event("SPK ON %s", addr_str(spk.id.addr));
             link_event("SPK NAME %.36s", spk.id.name);
+            spkvol_after(spkvol.cid ? SPK_VOL_RETRY_MS : SPK_VOL_DELAY_MS);
         }
         tx_start();
         break;
@@ -1036,12 +1165,32 @@ static void avrcp_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint1
     bd_addr_t a;
     switch (packet[2]) {
     case AVRCP_SUBEVENT_CONNECTION_ESTABLISHED: {
-        if (avrcp_subevent_connection_established_get_status(packet))
-            break;
+        uint8_t s = avrcp_subevent_connection_established_get_status(packet);
         avrcp_subevent_connection_established_get_bd_addr(packet, a);
         uint16_t cid = avrcp_subevent_connection_established_get_avrcp_cid(packet);
-        if (!phone.connected || bd_addr_cmp(a, phone.addr))
-            break;   /* l'enceinte, par exemple : rien à lui demander */
+        /* L'enceinte : ouverte par elle, avant ou après le flux, ou par le poste pour régler son volume */
+        bool ours = spkvol.asked && !bd_addr_cmp(a, spkvol.addr), speaker = spk.want && !bd_addr_cmp(a, spk.id.addr);
+        if (ours)
+            spkvol.asked = false;
+        if (speaker && !(ours && spk.state == SPK_IDLE)) {
+            if (!s) {
+                spkvol.cid = cid;
+                if (spk.state == SPK_STREAMING && !spkvol.done)
+                    spkvol_after(SPK_VOL_RETRY_MS);
+            } else if (ours && spk.state == SPK_STREAMING && !spkvol.done) {
+                spkvol_give_up("elle n'a pas cette commande", s);
+            }
+            break;
+        }
+        if (ours) {
+            if (!s)
+                avrcp_disconnect(cid);  /* l'enceinte a été quittée entre-temps */
+            if (spk.state == SPK_STREAMING && !spkvol.done)
+                spkvol_after(SPK_VOL_RETRY_MS);     /* pour une autre, qui attendait son tour */
+            break;
+        }
+        if (s || !phone.connected || bd_addr_cmp(a, phone.addr))
+            break;
         phone.avrcp_cid = cid;
         ESP_LOGI(TAG, "AVRCP avec le téléphone");
         avrcp_controller_get_supported_events(cid);
@@ -1050,6 +1199,8 @@ static void avrcp_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint1
     case AVRCP_SUBEVENT_CONNECTION_RELEASED:
         if (avrcp_subevent_connection_released_get_avrcp_cid(packet) == phone.avrcp_cid)
             phone.avrcp_cid = 0;
+        if (avrcp_subevent_connection_released_get_avrcp_cid(packet) == spkvol.cid)
+            spkvol.cid = 0;
         break;
     default:
         break;
@@ -1064,6 +1215,9 @@ static void avrcp_ct_handler(uint8_t type, uint16_t channel, uint8_t *packet, ui
         return;
     /* tous les sous-événements AVRCP commencent par le numéro de liaison */
     uint16_t cid = little_endian_read_16(packet, 3);
+    if (cid && cid == spkvol.cid && packet[2] == AVRCP_SUBEVENT_SET_ABSOLUTE_VOLUME_RESPONSE)
+        spkvol_answer(avrcp_subevent_set_absolute_volume_response_get_command_type(packet),
+                      avrcp_subevent_set_absolute_volume_response_get_absolute_volume(packet));
     if (!cid || cid != phone.avrcp_cid)
         return;
     switch (packet[2]) {
@@ -1119,6 +1273,8 @@ static void report_mode(void)
                                                  : "SPK WAIT %s",
                    addr_str(spk.id.addr));
         link_event("SPK NAME %.36s", spk.id.name);
+        if (bt_speaker_volume() >= 0)
+            link_event("SPK VOL %d", spkvol.level);
     } else {
         link_event("SPK OFF");
     }
@@ -1163,6 +1319,9 @@ static void hci_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
             tx_stop();
             btstack_run_loop_remove_timer(&spk_watchdog);
             btstack_run_loop_remove_timer(&spk_check);
+            spkvol.cid = 0;     /* la pile a tout coupé : plus rien à refermer */
+            spkvol.asked = false;
+            spkvol_reset();
             if (spk.state != SPK_IDLE)
                 link_event("SPK OFF");   /* l'enceinte reste choisie : rappelée au prochain « BT ON » */
             spk.state = SPK_IDLE;
@@ -1203,6 +1362,15 @@ static void hci_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
         }
         break;
     case HCI_EVENT_DISCONNECTION_COMPLETE:
+        if (spk.handle != HCI_CON_HANDLE_INVALID && hci_event_disconnection_complete_get_connection_handle(packet) == spk.handle) {
+            uint8_t why = hci_event_disconnection_complete_get_reason(packet);
+            spk.handle = HCI_CON_HANDLE_INVALID;
+            ESP_LOGI(TAG, "liaison avec l'enceinte finie, cause 0x%02x (%s)", why,
+                     why == ERROR_CODE_CONNECTION_TIMEOUT ? "plus de réponse : portée, ou brouillage"
+                     : why == ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION ? "l'enceinte a raccroché"
+                     : why == ERROR_CODE_REMOTE_DEVICE_TERMINATED_CONNECTION_DUE_TO_POWER_OFF ? "l'enceinte s'éteint"
+                     : why == ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST ? "le poste a raccroché" : "autre");
+        }
         if (tx_hold_until && !phone.connected && arriving != HCI_CON_HANDLE_INVALID &&
             hci_event_disconnection_complete_get_connection_handle(packet) == arriving) {
             ESP_LOGW(TAG, "le téléphone est reparti avant d'être relié (cause 0x%02x)",

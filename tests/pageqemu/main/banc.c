@@ -399,6 +399,7 @@ static SemaphoreHandle_t have_ip;
 static int holds;
 bool bt_started(void) { return true; }
 bool bt_is_on(void) { return true; }
+int bt_speaker_volume(void) { return 127; }
 uint32_t replay_net_hold_left(void) { return 14u * 60000u; }
 const char *board_codec_state(void) { return ""; }
 const char *net_ip(void) { return ip; }

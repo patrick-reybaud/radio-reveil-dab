@@ -11,6 +11,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Au démarrage : calcule le filtre de conversion (65 Ko). Des dizaines de millisecondes sans rendre la main :
+ * fait dans la tâche de liaison, à la première enceinte reliée, il retenait l'interface au point de pouvoir
+ * lui faire perdre le tactile (drivers/i2c_bus.h). */
+void btspk_init(void);
+
 /* Démarre ou arrête la recopie (enceinte connectée ou non) */
 void btspk_enable(bool on);
 

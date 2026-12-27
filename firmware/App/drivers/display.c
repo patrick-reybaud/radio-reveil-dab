@@ -12,7 +12,6 @@
 
 #include "FreeRTOS.h"
 #include "cpuclk.h"
-#include "i2c_bus.h"
 #include "log.h"
 #include "lvgl.h"
 #include "nt35510.h"
@@ -23,6 +22,7 @@
 #include "stm32h747i_discovery_bus.h"
 #include "stm32h747i_discovery_ts.h"
 #include "stm32h7xx_hal.h"
+#include "touch.h"
 
 /* Paramètres LTDC du mode commande adapté (horizontalement 800 pixels actifs) */
 #define HACT 800
@@ -367,22 +367,15 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
     static int32_t last_x, last_y;
-    TS_State_t st = {0};
-    i2c_bus_lock();
-    int32_t err = BSP_TS_GetState(0, &st);
-    if (err != BSP_ERROR_NONE)
-        i2c_bus_check();
-    i2c_bus_unlock();
+    bool down = false, ok = touch_get(&down, &last_x, &last_y);
     /* Dalle endormie : l'interface ne doit rien recevoir, elle agirait à l'aveugle sur un écran
      * qu'on ne voit pas. Le toucher est seulement noté, et ignoré jusqu'à ce que le doigt se lève. */
-    if (power_screen_asleep() && err == BSP_ERROR_NONE && st.TouchDetected)
+    if (power_screen_asleep() && ok && down)
         touch_asleep = touch_swallow = true;
-    if (touch_swallow && err == BSP_ERROR_NONE && !st.TouchDetected)
+    if (touch_swallow && ok && !down)
         touch_swallow = false;
-    if (err == BSP_ERROR_NONE && st.TouchDetected && !touch_swallow) {
+    if (ok && down && !touch_swallow) {
         cpuclk_touch();
-        last_x = st.TouchX;
-        last_y = st.TouchY;
         data->state = LV_INDEV_STATE_PRESSED;
     } else {
         data->state = LV_INDEV_STATE_RELEASED;

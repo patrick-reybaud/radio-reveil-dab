@@ -7,7 +7,8 @@
  *
  * Messages du module (événements) :
  *   SYNC ?                                  où en est la radio
- *   SYNC BIPS <cycles>                      lance les bips, 1 à 30 cycles de 4 s ; 0 les arrête
+ *   SYNC BIPS <cycles>                      lance les bips, 1 à 30 cycles de 4 s ; 0 les arrête. Ils sont
+ *                                           forts, où que soit le volume d'écoute (DUOCTL_BIPS_VOLUME)
  *   SYNC REGLE <retard> <poste> <enceinte> <mesuré>
  *                                           retard du poste en ms (0 à 1000), volumes en dixièmes de dB
  *                                           (0 à -200) ; gardés dans le profil de l'enceinte. Mesuré : 1 si
@@ -29,6 +30,10 @@
 
 #define DUOCTL_MODULE_MIN "0.17.0"  /* première version du module dont la page mesure au micro */
 #define DUOCTL_BIPS_MAX 30
+/* Volume des bips : le micro d'un téléphone, à quelques mètres, doit les entendre nettement au-dessus de la
+ * pièce. Au volume d'écoute (53 au poste du 27/12/2026, soit -23 dB), la mesure n'aboutissait pas. Celui de
+ * l'écoute s'il est plus haut, et jamais plus que le volume maximal réglé. */
+#define DUOCTL_BIPS_VOLUME 85
 
 typedef struct {
     bool speaker;               /* une enceinte joue le son du poste */

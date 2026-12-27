@@ -50,6 +50,9 @@ void audio_out_click(uint8_t volume);
  * bloc de trames stéréo à 48 kHz, sons superposés compris, sans le son des touches, avec un gain
  * plus doux que celui du haut-parleur (l'enceinte a son propre volume). NULL arrête la recopie. */
 void audio_out_tap(void (*fn)(const int16_t *frames, uint32_t n));
+/* L'enceinte est-elle réglée à son propre maximum (le module le demande, elle peut refuser) ? Alors le
+ * volume du poste descend plus bas pour elle, qui n'a plus que lui. Sans effet au-dessus de 50. */
+void audio_out_tap_full(bool full);
 /* Coupe le haut-parleur du poste (le son continue vers la recopie) */
 void audio_out_mute_internal(bool mute);
 /* Poste et enceinte ensemble (duo.h) : le son du haut-parleur du poste est retardé de `delay_ms`,
@@ -61,9 +64,10 @@ void audio_out_duo(duo_mode_t mode, uint16_t delay_ms);
 void audio_out_duo_volumes(uint8_t local_tenths, uint8_t remote_tenths);
 /* Bips de mesure (bips.h) : `cycles` cycles de 4 s, après une seconde de silence qui laisse l'ampli du
  * poste démarrer ; 0 les arrête. Pendant ce temps le programme se tait des deux côtés, et le poste joue
- * les siens même coupé (audio_out_mute_internal), au volume d'écoute, sans le retard ni les volumes par
- * côté. false : refusé, la sortie n'est pas à 48 kHz. */
-bool audio_out_bips(uint8_t cycles);
+ * les siens même coupé (audio_out_mute_internal) ou sous le seuil de l'ampli. `volume` (0..100, même courbe
+ * que audio_out_volume) est celui des bips, des deux côtés, où que soit celui de l'écoute ; sans le retard
+ * ni les volumes par côté. false : refusé, la sortie n'est pas à 48 kHz. */
+bool audio_out_bips(uint8_t cycles, uint8_t volume);
 uint8_t audio_out_bips_left(void);      /* cycles encore à jouer, celui en cours compris */
 
 /* Égaliseur du haut-parleur du poste (eq.h) : préréglage, graves, aigus, compensation à bas volume.

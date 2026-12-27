@@ -145,7 +145,14 @@ void duoctl_link(bool up)
     d.etat[0] = 0;
     UNLOCK();
     if (!up)
-        audio_out_bips(0);
+        audio_out_bips(0, 0);
+}
+
+static uint8_t bips_volume(void)
+{
+    const settings_t *s = settings_get();
+    uint8_t v = s->volume > DUOCTL_BIPS_VOLUME ? s->volume : DUOCTL_BIPS_VOLUME;
+    return v > s->volume_max ? s->volume_max : v;
 }
 
 /* Quatre nombres au plus, séparés par des espaces, sans rien d'autre. Rend leur nombre, -1 si illisible. */
@@ -186,10 +193,10 @@ bool duoctl_event(const char *m)
             err = "REVEIL";
         else if (v[0] && !awake)
             err = "VEILLE";         /* ampli coupé : le poste ne s'entendrait pas */
-        else if (!audio_out_bips((uint8_t)v[0]))
+        else if (!audio_out_bips((uint8_t)v[0], bips_volume()))
             err = "SON";            /* la sortie audio n'est pas à 48 kHz : les bips n'auraient pas leur durée */
         else
-            LOG("bt", "bips de mesure : %ld cycle(s)", v[0]);
+            LOG("bt", "bips de mesure : %ld cycle(s), volume %u (écoute %u)", v[0], bips_volume(), settings_get()->volume);
     } else if (!strncmp(a, "REGLE ", 6)) {
         if (numbers(a + 6, v) != 4 || v[0] < 0 || v[0] > (long)DUO_DELAY_MAX_MS || v[1] > 0 || v[1] < -SPKPROF_VOL_MAX ||
             v[2] > 0 || v[2] < -SPKPROF_VOL_MAX || v[3] < 0 || v[3] > 1)
@@ -229,7 +236,7 @@ void duoctl_tick(bool speaker_on, const char *addr, bool ringing, bool awake)
     uint8_t left = audio_out_bips_left();
     /* les bips n'ont de sens qu'avec une enceinte et un poste en marche, et un réveil ou un minuteur passe avant */
     if (left && (!speaker_on || ringing || !awake)) {
-        audio_out_bips(0);
+        audio_out_bips(0, 0);
         left = 0;
     }
     LOCK();

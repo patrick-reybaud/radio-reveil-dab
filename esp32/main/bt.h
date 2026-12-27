@@ -15,6 +15,12 @@ bool bt_started(void);
 /* Le son de la radio part-il vers une enceinte ? La liaison le réclame alors à la radio. */
 bool bt_speaker_streaming(void);
 
+/* Volume propre de l'enceinte reliée, que le poste met à son maximum : celui qu'elle annonce (0 à 127), ou
+ * l'une de ces deux valeurs */
+#define BT_SPK_VOL_UNKNOWN (-1)     /* pas d'enceinte, ou pas encore demandé */
+#define BT_SPK_VOL_REFUSED (-2)     /* elle ne se laisse pas régler */
+int bt_speaker_volume(void);
+
 /* Du son Bluetooth circule-t-il (enceinte ou téléphone) ? Le Wi-Fi lui cède alors la priorité. */
 bool bt_audio_active(void);
 

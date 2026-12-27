@@ -1,5 +1,5 @@
-# Banc « téléphone et enceinte ensemble » : le vrai bt.c du module et les vraies couches A2DP et
-# AVDTP de BTstack, face à des appareils simulés (voir banc.c).
+# Banc « téléphone et enceinte ensemble » : le vrai bt.c du module et les vraies couches A2DP,
+# AVDTP et AVRCP de BTstack, face à des appareils simulés (voir banc.c).
 #
 #   make -C tests/btduo           le code du dépôt : tous les scénarios doivent passer
 #   make -C tests/btduo avant     le module 0.11.0 (commit 31400d5), pour voir ce qui cassait
@@ -14,6 +14,7 @@ AVANT := 31400d5
 
 PILE := $(S)/classic/a2dp.c $(S)/classic/a2dp_sink.c $(S)/classic/a2dp_source.c \
   $(S)/classic/avdtp_initiator.c $(S)/classic/avdtp_sink.c $(S)/classic/avdtp_source.c $(S)/classic/avdtp_util.c \
+  $(S)/classic/avrcp.c $(S)/classic/avrcp_controller.c $(S)/classic/avrcp_target.c $(S)/classic/avrcp_media_item_iterator.c \
   $(S)/classic/sdp_util.c $(S)/btstack_util.c $(S)/btstack_linked_list.c $(S)/btstack_memory.c $(S)/btstack_memory_pool.c
 # Une division par zéro arrête le module, mais pas un Mac : elle arrête donc le banc
 CFLAGS := -std=gnu11 -O1 -g -fsanitize=address,undefined -fsanitize=integer-divide-by-zero \
@@ -62,6 +63,7 @@ $(B)/apres/banc: banc.c $(ROOT)/esp32/main/bt.c $(ROOT)/esp32/main/avdtp_garde.c
 
 $(B)/avant/banc: banc.c $(wildcard stubs/*.h stubs/freertos/*.h) | $(B)/avant
 	git -C $(ROOT) show $(AVANT):esp32/main/bt.c > $(B)/avant/bt.c
+	echo 'int bt_speaker_volume(void) { return -1; }' >> $(B)/avant/bt.c
 	$(CC) $(CFLAGS) banc.c $(B)/avant/bt.c $(PILE) $(S)/classic/avdtp.c $(S)/classic/avdtp_acceptor.c -o $@
 
 $(B)/apres $(B)/avant:

@@ -96,6 +96,12 @@ static void make_coefs(void)
     coef_ready = true;
 }
 
+void btspk_init(void)
+{
+    if (!coef_ready)
+        make_coefs();
+}
+
 /* ---------------------------------------------------------------- conversion */
 
 void btspk_enable(bool en)
@@ -103,8 +109,7 @@ void btspk_enable(bool en)
     if (en == on)
         return;
     if (en) {
-        if (!coef_ready)
-            make_coefs();
+        btspk_init();       /* déjà fait au démarrage */
         started = false;
         idle = false;
         wr_on = wr;

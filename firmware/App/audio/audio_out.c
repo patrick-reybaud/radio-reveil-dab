@@ -67,6 +67,7 @@ static volatile int32_t duo_att_local = 32768, duo_att_remote = 32768;      /* Q
 #define BIPS_LEAD ((int32_t)BIPS_RATE)
 static volatile int32_t bips_pos, bips_end;
 static volatile uint32_t bips_req, bips_seen;
+static volatile int32_t bips_gain;      /* Q15 : leur volume propre, le même des deux côtés */
 static int16_t bips_local[DMA_FRAMES] __attribute__((section(".sdram"), aligned(32)));    /* la mémoire interne est comptée */
 static int16_t bips_remote[DMA_FRAMES] __attribute__((section(".sdram"), aligned(32)));
 
@@ -82,6 +83,8 @@ static int32_t amp_gain;            /* Q15, lu et écrit dans l'interruption DMA
 #define AMP_RAMP_STEP 14            /* par trame : 0 à 1 en 50 ms */
 #define CLICK_HOLD_MS 4000          /* ampli gardé allumé après un son de touche */
 static volatile int32_t tap_gain_target, tap_gain_cur;   /* Q15 */
+static volatile uint8_t tap_volume;
+static volatile bool tap_full;      /* l'enceinte est réglée à son propre maximum (audio_out_tap_full) */
 static int16_t tap_buf[DMA_FRAMES * 2];
 
 /* Égaliseur du haut-parleur (eq.h) : réglages de l'utilisateur et volume, dont dépend la compensation
@@ -226,8 +229,8 @@ static void fill(int16_t *dst)
 
     if (fn) {
         duo_remote(&duo, tap_buf, DMA_FRAMES);     /* en stéréo, l'enceinte ne joue que sa voie */
-        if (beep) {             /* ses bips, au même volume que ceux du poste, sans volume par côté */
-            int32_t bg = gain_target;
+        if (beep) {             /* ses bips, aussi forts que ceux du poste, sans volume par côté */
+            int32_t bg = bips_gain;
             for (uint32_t i = 0; i < DMA_FRAMES; i++) {
                 int32_t b = (bips_remote[i] * bg) >> 15;
                 int32_t l = tap_buf[2 * i] + b, r = tap_buf[2 * i + 1] + b;
@@ -243,7 +246,7 @@ static void fill(int16_t *dst)
     /* Bips du poste : remis à sa sortie au même échantillon que ceux de l'enceinte à la recopie, après le
      * retard. L'écart qu'entend le micro du téléphone est donc le retard à donner au poste, tel quel. */
     if (beep) {
-        int32_t bg = gain_target;
+        int32_t bg = bips_gain;
         for (uint32_t i = 0; i < DMA_FRAMES; i++) {
             int32_t b = (bips_local[i] * bg) >> 15;
             int32_t l = dst[2 * i] + b, r = dst[2 * i + 1] + b;
@@ -294,6 +297,14 @@ static void fill(int16_t *dst)
     }
 }
 
+static int32_t volume_gain(uint8_t volume)
+{
+    if (volume > 100)
+        volume = 100;
+    /* 0 → muet, 1..100 → -50 dB .. 0 dB */
+    return volume ? (int32_t)(32767.0f * powf(10.0f, (float)(volume - 100) * 0.5f / 20.0f)) : 0;
+}
+
 /* --- Ampli du haut-parleur : 12 V coupé par le shield, commande AMP_EN sur D8 (PJ5) ------------- */
 
 static void amp_enable(bool on)
@@ -308,8 +319,9 @@ static void amp_gate(bool open)
 
 void audio_out_amp_poll(bool want)
 {
-    /* Codec coupé (veille) ou son parti vers une enceinte Bluetooth : pas d'ampli */
-    amp_poll(xTaskGetTickCount(), want && want_on && (!mute_internal || bips_active()));
+    /* Codec coupé (veille) ou son parti vers une enceinte Bluetooth : pas d'ampli. Des bips de mesure
+     * l'allument de toute façon : ils ont leur volume, où que soit celui de l'écoute. */
+    amp_poll(xTaskGetTickCount(), want_on && ((want && !mute_internal) || bips_active()));
 }
 
 bool audio_out_amp_on(void)
@@ -333,12 +345,12 @@ void audio_out_duo_volumes(uint8_t local_tenths, uint8_t remote_tenths)
     duo_att_remote = (int32_t)lroundf(32768.0f * powf(10.0f, -(float)(remote_tenths > 200 ? 200 : remote_tenths) / 200.0f));
 }
 
-bool audio_out_bips(uint8_t cycles)
+bool audio_out_bips(uint8_t cycles, uint8_t volume)
 {
     if (cycles && rate != BIPS_RATE)
         return false;
     if (cycles)
-        bips_init();            /* tables calculées une fois, ici et non dans l'interruption */
+        bips_gain = volume_gain(volume);
     taskENTER_CRITICAL();       /* deux tâches peuvent demander : le numéro ne se perd pas */
     bips_req = ((bips_req >> 8) + 1u) << 8 | cycles;
     taskEXIT_CRITICAL();
@@ -401,7 +413,8 @@ static bool start(void)
     init.BitsPerSample = AUDIO_RESOLUTION_16B;
     init.ChannelsNbr = 2;
     init.Volume = 80;
-    if (BSP_AUDIO_OUT_Init(0, &init) != BSP_ERROR_NONE)
+    /* (échange avec le codec coupé en plein milieu : le bus est remis en ordre, et on recommence une fois) */
+    if (BSP_AUDIO_OUT_Init(0, &init) != BSP_ERROR_NONE && (!i2c_bus_repair() || BSP_AUDIO_OUT_Init(0, &init) != BSP_ERROR_NONE))
         return false;
     /* Le pilote de ST règle les quatre lignes du codec (horloge maître 12,3 MHz sur PG7 ; trame,
      * horloge bit et données sur PE4, PE5, PE6) sur leurs fronts les plus raides, prévus pour
@@ -444,14 +457,6 @@ void audio_out_overlay_flush(void)
     taskEXIT_CRITICAL();
 }
 
-static int32_t volume_gain(uint8_t volume)
-{
-    if (volume > 100)
-        volume = 100;
-    /* 0 → muet, 1..100 → -50 dB .. 0 dB */
-    return volume ? (int32_t)(32767.0f * powf(10.0f, (float)(volume - 100) * 0.5f / 20.0f)) : 0;
-}
-
 void audio_out_overlay_volume(uint8_t volume)
 {
     ov_gain = volume_gain(volume);
@@ -479,6 +484,7 @@ bool audio_out_init(void)
     }
     ring_rd = ring_wr = 0;
     duo_init(&duo, duo_ring, DUO_RING);
+    bips_init();    /* tables des bips de mesure : maintenant, rien ne tourne encore à côté (bips.h) */
     eq_apply();     /* préréglage « Normal » en attendant les réglages (radio_eq_update) */
     /* AMP_EN (D8, PJ5) : sortie à 0, ampli éteint. Avant cela, et pendant un reset, le chargeur ou
      * une mise à jour, R4 du shield le tient éteint. */
@@ -502,7 +508,7 @@ void audio_out_set_rate(uint32_t r)
     eq_apply();     /* les filtres se calculent pour une fréquence d'échantillonnage */
     audio_out_duo(duo_mode, duo_ms);    /* le retard est en trames */
     if (rate != BIPS_RATE)
-        audio_out_bips(0);              /* les bips de mesure sont faits pour 48 kHz */
+        audio_out_bips(0, 0);           /* les bips de mesure sont faits pour 48 kHz */
     /* Codec coupé pour la veille : il prendra cette fréquence quand il sera rallumé. Le relancer ici
      * le laisserait « en marche » avec une PLL arrêtée par le Stop suivant. */
     if (!want_on)
@@ -567,18 +573,38 @@ void audio_out_flush(void)
     integ = 0;
 }
 
+/* Enceinte Bluetooth, quand elle joue seule : -25 dB à 0 dB au lieu de -50 dB à 0 dB, parce qu'elle a son
+ * propre volume, souvent en dessous de son maximum. Quand le module l'a mise à ce maximum, cette pente-là
+ * la laisserait trop forte la nuit : la même au-dessus de 50, puis plus raide, jusqu'à -49 dB. */
+static void tap_apply(void)
+{
+    uint8_t v = tap_volume;
+    float db = (float)(v - 100) * 0.25f;
+    if (tap_full && v < 50)
+        db -= (float)(50 - v) * 0.5f;
+    tap_gain_target = v ? (int32_t)(32767.0f * powf(10.0f, db / 20.0f)) : 0;
+}
+
+void audio_out_tap_full(bool full)
+{
+    if (full == tap_full)
+        return;
+    tap_full = full;
+    tap_apply();
+}
+
 void audio_out_volume(uint8_t volume)
 {
     gain_target = volume_gain(volume);
-    /* enceinte Bluetooth, quand elle joue seule : -25 dB à 0 dB au lieu de -50 dB à 0 dB */
     if (volume > 100)
         volume = 100;
+    tap_volume = volume;
+    tap_apply();
     if (volume != eq_volume) {
         eq_volume = volume;
         if (eq_user.loudness)
             eq_apply();     /* la compensation à bas volume suit le volume */
     }
-    tap_gain_target = volume ? (int32_t)(32767.0f * powf(10.0f, (float)(volume - 100) * 0.25f / 20.0f)) : 0;
 }
 
 /* Régulateur PI sur le retard total, filtré (il varie d'une superframe, 120 ms, à chaque

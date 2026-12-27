@@ -40,14 +40,21 @@ const verifie = (ok, quoi) => { console.log((ok ? 'BON    ' : 'ÉCHEC  ') + quoi
 
         // 2. en HTTPS
         verifie(await js('isSecureContext && location.protocol+location.hash') === 'https:#enceinte', 'page reçue en HTTPS, sur le même port, à la même section');
-        verifie(/Enceinte reliée/.test(await texte('p-enc')) && /Pas encore mesurée/.test(await texte('p-enc2')), "l'état de l'enceinte : " + await texte('p-enc') + ', ' + await texte('p-enc2'));
+        verifie(/Enceinte reliée/.test(await texte('p-enc')) && /Pas encore mesurée/.test(await texte('p-enc2')) && /au maximum/.test(await texte('p-enc3')), "l'état de l'enceinte : " + await texte('p-enc') + ', ' + await texte('p-enc2') + ', ' + await texte('p-enc3'));
         verifie(await texte('e-go') === 'Écouter et régler' && !await js("$('e-go').disabled"), 'le bouton de mesure est prêt');
         await vue('enceinte_prete');
         await js("$('e-go').click()"); await dors(6000);
         verifie(/Écoute en cours/.test(await texte('e-msg')), 'écoute en cours'); await vue('enceinte_ecoute');
-        for (let i = 0; i < 60 && await js('E.mesure'); i++) await dors(500);
+        const vus = new Set();
+        for (let i = 0; i < 160 && await js('E.mesure'); i++) { vus.add(await texte('e-phase')); await dors(250); }
+        const etapes = [...vus].filter(t => /^Mesure /.test(t));
+        verifie(etapes.some(t => /^Mesure 3 sur 6 : synchronisation/.test(t)) && etapes.some(t => /^Mesure 4 sur 6 : volume, le poste/.test(t)) && etapes.some(t => /^Mesure 5 sur 6 : volume, l'enceinte/.test(t)) && await js("$('e-phase').hidden"),
+            'chaque étape est annoncée : ' + etapes.slice(0, 3).join(' ; '));
         const dit = await texte('e-msg'); console.log('       « ' + dit.replace(/\n/g, ' / ') + ' »');
-        verifie(/joue 26[234] ms après/.test(dit), 'retard mesuré : 263 ms attendus');
+        verifie(/Synchronisation : l'enceinte joue 26[234] ms après/.test(dit) && /attend maintenant 265 ms/.test(dit), 'retard mesuré : 263 ms attendus');
+        verifie(/Volume : l'enceinte est (1|1,\d) dB plus forte que le poste. Elle est baissée de 1/.test(dit), "volume mesuré : enceinte 1,1 dB plus forte (sa pièce compte)");
+        const bilans = async () => (await (await fetch(`http://${HOTE}:${PORT}/faux`)).json()).bilans;
+        verifie(/^bon retard=26\d(\.\d)? jeu=.* ecart=-1.* cycles=[56] netP=\d+.* crete=-\d+ fe=\d+ duree=2[5-9]$/.test((await bilans()).at(-1)), 'bilan pour le journal : ' + (await bilans()).at(-1));
         verifie(await js("E.et.retard===265 && E.et.mesure && E.et.phase===1 || E.et.phase===2 && E.et.retard===265"), 'retard donné au poste : 265 ms (pas de 5)');
         await vue('enceinte_reglee');
         await js("$('e-modes').children[2].click()"); await dors(700);
@@ -56,6 +63,18 @@ const verifie = (ok, quoi) => { console.log((ok ? 'BON    ' : 'ÉCHEC  ') + quoi
         verifie(await js('E.et.retard') === 270 && await texte('o-retard') === '270 ms', 'retard ajusté à la main : 270 ms');
         await js("$('e-go').click()"); await dors(2500); await js("$('e-stop').click()"); await dors(900);
         verifie(/arrêtée/.test(await texte('e-msg')) && await js('E.et.phase') === 1 && !await js('E.mesure'), 'mesure arrêtée : les bips aussi');
+        verifie((await bilans()).at(-1) === 'arret', 'bilan : mesure arrêtée');
+        // ni poste ni enceinte au micro : rien n'est réglé, et la page le dit
+        await js("micro=async()=>({fe:48000,gain:false,fermer(){},son:()=>new Float32Array(48000*27).map(()=>.001*(Math.random()-.5))})");
+        await js("$('e-go').click()"); await dors(2000); for (let i = 0; i < 80 && await js('E.mesure'); i++) await dors(500);
+        verifie(/^Rien n'a été réglé. Ni le poste/.test(await texte('e-msg')) && await js('E.et.retard') === 270 && /^rien netP=\d/.test((await bilans()).at(-1)), 'silence : rien de réglé, dit et noté (' + (await bilans()).at(-1) + ')');
+        await js("micro=async()=>{throw Object.assign(new Error('x'),{name:'NotAllowedError'})}");
+        await js("$('e-go').click()"); await dors(1000);
+        verifie(/Rien n'a été réglé. Le micro a été refusé/.test(await texte('e-msg')) && /^erreur Le micro a ete refuse/.test((await bilans()).at(-1)), 'micro refusé : dit et noté');
+        for (const [v, t] of [[-2, /ne se règle pas/], [60, /: 47 %/], [-1, null]]) {
+            await fetch(`http://${HOTE}:${PORT}/faux?propre=${v}`, { method: 'POST' }); await js("synchro('ETAT')"); await dors(300);
+            verifie(t ? t.test(await texte('p-enc3')) && !await js("$('p-enc3').hidden") : await js("$('p-enc3').hidden"), 'volume propre ' + v + ' : ' + (t ? await texte('p-enc3') : 'rien à dire'));
+        }
         await fetch(`http://${HOTE}:${PORT}/faux?enceinte=0`, { method: 'POST' }); await dors(5000);
         verifie(/Aucune enceinte/.test(await texte('p-enc')) && await js("$('e-go').disabled && $('e-retard').disabled"), 'enceinte détachée : dit, et rien à régler');
         await vue('enceinte_absente');

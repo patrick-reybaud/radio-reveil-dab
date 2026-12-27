@@ -172,11 +172,12 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
 <section id="s-enceinte" aria-labelledby="t-enc" hidden>
  <h1 id="t-enc">Enceinte</h1>
  <p class="chapo">L'enceinte Bluetooth joue un peu après le poste, et rarement aussi fort. Le micro de ce téléphone peut mesurer les deux, et le poste se règle en conséquence.</p>
- <div class="pastilles"><span class="p" id="p-enc"><i></i><span>Lecture…</span></span><span class="p" id="p-enc2" hidden><i></i><span></span></span></div>
+ <div class="pastilles"><span class="p" id="p-enc"><i></i><span>Lecture…</span></span><span class="p" id="p-enc2" hidden><i></i><span></span></span><span class="p" id="p-enc3" hidden><i></i><span></span></span></div>
  <div class="carte"><h2>Régler avec ce téléphone</h2>
-  <p>Placez le téléphone là où vous écoutez, montez un peu le volume, et gardez le silence : le poste joue des bips pendant une vingtaine de secondes.</p>
+  <p>Placez le téléphone là où vous écoutez, et gardez le silence une demi-minute. Le poste joue des bips forts, où que soit le volume : d'abord les deux ensemble, pour la synchronisation, puis chacun seul, pour les volumes.</p>
   <div class="rang"><button id="e-go" disabled>Écouter et régler</button><button class="b2" id="e-stop" hidden>Arrêter</button></div>
   <progress id="e-barre" value="0" max="1" hidden></progress>
+  <p class="note" id="e-phase" hidden></p>
   <p id="e-msg" class="msg" role="status" aria-live="polite"></p>
   <p class="note" id="e-secu" hidden>Le navigateur ne prête le micro qu'à une page sécurisée. Ce bouton ouvre cette même page en HTTPS. La première fois, un avertissement s'affiche, parce que le certificat est fait par le poste et non par une autorité : touchez «&nbsp;Paramètres avancés&nbsp;», puis «&nbsp;Continuer vers <span id="e-hote"></span>&nbsp;».</p>
   <p class="note">L'enregistrement reste dans le téléphone et n'est pas gardé.</p></div>
@@ -186,7 +187,7 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
   <div class="reg"><label for="e-retard">Retard du poste</label><output for="e-retard" id="o-retard"></output><i></i><button class="b2" id="e-moins" aria-label="5 ms de moins">−</button><input type="range" id="e-retard" min="0" max="1000" step="5"><button class="b2" id="e-plus" aria-label="5 ms de plus">+</button></div>
   <div class="reg"><label for="e-poste">Volume du poste</label><output for="e-poste" id="o-poste"></output><i></i><input type="range" id="e-poste" min="-200" max="0" step="5"></div>
   <div class="reg"><label for="e-enc">Volume de l'enceinte</label><output for="e-enc" id="o-enc"></output><i></i><input type="range" id="e-enc" min="-200" max="0" step="5"></div>
-  <p class="note">Baissez le plus fort des deux ; le volume général se règle toujours sur le poste. Ces valeurs sont gardées pour cette enceinte. Si vous changez le volume avec les boutons de l'enceinte, refaites la mesure.</p></div>
+  <p class="note">Baissez le plus fort des deux. «&nbsp;Entier&nbsp;» : il suit le volume du poste, qui se règle toujours sur le poste. Ces valeurs sont gardées pour cette enceinte. Si elle a ses propres boutons de volume et que vous y touchez, refaites la mesure.</p></div>
 </section>
 
 <section id="s-journal" aria-labelledby="t-journal" hidden>
@@ -734,21 +735,29 @@ function mesurer(son,fe){const P=Math.round(CYCLE*fe),ms=fe/1000;
  if(d>RETARD_MAX+50)return{raison:'retard',retard:Math.round(d)};
  const D=Math.round(d*ms),R=[],Q=[],autour=Math.round(25*ms),recul=Math.round(15*ms),b=passeBande(son,fe);
  const force=(a,z)=>{a=Math.round(a);z=Math.round(z);if(a<0||z>b.length||z<=a)return NaN;let s=0;for(let i=a;i<z;i++)s+=b[i]*b[i];return s/(z-a)};
+ // un bruit trop fort pour le micro y est écrêté : la comparaison des deux ne vaudrait plus rien
+ let coupe=0;const sature=a=>{a=Math.round(a);let n=0;const l=Math.round(.42*fe);for(let i=a;i<a+l;i++)if(Math.abs(son[i])>.985)n++;return n/l};
  for(let c=0;c*P+rP.p<son.length;c++){const u=c*P+rP.p,v=u+D;
   // ce cycle a-t-il été joué ? L'enregistrement déborde des bips au début et à la fin
   if(v+autour>=son.length||v-autour<0)continue;
   const a=arrivee(eP,u-autour,u+autour,recul),e=arrivee(eE,v-autour,v+autour,recul);
-  R.push({d:(e-a)/ms,a:eP[a],e:eE[e]});
+  R.push({d:(e-a)/ms,a:eP[a],e:eE[e],u});
   const fond=force(e+(2.85)*fe,a+3.95*fe),p=force(a+1.26*fe,a+1.68*fe),q=force(e+2.26*fe,e+2.68*fe);
+  coupe=Math.max(coupe,sature(a+1.26*fe),sature(e+2.26*fe));
   if(p>0&&q>0)Q.push({p,q,fond:fond>=0?fond:0,a:eP[a],e:eE[e]})}
- const mA=mediane(R.map(x=>x.a)),mE=mediane(R.map(x=>x.e)),joue=x=>x.a>mA/3&&x.e>mE/3;
- const l=R.filter(joue).map(x=>x.d),m=mediane(l),bons=l.filter(x=>Math.abs(x-m)<=3);
- if(bons.length<3||bons.length*2<=l.length)return{raison:'instable',retard:Math.round(m),cycles:l.length};
- const f=Q.filter(joue);if(f.length<2)return{raison:'court'};
+ // force ordinaire du balayage de chacun, d'après les cycles où il est le plus net : l'enceinte peut en manquer
+ const haut=k=>mediane(R.map(x=>x[k]).sort((a,b)=>b-a).slice(0,Math.max(3,R.length>>1))),mA=haut('a')/3,mE=haut('e')/3,joue=x=>x.a>mA&&x.e>mE;
+ const joues=R.filter(x=>x.a>mA),l=R.filter(joue).map(x=>x.d),m=mediane(l),bons=l.filter(x=>Math.abs(x-m)<=3);
+ // absente là où elle devrait être, l'enceinte joue-t-elle ailleurs ? Une fois, c'est un accroc ; deux, le retard a changé
+ const ailleurs=joues.filter(x=>{if(joue(x)&&Math.abs(x.d-m)<=3)return false;let h=0;
+  for(let i=Math.round(x.u+RETARD_MIN*ms),z=Math.min(eE.length,x.u+(RETARD_MAX+50)*ms);i<z;i++)if(eE[i]>h)h=eE[i];return h>mE*2}).length;
+ if(bons.length<3||bons.length*2<=joues.length||ailleurs>1)return{raison:'instable',retard:Math.round(m),cycles:l.length,netP:rP.net,netE:rE.net};
+ const f=Q.filter(joue);if(f.length<2)return{raison:'court',netP:rP.net,netE:rE.net};
  const moinsFond=k=>f.map(x=>x[k]-x.fond>x.fond*.5?10*Math.log10(x[k]-x.fond):NaN).filter(x=>!isNaN(x)),nP=moinsFond('p'),nE=moinsFond('q');
- const retard=mediane(bons),r={retard,jeu:Math.max(...bons.map(x=>Math.abs(x-retard))),cycles:bons.length};
+ const retard=mediane(bons),r={retard,jeu:Math.max(...bons.map(x=>Math.abs(x-retard))),cycles:bons.length,netP:rP.net,netE:rE.net};
  // volumes : seulement si les deux bruits sortent du bruit de la pièce
- if(nP.length*2>f.length&&nE.length*2>f.length)r.ecart=mediane(nP)-mediane(nE);
+ if(coupe>.01)r.sature=true;
+ else if(nP.length*2>f.length&&nE.length*2>f.length)r.ecart=mediane(nP)-mediane(nE);
  return r}
 // Du résultat aux réglages du poste : pas de 5 ms, et le plus fort des deux baissé (dixièmes de décibel)
 function reglages(r){const d=Math.max(0,Math.min(RETARD_MAX,Math.round(r.retard/5)*5)),v=r.ecart==null?0:Math.round(Math.min(20,Math.abs(r.ecart))*2)*5;
@@ -756,7 +765,7 @@ function reglages(r){const d=Math.max(0,Math.min(RETARD_MAX,Math.round(r.retard/
 // ==== fin mesure ====
 
 // ---- Enceinte : écoute au micro, puis réglage du poste
-const BIPS=5,E={et:null,err:'',mesure:false,tire:false,stop:null,du:0};
+const BIPS=6,E={et:null,err:'',mesure:false,tire:false,stop:null,du:0};
 const SECURE='https://'+location.hostname+':'+(location.port||80)+'/';
 const MODES=[['Le poste se tait','Seule l\'enceinte joue. Les réveils sonnent toujours dans le poste.'],['Le poste joue aussi','Le poste et l\'enceinte jouent la même chose.'],
  ['Stéréo : poste à gauche','Le poste joue la voie gauche, l\'enceinte la voie droite : placez l\'enceinte à droite du poste.'],['Stéréo : poste à droite','Le poste joue la voie droite, l\'enceinte la voie gauche : placez l\'enceinte à gauche du poste.']];
@@ -769,6 +778,9 @@ MODES.forEach(([t],i)=>{const b=creer('button','',t);b.onclick=async()=>{if(!awa
 function vueEnc(){const e=E.et,la=e&&e.phase>0,nom=et&&et.poste&&et.poste.enceinte;
  pastille($('p-enc'),la?'ok':E.err?'er':'',la?'Enceinte reliée'+(nom&&!/^aucune|^reli/i.test(nom)?' : '+nom:''):e?'Aucune enceinte reliée : sur le poste, Réglages, onglet Bluetooth':E.err||'Lecture…');
  $('p-enc2').hidden=!la;if(la)pastille($('p-enc2'),e.mesure?'ok':'',e.mesure?'Mesurée au micro':'Pas encore mesurée au micro');
+ // Son volume propre, que le poste met au maximum dès qu'elle est reliée : -1 pas encore su, -2 elle ne se laisse pas régler
+ const v=la&&e.propre!=null?e.propre:-1;$('p-enc3').hidden=v==-1;
+ pastille($('p-enc3'),v>=120?'ok':'',v<0?'Son volume propre ne se règle pas d\'ici':v>=120?'Son volume propre est au maximum':'Son volume propre : '+Math.round(v/1.27)+' %');
  const s=window.isSecureContext;$('e-secu').hidden=s;$('e-go').textContent=s?'Écouter et régler':'Ouvrir la page sécurisée';
  $('e-go').disabled=E.mesure||s&&!la;$('e-stop').hidden=!E.mesure;
  [...$('e-modes').children].forEach((b,i)=>{b.setAttribute('aria-pressed',!!e&&e.mode==i);b.disabled=!e||E.mesure});$('e-aide').textContent=e?MODES[e.mode][1]:'';
@@ -789,32 +801,41 @@ async function micro(){const flux=await navigator.mediaDevices.getUserMedia({aud
   const r=flux.getAudioTracks()[0].getSettings?flux.getAudioTracks()[0].getSettings():{};
   return{fe:cx.sampleRate,gain:r.autoGainControl===true,fermer,son:()=>{const s=new Float32Array(l.length*4096);l.forEach((b,i)=>s.set(b,i*4096));return s}}}
  catch(e){fermer();throw e}}
-const RAISON={rien:'Ni le poste ni l\'enceinte n\'ont été entendus. Montez le volume du poste, rapprochez le téléphone, et vérifiez que rien ne couvre son micro.',
- poste:'L\'enceinte a été entendue, mais pas le poste, ou trop peu : rapprochez le téléphone du poste, montez le volume, ou baissez l\'enceinte avec ses boutons.',enceinte:'Le poste a été entendu, mais pas l\'enceinte, ou trop peu : rapprochez le téléphone d\'elle, ou montez-la avec ses boutons.',
+const RAISON={rien:'Ni le poste ni l\'enceinte n\'ont été entendus. Avez-vous entendu les bips ? Si oui, rapprochez le téléphone et vérifiez que rien ne couvre son micro. Sinon, montez le volume maximal du poste (Réglages).',
+ poste:'L\'enceinte a été entendue, mais pas le poste, ou trop peu : rapprochez le téléphone du poste, puis recommencez.',enceinte:'Le poste a été entendu, mais pas l\'enceinte, ou trop peu : rapprochez le téléphone d\'elle, puis recommencez.',
  retard:'L\'enceinte joue plus d\'une seconde après le poste : c\'est plus que ce qu\'il sait rattraper.',instable:'Le retard de l\'enceinte a changé pendant la mesure, sans doute une coupure du Bluetooth. Recommencez.',
  court:'L\'écoute a été trop courte. Recommencez.'};
+// Ce que le poste joue en ce moment (t : secondes depuis la demande ; il se tait la première)
+function phaseE(t){const c=t-1,n=Math.floor(c/CYCLE)+1,p=c%CYCLE;
+ return c<0?'Les bips vont commencer…':n>BIPS?'Fin de l\'écoute…':'Mesure '+n+' sur '+BIPS+' : '+(p<1.1?'synchronisation, le poste et l\'enceinte ensemble':p<2.1?'volume, le poste seul':'volume, l\'enceinte seule')}
+// Le résultat de chaque mesure va au journal du poste : sans lui, un échec n'y laisse aucune trace. Rien de ce que le micro a entendu.
+const bilan=t=>appel('/synchro',{method:'POST',headers:{...H,'Content-Type':'text/plain'},body:'BILAN '+t.normalize('NFD').replace(/[^ -~]/g,'').slice(0,150)}).catch(()=>{});
+const chiffres=r=>['retard','jeu','ecart','cycles','netP','netE'].map(k=>r[k]==null?'':' '+k+'='+(Math.round(r[k]*10)/10)).join('')+(r.sature?' sature':'');
 async function regler(){if(!window.isSecureContext){location.href=SECURE+'#enceinte';return}
- if(E.mesure)return;E.mesure=true;vueEnc();const b=$('e-barre');let m=null,joue=false;
+ if(E.mesure)return;E.mesure=true;vueEnc();const b=$('e-barre'),f=$('e-phase');let m=null,joue=false,veille=null,dit='';
  try{direE('Autorisez le micro si le navigateur le demande…');
   try{m=await micro()}catch(e){throw new Error(e.name=='NotAllowedError'?'Le micro a été refusé à cette page. Autorisez-le dans les réglages du site (l\'icône à gauche de l\'adresse), puis recommencez.':'Le micro ne s\'ouvre pas ('+e.name+').')}
+  try{veille=await navigator.wakeLock.request('screen')}catch(e){}     // écran éteint, le téléphone couperait le micro
   joue=true;     // avant la réponse : si elle se perd, les bips sont arrêtés quand même
   if(!await synchro('BIPS '+BIPS))throw new Error(E.err);
   // la radio se tait une seconde avant le premier cycle
-  const t0=Date.now(),duree=(1+BIPS*CYCLE+2.5)*1000;b.max=duree;b.hidden=false;direE('Écoute en cours : ne parlez pas, ne déplacez pas le téléphone.');
-  const fini=await new Promise(ok=>{E.stop=()=>ok(false);const i=setInterval(()=>{const t=Date.now()-t0;b.value=t;if(t>=duree){clearInterval(i);ok(true)}},200);E.arret=()=>clearInterval(i)});
-  E.arret();if(!fini){direE('Mesure arrêtée.');return}
+  const t0=Date.now(),duree=(1+BIPS*CYCLE+2.5)*1000;b.max=duree;b.hidden=f.hidden=false;f.textContent=phaseE(0);direE('Écoute en cours : ne parlez pas, ne déplacez pas le téléphone.');
+  const fini=await new Promise(ok=>{E.stop=()=>ok(false);const i=setInterval(()=>{const t=Date.now()-t0;b.value=t;f.textContent=phaseE(t/1000);if(t>=duree){clearInterval(i);ok(true)}},200);E.arret=()=>clearInterval(i)});
+  E.arret();f.hidden=true;if(!fini){direE('Mesure arrêtée.');dit='arret';return}
   joue=false;direE('Calcul…');await new Promise(r=>setTimeout(r,50));
-  const r=mesurer(m.son(),m.fe);if(r.raison)throw new Error(RAISON[r.raison]);
+  const son=m.son(),r=mesurer(son,m.fe);let haut=0;for(const x of son)if(Math.abs(x)>haut)haut=Math.abs(x);
+  dit=(r.raison||'bon')+chiffres(r)+' crete='+(haut?Math.round(20*Math.log10(haut)):-99)+' fe='+m.fe+(m.gain?' gain':'')+' duree='+Math.round(son.length/m.fe);
+  if(r.raison)throw new Error(RAISON[r.raison]);
   const g=reglages(r);if(!await synchro('REGLE '+g.retard+' '+g.poste+' '+g.enceinte+' 1'))throw new Error(E.err);
   const d=Math.round(r.retard),e=r.ecart;
-  direE('L\'enceinte joue '+Math.abs(d)+' ms '+(d<0?'avant':'après')+' le poste ('+r.cycles+' mesures, à '+Math.max(1,Math.ceil(r.jeu))+' ms près)'+
-   (e==null?'. La pièce est trop bruyante pour comparer les volumes : seul le retard est réglé.':Math.abs(e)<.25?', aussi fort que lui.':', '+db1(Math.round(Math.abs(e)*10))+(e<0?' plus fort que lui.':' moins fort que lui.'))+
-   '\nRéglé : le poste attend '+g.retard+' ms'+(g.poste?', son volume est baissé de '+db1(g.poste):g.enceinte?', l\'enceinte est baissée de '+db1(g.enceinte):'')+'. Le poste garde ces valeurs pour cette enceinte.'+
-   (g.trop?'\nL\'écart de volume dépasse ce que le poste sait rattraper : changez aussi celui de l\'enceinte avec ses boutons, puis recommencez.':'')+
+  direE('C\'est réglé, et gardé pour cette enceinte.\nSynchronisation : l\'enceinte joue '+Math.abs(d)+' ms '+(d<0?'avant':'après')+' le poste ('+r.cycles+' mesures, à '+Math.max(1,Math.ceil(r.jeu))+' ms près). Le poste attend maintenant '+g.retard+' ms.'+
+   '\nVolume : '+(r.sature?'les bips saturent le micro, les volumes n\'ont pas été comparés. Éloignez le téléphone, puis recommencez.':e==null?'la pièce est trop bruyante pour comparer les deux, qui restent à leur volume entier.':Math.abs(e)<.25?'l\'enceinte est aussi forte que le poste, rien à changer.':
+    'l\'enceinte est '+db1(Math.round(Math.abs(e)*10))+(e<0?' plus forte':' moins forte')+' que le poste.'+(g.poste?' Le poste est baissé de '+db1(g.poste)+'.':g.enceinte?' Elle est baissée de '+db1(g.enceinte)+'.':''))+
+   (g.trop?'\nL\'écart de volume dépasse ce que le poste sait rattraper : rapprochez du téléphone le moins fort des deux, puis recommencez.':'')+
    (m.gain?'\nCe téléphone règle seul la force de son micro : vérifiez les volumes à l\'oreille.':'')+
    (E.et&&!E.et.mode?'\nPour l\'instant le poste se tait quand l\'enceinte joue : choisissez ci-dessous comment les faire jouer ensemble.':''))}
- catch(e){direE(e.message||'La mesure a échoué.')}
- finally{if(m)m.fermer();b.hidden=true;b.value=0;if(joue)await synchro('BIPS 0');E.mesure=false;E.stop=null;vueEnc()}}
+ catch(e){direE('Rien n\'a été réglé. '+(e.message||'La mesure a échoué.'));if(!dit)dit='erreur '+(e.message||e.name)}
+ finally{if(m)m.fermer();if(veille)veille.release().catch(()=>{});b.hidden=f.hidden=true;b.value=0;if(dit)bilan(dit);if(joue)await synchro('BIPS 0');E.mesure=false;E.stop=null;vueEnc()}}
 $('e-go').onclick=regler;$('e-stop').onclick=()=>E.stop&&E.stop();
 $('e-hote').textContent=location.hostname;$('bug-lien').href=SECURE+'#bugs';$('bug-secu').hidden=window.isSecureContext;
 

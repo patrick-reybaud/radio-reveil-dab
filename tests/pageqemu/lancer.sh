@@ -219,17 +219,20 @@ fi
 # ---- Poste et enceinte (synchro.c), réglés par la page
 [ -n "$SANS_EXT" ] && { X="$A"; K=""; } || { X="$S"; K="-k"; }
 sync() { attendu "$1" "$2" "$3" -- $K -H "$T" --data "$4" "$X/synchro"; }
-sync 200 '{"phase":1,"mode":0,"retard":350,"poste":0,"enceinte":0,"mesure":false}' "enceinte : l'état de la radio" "ETAT"
+sync 200 '{"phase":1,"mode":0,"retard":350,"poste":0,"enceinte":0,"mesure":false,"propre":127}' "enceinte : l'état de la radio" "ETAT"
 sync 200 '"phase":2' "enceinte : bips lancés, et pas confondus avec un état qui arrivait" "BIPS 5"
 sync 200 '"phase":1' "enceinte : bips arrêtés" "BIPS 0"
 sync 200 '"retard":265,"poste":0,"enceinte":-10,"mesure":true' "enceinte : réglage mesuré" "REGLE 263 0 -10 1"
 sync 200 '"retard":270,"poste":-200,"enceinte":0,"mesure":false' "enceinte : réglage à la main" "REGLE 270 -200 0 0"
 sync 200 '"mode":3' "enceinte : mode" "MODE 3"
+sync 200 "Noté" "enceinte : bilan d'une mesure" "BILAN bon retard=263.4 ecart=-4 cycles=6"
+sleep 1
+grep -q "synchro: mesure au micro : bon retard=263.4 ecart=-4 cycles=6" "$C" && echo "BON    enceinte : ce bilan est au journal" || { echo "ÉCHEC  enceinte : bilan absent du journal"; fails=$((fails + 1)); }
 sync 409 "en veille" "enceinte : poste en veille, refusé avec la raison" "BIPS 28"
 sync 409 "pas à 48 kHz" "enceinte : refus de la radio, avec sa cause" "BIPS 29"
 sync 200 '"mode":3' "enceinte : un refus ne gêne pas la demande suivante" "ETAT"
 for d in "" "BIPS" "BIPS 31" "BIPS -1" "BIPS 5 5" "MODE 4" "REGLE 100 0 0" "REGLE 1001 0 0 1" "REGLE 100 5 0 1" "REGLE 100 0 -201 1" "REGLE 100 0 0 2" \
-    "HELLO" "BIPS 5; UPDATE OFF" "ETAT et une demande bien trop longue pour le tampon"; do
+    "HELLO" "BIPS 5; UPDATE OFF" "BILAN" "ETAT et une demande bien trop longue" "BILAN $(printf '%0200d' 0)"; do
     sync 400 "incomprise" "enceinte : « $d » refusé" "$d"
 done
 attendu 403 "refusée" "enceinte : sans l'en-tête de la page, refusé" -- $K --data "ETAT" "$X/synchro"

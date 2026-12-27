@@ -14,6 +14,7 @@
 #include "audio_out.h"
 #include "btaudio.h"
 #include "btlink.h"
+#include "btspk.h"
 #include "cpuclk.h"
 #include "ethphy.h"
 #include "fw_stage.h"
@@ -150,6 +151,7 @@ static void main_task(void *arg)
     ethphy_sleep();     /* le circuit Ethernet de la carte ne sert pas : en sommeil, son horloge de 50 MHz avec lui */
     /* Audio avant le tactile : le WM8994 et le FT6x06 partagent le bus I2C4 */
     audio_out_init();
+    btspk_init();       /* ses calculs prennent du temps : avant que les autres tâches tournent */
     if (!display_init())
         LOGE("main", "écran : erreur");
     lv_init();

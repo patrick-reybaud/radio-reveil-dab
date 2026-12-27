@@ -106,6 +106,7 @@ set(APP_SRC
   CM7/Core/Src/syscalls.c
   ${APP}/drivers/log.c
   ${APP}/drivers/display.c
+  ${APP}/drivers/touch.c
   ${APP}/drivers/i2c_bus.c
   ${APP}/usb/usbh_conf.c
   ${APP}/usb/usbh_c100.c
