@@ -27,7 +27,9 @@ static void bg_cb(lv_event_t *e)
 static void radio_cb(lv_event_t *e)
 {
     (void)e;
-    app_radio_on();
+    /* (déjà en marche, l'heure s'éteint en fondu : un second appui ne redemande pas la station) */
+    if (app_mode() != APP_RADIO)
+        app_radio_on();
 }
 
 static void timer_cb(lv_event_t *e)

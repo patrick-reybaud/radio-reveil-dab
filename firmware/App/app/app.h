@@ -109,5 +109,11 @@ void app_display_restored(void);
 /* Veille écran éteint : un toucher vient de réveiller le poste pour montrer l'heure. L'éclairage
  * revient au niveau de la veille ; la basse consommation reste demandée (power.c y retourne seul). */
 void app_peek(void);
+/* power.c, avant d'endormir la dalle (fin de l'heure montrée un instant, veille écran éteint) : l'éclairage
+ * descend par paliers. true : il est à zéro, la dalle peut dormir. */
+bool app_fade_dark(void);
+/* Ce que l'écran doit montrer. C'est le mode, sauf quand on allume ou qu'on éteint le poste : l'éclairage
+ * descend d'abord au noir sur la vue en cours, la vue change dans le noir, puis il remonte. */
+app_mode_t app_view_mode(void);
 
 #endif

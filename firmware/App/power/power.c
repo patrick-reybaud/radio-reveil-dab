@@ -47,6 +47,9 @@ static IWDG_HandleTypeDef hiwdg;
 static volatile uint32_t wake_reason;
 static volatile uint8_t request;     /* REQ_… */
 static bool peeking;                 /* écran éteint, un toucher vient de montrer l'heure */
+static bool fading;                  /* l'éclairage descend avant que la dalle dorme (fade_dark) */
+static TickType_t fade_since;
+#define FADE_MAX_MS 1000        /* un fondu qui ne finirait pas n'empêche pas la carte de dormir */
 static uint32_t peek_since;
 static bool enabled = true;
 static bool standby_boot;
@@ -470,6 +473,25 @@ static void dark_end(void)
     awake_since = xTaskGetTickCount();
 }
 
+/* Avant d'endormir la dalle : l'éclairage descend par paliers (app.c), et l'on attend qu'il soit à zéro,
+ * FADE_MAX_MS au plus. true : la dalle peut dormir. */
+static bool fade_dark(void)
+{
+    TickType_t now = xTaskGetTickCount();
+    if (app_fade_dark()) {
+        fading = false;
+        return true;
+    }
+    if (!fading) {
+        fading = true;
+        fade_since = now;
+    }
+    if (now - fade_since < pdMS_TO_TICKS(FADE_MAX_MS))
+        return false;
+    fading = false;
+    return true;
+}
+
 /* Son coupé, dalle endormie */
 static void dark_begin(bool touch)
 {
@@ -637,6 +659,7 @@ void power_poll(void)
     }
     if (!request) {
         peeking = false;
+        fading = false;
         dark_end();          /* veille écran éteint annulée (toucher, réveil qui se prépare, notification) */
         wake_done();
         if (modem_test_off)
@@ -681,8 +704,8 @@ void power_poll(void)
             peek_since = xTaskGetTickCount();
             display_touch_swallow();
             app_peek();
-        } else if (peeking && xTaskGetTickCount() - peek_since >= pdMS_TO_TICKS(PEEK_MS)) {
-            peeking = false;
+        } else if (peeking && xTaskGetTickCount() - peek_since >= pdMS_TO_TICKS(PEEK_MS) && fade_dark()) {
+            peeking = false;    /* (l'heure s'est éteinte en fondu) */
             dark_begin(true);
         }
         return;
@@ -699,7 +722,8 @@ void power_poll(void)
      * reste affichée ; sans cela le toucher agirait sur un écran noir. Une fois la dalle endormie
      * (le poste s'est réveillé de lui-même, pour chercher une mise à jour), la page ne retient plus rien. */
     if (!dark && telctl_hold()) {
-        app_peek();
+        if (request != REQ_CLOCK)
+            app_peek();     /* (heure affichée en permanence : rien à rallumer, et rien à tenir éveillé) */
         return;
     }
     /* Le téléphone joue sur le poste : la veille couperait le Bluetooth, donc la musique */
@@ -719,6 +743,11 @@ void power_poll(void)
     }
     /* Laisser l'interface finir de dessiner après un réveil (changement de minute) */
     if (xTaskGetTickCount() - awake_since < pdMS_TO_TICKS(120))
+        return;
+    /* Veille écran éteint, dalle encore allumée (l'heure montrée un instant, ou gardée par la page du
+     * module) : elle s'éteint en fondu d'abord. Avant l'arrêt du modem : un toucher pendant le fondu annule
+     * la veille sans qu'il ait à redémarrer. */
+    if (request != REQ_CLOCK && !dark && !fade_dark())
         return;
     /* Le modem Bluetooth dort en même temps que la radio. Son arrêt prend jusqu'à 1,5 s la première
      * fois : l'interface tourne pendant ce temps, et un toucher annule la veille. */

@@ -86,6 +86,11 @@ CASES = [
     ("sonnerie : snooze", "ringing", "400,200>300,260", dict(mode=1)),
     ("sonnerie : de snooze à arrêter", "ringing", "400,250>400,430", dict(mode=2)),
     ("veille : le fond montre les menus", "standby", "400,200>600,250;708,432", dict(ecran=SETTINGS)),
+    # Allumage depuis la veille : le poste est en marche tout de suite (mode 0), mais l'écran reste sur l'heure le
+    # temps que l'éclairage descende au noir ; la vue de la radio ne vient qu'ensuite
+    ("veille : « Radio », l'heure reste pendant la descente", "standby", "400,200>600,250;92,432", dict(ecran=STANDBY, mode=0),
+     dict(SIM_APRES="250")),
+    ("veille : « Radio », puis la vue de la radio", "standby", "400,200>600,250;92,432", dict(ecran=RADIO, mode=0), REPOS),
     # Écran laissé tranquille deux secondes : il ne doit pas se redessiner (sur la carte, chaque redessin
     # envoie une image entière à la dalle). Avant la radio 0.10.0, 38 redessins dans la plupart de ces cas.
     ("repos : radio en direct, titre coupé par « … »", "radio", "", dict(redessins=range(0, 4)), REPOS),

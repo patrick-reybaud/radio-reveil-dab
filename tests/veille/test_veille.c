@@ -150,6 +150,20 @@ void app_user_activity(void) { activities++; lp_wanted = false; }
 bool app_next_alarm(int64_t *u, int *i) { if (alarm_utc && u) *u = alarm_utc; return alarm_utc != 0; }
 void app_display_restored(void) {}
 void app_peek(void) { peeks++; }
+/* L'éclairage qui descend avant que la dalle dorme (app.c) : il lui faut `fade_left` appels pour arriver à
+ * zéro ; -1 : il n'y arrive jamais */
+static int fade_left, fade_calls;
+bool app_fade_dark(void)
+{
+    fade_calls++;
+    if (fade_left < 0)
+        return false;
+    if (fade_left > 0) {
+        fade_left--;
+        return false;
+    }
+    return true;
+}
 void app_radio_on(void) { radio_on_calls++; }
 static app_mode_t mode = APP_STANDBY;
 app_mode_t app_mode(void) { return mode; }
@@ -242,6 +256,7 @@ static void reset(void)
     CHECK(audio && modem);
     stops = activities = mode_off_calls = 0;
     peeks = swallows = radio_on_calls = deep_off_calls = ignore_calls = 0;
+    fade_left = fade_calls = 0;
     touch_seen_asleep = false;
     plan_stops = 0;
     button_until = 0;
@@ -383,6 +398,125 @@ int main(int argc, char **argv)
     tel_hold = false;
     loop(40);
     CHECK(stops >= 1 && !modem && !screen);                 /* page fermée : l'écran s'éteint, le module aussi */
+
+    title("l'heure montrée un instant s'éteint en fondu : la dalle ne dort qu'une fois l'éclairage à zéro");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    plan_event = EV_TOUCH;
+    plan_stops = 3;
+    RUN_UNTIL(peeks == 1);              /* s'endort écran éteint ; au troisième Stop, un toucher */
+    CHECK(screen && !modem && fade_calls > 0);      /* (l'entrée en veille avait déjà attendu le noir) */
+    fade_calls = 0;
+    loop(580);                          /* un peu moins de six secondes : l'heure est là, rien ne descend encore */
+    CHECK(screen && fade_calls == 0);
+    fade_left = 30;                     /* la descente prend 0,3 s */
+    loop(40);
+    CHECK(screen && fade_calls > 0);    /* elle a commencé, la dalle attend */
+    {
+        int n = stops;
+        loop(30);
+        CHECK(!screen && !modem && stops > n);      /* à zéro : la dalle dort, la carte aussi */
+    }
+
+    title("le fondu ne finit pas : la dalle dort quand même, une seconde après");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    plan_event = EV_TOUCH;
+    plan_stops = 3;
+    RUN_UNTIL(peeks == 1);
+    fade_left = -1;
+    loop(600 + 60);
+    CHECK(screen);                      /* six secondes d'heure, puis 0,6 s de fondu : toujours allumée */
+    loop(60);
+    CHECK(!screen);                     /* passé une seconde, elle s'endort */
+    fade_left = 0;
+
+    title("page fermée, dalle encore allumée : elle s'éteint en fondu, et le module n'est coupé qu'ensuite");
+    reset();
+    tel_hold = true;
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    loop(100);
+    CHECK(modem && screen);
+    tel_hold = false;
+    fade_left = 30;
+    loop(20);
+    CHECK(modem && screen && stops == 0);       /* pendant le fondu, le module tourne encore */
+    /* un toucher pendant le fondu : la veille est annulée, le module n'a pas eu à redémarrer */
+    app_user_activity();
+    loop(20);
+    CHECK(modem && screen && stops == 0);
+    /* la veille revient : le fondu repart de zéro, avec tout son temps */
+    lp_wanted = true;
+    fade_left = 30;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    loop(20);
+    CHECK(modem && screen);
+    loop(60);
+    CHECK(!screen && !modem);
+
+    title("l'heure reste affichée : jamais de fondu vers le noir, la carte s'endort écran allumé");
+    reset();
+    fade_left = -1;                     /* (si on le lui demandait, l'éclairage ne descendrait jamais) */
+    ask_sleep();
+    loop(60);
+    CHECK(stops >= 1 && screen && fade_calls == 0);
+    /* et la page ouverte dans ce réglage ne fait pas « montrer l'heure » : elle y est déjà */
+    reset();
+    fade_left = -1;
+    tel_hold = true;
+    ask_sleep();
+    loop(60);
+    CHECK(stops == 0 && screen && peeks == 0 && fade_calls == 0);
+    tel_hold = false;
+    loop(60);
+    CHECK(stops >= 1 && screen && fade_calls == 0);
+    fade_left = 0;
+
+    title("un fondu annulé tard, puis la veille revient : le nouveau fondu a de nouveau toute sa seconde");
+    reset();
+    tel_hold = true;
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    loop(100);
+    tel_hold = false;
+    fade_left = -1;
+    loop(90);                           /* 0,9 s d'un fondu qui ne finit pas */
+    CHECK(screen);
+    app_user_activity();                /* un toucher : veille annulée */
+    loop(30);
+    CHECK(screen && modem);
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    loop(60);
+    CHECK(screen);                      /* 0,6 s du nouveau fondu : la dalle attend encore */
+    loop(60);
+    CHECK(!screen);                     /* passé sa seconde, elle dort */
+    fade_left = 0;
+
+    title("pendant une recherche de mise à jour, l'heure montrée un instant s'éteint en fondu elle aussi");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    loop(60);
+    CHECK(!screen);
+    gh_hold = true;
+    loop(60);
+    touch_seen_asleep = true;
+    loop(2);
+    CHECK(screen && peeks == 1);
+    loop(590);
+    fade_calls = 0;
+    fade_left = 40;                     /* la descente prend 0,4 s */
+    loop(30);
+    CHECK(screen && fade_calls > 0);    /* six secondes passées : elle descend, la dalle attend */
+    loop(30);
+    CHECK(!screen && modem);            /* à zéro : la dalle dort, la recherche continue */
+    gh_hold = false;
+    loop(60);
+    CHECK(!screen && !modem);
 
     title("écran déjà éteint, le poste éveillé pour chercher une mise à jour : une page oubliée ouverte ne le retient pas");
     reset();

@@ -43,6 +43,9 @@ static void setup(int64_t utc)
     webradio_set_last(NULL);
     webradio_preset_clear_all();
     app_init();
+    /* Les réglages d'origine : app_init() relit ceux que l'essai d'avant a laissés s'écrire (le stockage est
+     * commun à tous), et un réglage d'écran ou de veille resté là fausserait l'essai suivant. */
+    settings_defaults(settings_get());
     memset(settings_get()->presets, 0, sizeof settings_get()->presets);
     station_t st = { .sid = 0xF204, .eid = 0xF001, .khz = 176640, .ascty = 63, .bitrate = 88 };
     strcpy(st.label, "FIP");
@@ -1402,6 +1405,13 @@ static void test_source_chime(void)
     fake_bt = (btctl_status_t){0};
 }
 
+/* power.c rallume la dalle : elle sort de son sommeil image éteinte, et il le dit à l'application */
+static void panel_restored(void)
+{
+    platform_backlight(0);
+    app_display_restored();
+}
+
 /* Éclairage progressif à l'allumage et à l'extinction */
 static void test_backlight_ramp(void)
 {
@@ -1413,64 +1423,343 @@ static void test_backlight_ramp(void)
     fake_advance(25);
     CHECK(fake_backlight == 20);
 
-    /* allumage : il monte par paliers, sans dépasser ni redescendre, et y est en moins d'une seconde */
+    /* Allumage depuis l'heure affichée : pas de bascule. L'heure descend au noir, la vue ne change que là,
+     * puis la vue de la radio monte. Jamais de niveau entre 1 et 4, où la dalle s'éteindrait d'elle-même. */
     app_radio_on();
-    int prev = fake_backlight, steps = 0, at = 0;
-    for (int i = 1; i <= 20; i++) {
+    CHECK(app_mode() == APP_RADIO && app_view_mode() == APP_STANDBY);
+    int prev = fake_backlight, steps = 0, at = 0, black = 0, changed_at = -1;
+    bool rising = false;
+    for (int i = 1; i <= 30; i++) {
         fake_ms += 50;
         app_tick();
-        CHECK(fake_backlight >= prev && fake_backlight <= 100);
+        CHECK(fake_backlight == 0 || fake_backlight >= 5);
+        if (!rising) {
+            CHECK(fake_backlight <= prev);
+            rising = fake_backlight == 0;
+        } else {
+            CHECK(fake_backlight >= prev);
+        }
+        if (fake_backlight == 0)
+            black += 50;
+        if (app_view_mode() == APP_RADIO && changed_at < 0) {
+            changed_at = i * 50;
+            CHECK(fake_backlight == 0);         /* la vue change dans le noir */
+        }
         steps += fake_backlight != prev;
         if (fake_backlight == 100 && !at)
             at = i * 50;
         prev = fake_backlight;
     }
-    CHECK(prev == 100 && steps >= 5 && at >= 250 && at <= 800);
-    printf("  éclairage : de 20 à 100 %% en %d ms, %d paliers\n", at, steps);
+    CHECK(prev == 100 && steps >= 10 && at >= 500 && at <= 1200 && black >= 100 && black <= 250 && changed_at > 0);
+    printf("  allumage : de 20 %% au noir puis à 100 %% en %d ms, vue changée à %d ms, %d ms de noir\n", at, changed_at, black);
 
-    /* extinction, réglage « l'écran s'éteint » : il descend par paliers jusqu'à s'éteindre, sans passer par
-     * les niveaux où la dalle s'éteindrait d'elle-même, et avant que l'écran s'endorme (une seconde) */
+    /* Extinction, l'heure reste affichée : la vue de la radio descend au noir ; l'heure ne vient qu'après, et
+     * monte à son tour. Le mode, lui, est la veille tout de suite : le son et la télécommande n'attendent pas. */
+    app_toggle();
+    CHECK(app_mode() == APP_STANDBY && app_view_mode() == APP_RADIO);
+    steps = at = black = 0;
+    changed_at = -1;
+    rising = false;
+    int up_at = 0;
+    for (int i = 1; i <= 30; i++) {
+        fake_ms += 50;
+        app_tick();
+        CHECK(fake_backlight == 0 || fake_backlight >= 5);
+        if (!rising) {
+            CHECK(fake_backlight <= prev);
+            CHECK(fake_backlight == 0 || app_view_mode() == APP_RADIO);     /* tant qu'il fait jour à l'écran : la radio */
+            if (fake_backlight == 0) {
+                rising = true;
+                at = i * 50;
+            }
+        } else {
+            CHECK(fake_backlight >= prev && app_view_mode() == APP_STANDBY);
+            if (fake_backlight > 0 && !up_at)
+                up_at = i * 50;
+        }
+        if (app_view_mode() == APP_STANDBY && changed_at < 0) {
+            changed_at = i * 50;
+            CHECK(fake_backlight == 0);
+        }
+        prev = fake_backlight;
+    }
+    CHECK(at >= 250 && at <= 900 && changed_at >= at && up_at >= changed_at + 50 && prev > 0);
+    printf("  extinction : noir à %d ms, l'heure paraît à %d ms et monte jusqu'à %d %%\n", at, up_at, prev);
+    fake_advance(30);
+    CHECK(fake_backlight == 20);                /* puis son niveau de veille */
+
+    /* Extinction, réglage « l'écran s'éteint » : la vue de la radio descend au noir, et le reste ; l'heure ne
+     * se montre pas ; la dalle ne s'endort qu'une fois le noir fait. */
     s->standby_mode = STANDBY_DEEP;
+    app_radio_on();
+    fake_advance(3);
+    CHECK(fake_backlight == 100 && app_view_mode() == APP_RADIO);
     fake_low_power_calls = 0;
+    prev = 100;
     app_toggle();
     steps = at = 0;
     for (int i = 1; i <= 19; i++) {
         fake_ms += 50;
         app_tick();
         CHECK(fake_backlight <= prev && (fake_backlight == 0 || fake_backlight >= 5));
+        CHECK(fake_backlight == 0 || app_view_mode() == APP_RADIO);
         steps += fake_backlight != prev;
         if (fake_backlight == 0 && !at)
             at = i * 50;
         prev = fake_backlight;
         CHECK(fake_backlight == 0 || fake_low_power_calls == 0);
     }
-    CHECK(prev == 0 && steps >= 5 && at >= 250 && at <= 900);
-    printf("  éclairage : de 100 %% à l'écran éteint en %d ms, %d paliers\n", at, steps);
+    CHECK(prev == 0 && steps >= 5 && at >= 250 && at <= 900 && app_view_mode() == APP_STANDBY);
+    printf("  extinction, écran qui s'éteint : noir à %d ms, %d paliers\n", at, steps);
     fake_advance(2);
-    CHECK(fake_low_power_calls == 1 && fake_low_power_level == PLATFORM_LP_DARK);
+    CHECK(fake_low_power_calls == 1 && fake_low_power_level == PLATFORM_LP_DARK && fake_backlight == 0);
 
-    /* la dalle est rallumée par le bouton (power.c) : l'éclairage repart de zéro et monte */
-    app_display_restored();
+    /* Écran éteint, un toucher montre l'heure (power.c : dalle rallumée, puis app_peek) : elle monte par
+     * paliers, bien que la veille reste demandée. Six secondes après power.c l'éteint : elle descend par
+     * paliers, et power.c n'endort la dalle qu'une fois à zéro. */
+    s->standby_touch = 1;
+    fake_advance(25);                           /* (plus rien ne relève l'éclairage : son niveau de veille) */
+    panel_restored();
+    app_peek();
+    prev = 0;
+    steps = 0;
+    for (int i = 0; i < 12; i++) {
+        fake_ms += 50;
+        app_tick();
+        CHECK(fake_backlight >= prev && (fake_backlight == 0 || fake_backlight >= 5));
+        steps += fake_backlight != prev;
+        prev = fake_backlight;
+    }
+    CHECK(prev == 20 && steps >= 3 && app_low_power_wanted());
+    CHECK(!app_fade_dark());
+    steps = 0;
+    for (int i = 0; i < 12 && !app_fade_dark(); i++) {
+        fake_ms += 50;
+        app_tick();
+        CHECK(fake_backlight <= prev && (fake_backlight == 0 || fake_backlight >= 5));
+        steps += fake_backlight != prev;
+        prev = fake_backlight;
+    }
+    CHECK(app_fade_dark() && fake_backlight == 0 && steps >= 3);
+    /* le minuteur tourne : l'écran reste allumé pour lui, power.c n'a rien à attendre */
+    app_user_activity();
+    app_timer_start(60);
+    fake_advance(2);
+    CHECK(fake_backlight > 0 && app_fade_dark());
+    app_timer_start(0);
+    app_user_activity();
+    fake_advance(2);
+
+    /* La dalle est rallumée par le bouton (power.c) et la radio s'allume : la vue change tout de suite, il
+     * fait déjà noir ; l'éclairage attend que l'interface ait redessiné, puis monte. */
+    s->standby_touch = 0;
+    app_standby();
+    fake_advance(5);
+    panel_restored();
     app_user_activity();
     app_radio_on();
+    CHECK(app_view_mode() == APP_RADIO);
     fake_ms += 50;
     app_tick();
-    CHECK(fake_backlight == 5);
-    prev = 5;
+    CHECK(fake_backlight == 0);
+    prev = 0;
     for (int i = 0; i < 20; i++) {
         fake_ms += 50;
         app_tick();
-        CHECK(fake_backlight >= prev);
+        CHECK(fake_backlight >= prev && (fake_backlight == 0 || fake_backlight >= 5));
         prev = fake_backlight;
     }
     CHECK(prev == 100);
+
+    /* Éteint puis rallumé pendant la descente : on revient à la vue qui était restée, sans passer par l'heure */
+    s->standby_mode = STANDBY_CLOCK;
+    app_toggle();
+    fake_ms += 150;
+    app_tick();
+    CHECK(fake_backlight < 100 && fake_backlight > 0 && app_view_mode() == APP_RADIO);
+    app_toggle();
+    for (int i = 0; i < 20; i++) {
+        fake_ms += 50;
+        app_tick();
+        CHECK(app_view_mode() == APP_RADIO && fake_backlight > 0);
+    }
+    CHECK(fake_backlight == 100 && app_mode() == APP_RADIO);
+    /* Un réveil sonne pendant la descente : son écran tout de suite */
+    s->alarms[0] = (alarm_t){.on = true, .hh = 7, .mm = 0, .days = 0x7F, .source = ALARM_SRC_TONE, .tone = TONE_BELL, .volume = 30};
+    app_toggle();
+    fake_ms += 100;
+    app_tick();
+    CHECK(app_view_mode() == APP_RADIO && app_mode() == APP_STANDBY);
+    app_ring_now(0);
+    CHECK(app_view_mode() == APP_RINGING);
+    fake_advance(2);
+    CHECK(fake_backlight > 0);
+    app_alarm_stop();
+    CHECK(app_mode() == APP_STANDBY);
+    fake_advance(2);
+    CHECK(app_view_mode() == APP_STANDBY);
+    s->alarms[0].on = false;
+    app_radio_on();
+    fake_advance(3);
+    CHECK(fake_backlight == 100 && app_view_mode() == APP_RADIO);
+
+    /* Allumé depuis la veille puis éteint aussitôt, pendant la descente : l'heure n'a pas quitté l'écran, elle
+     * y reste, la vue de la radio ne se montre pas */
+    app_toggle();
+    fake_advance(30);
+    CHECK(app_mode() == APP_STANDBY && app_view_mode() == APP_STANDBY && fake_backlight == 20);
+    app_toggle();
+    fake_ms += 100;
+    app_tick();
+    CHECK(app_mode() == APP_RADIO && app_view_mode() == APP_STANDBY);
+    app_toggle();
+    for (int i = 0; i < 30; i++) {
+        fake_ms += 50;
+        app_tick();
+        CHECK(app_view_mode() == APP_STANDBY);
+    }
+    CHECK(app_mode() == APP_STANDBY && fake_backlight > 0);
+
+    /* Une station choisie poste en veille (écran des stations, page du module) : la même entrée en scène
+     * qu'au bouton. Le poste est en marche tout de suite, l'heure descend au noir, puis la vue de la radio
+     * monte ; et le son montera. */
+    fake_advance(30);
+    fake_soft_starts = 0;
+    app_play_station(0xF204);
+    CHECK(app_mode() == APP_RADIO && app_view_mode() == APP_STANDBY && fake_soft_starts == 1 && fake_playing_sid == 0xF204);
+    changed_at = -1;
+    for (int i = 1; i <= 30; i++) {
+        fake_ms += 50;
+        app_tick();
+        if (app_view_mode() == APP_RADIO && changed_at < 0) {
+            changed_at = i * 50;
+            CHECK(fake_backlight == 0);
+        }
+    }
+    CHECK(changed_at > 0 && fake_backlight == 100);
+
+    /* Le réveil sonne : son écran tout de suite. On l'arrête : l'écran du réveil descend au noir, l'heure ne
+     * vient qu'ensuite ; le poste, lui, est en veille tout de suite. */
+    s->alarms[0] = (alarm_t){.on = true, .hh = 7, .mm = 0, .days = 0x7F, .source = ALARM_SRC_TONE, .tone = TONE_BELL, .volume = 30,
+                             .snooze_min = 9};
+    app_ring_now(0);
+    CHECK(app_view_mode() == APP_RINGING);
+    fake_advance(2);
+    app_alarm_stop();
+    CHECK(app_mode() == APP_STANDBY && app_view_mode() == APP_RINGING && !fake_tone);
+    app_alarm_stop();                           /* un second appui sur « Arrêter », encore à l'écran : sans effet */
+    CHECK(app_view_mode() == APP_RINGING);
+    changed_at = -1;
+    for (int i = 1; i <= 30; i++) {
+        fake_ms += 50;
+        app_tick();
+        if (app_view_mode() == APP_STANDBY && changed_at < 0) {
+            changed_at = i * 50;
+            CHECK(fake_backlight == 0);
+        }
+    }
+    CHECK(changed_at > 0 && fake_backlight > 0);
+    s->alarms[0].on = false;
+
+    /* « Rappel », puis un appui sur « Arrêter » qui tombe encore sur l'écran du réveil, en train de s'éteindre :
+     * le rappel n'est pas perdu, le réveil sonne de nouveau à l'heure dite */
+    s->alarms[0] = (alarm_t){.on = true, .hh = 7, .mm = 0, .days = 0x7F, .source = ALARM_SRC_TONE, .tone = TONE_BELL, .volume = 30,
+                             .snooze_min = 9};
+    for (int late = 100; late <= 500; late += 200) {
+        app_ring_now(0);
+        CHECK(app_mode() == APP_RINGING && fake_tone);
+        fake_advance(2);
+        app_snooze();
+        CHECK(app_mode() == APP_STANDBY && app_view_mode() == APP_RINGING && !fake_tone);
+        for (int t = 0; t < late; t += 50) {
+            fake_ms += 50;
+            app_tick();
+        }
+        CHECK(app_view_mode() == APP_RINGING || late >= 450);
+        app_alarm_stop();                       /* (seulement s'il tombe encore sur l'écran du réveil) */
+        fake_advance(9 * 60 - 5);
+        CHECK(app_mode() == APP_STANDBY && !fake_tone);
+        fake_advance(10);
+        CHECK(app_mode() == APP_RINGING && fake_tone);      /* le rappel sonne */
+        app_alarm_stop();
+        CHECK(app_mode() == APP_STANDBY);
+        fake_advance(5);
+    }
+    /* l'ordre inverse : « Arrêter », puis « Rappel » sur l'écran qui s'éteint : rien ne sonne plus */
+    app_ring_now(0);
+    fake_advance(2);
+    app_alarm_stop();
+    fake_ms += 100;
+    app_tick();
+    app_snooze();
+    fake_advance(10 * 60);
+    CHECK(app_mode() == APP_STANDBY && !fake_tone);
+    s->alarms[0].on = false;
+
+    /* « Radio » touché deux fois en veille : la descente au noir continue jusqu'au bout, la station n'est pas
+     * redemandée (le second appui tombe sur l'heure encore à l'écran, scr_standby.c ne le transmet pas ; ici,
+     * app_radio_on() rappelé pendant la descente ne la coupe pas non plus) */
+    app_standby();
+    fake_advance(30);
+    fake_play_calls = 0;
+    app_radio_on();
+    fake_ms += 100;
+    app_tick();
+    int lit = fake_backlight;
+    CHECK(app_view_mode() == APP_STANDBY && lit > 0);
+    app_radio_on();
+    CHECK(app_view_mode() == APP_STANDBY);
+    changed_at = -1;
+    for (int i = 1; i <= 30; i++) {
+        fake_ms += 50;
+        app_tick();
+        if (app_view_mode() == APP_RADIO && changed_at < 0) {
+            changed_at = i * 50;
+            CHECK(fake_backlight == 0);
+        }
+    }
+    CHECK(changed_at > 0 && fake_backlight == 100);
+    fake_advance(3);
+
+    /* Le curseur de l'éclairage vient d'être touché (son aperçu dure deux secondes) et l'on éteint : la descente
+     * au noir se fait par paliers quand même, pas d'un coup */
+    app_radio_on();
+    fake_advance(3);
+    app_backlight_preview(60);
+    fake_ms += 50;
+    app_tick();
+    CHECK(fake_backlight == 60);
+    app_toggle();
+    fake_ms += 50;
+    app_tick();
+    CHECK(fake_backlight > 0 && fake_backlight < 60 && app_view_mode() == APP_RADIO);
+    fake_advance(30);
+
+    /* L'heure montrée un instant par power.c, puis un vrai geste : les paliers ne restent pas « tenus ». Une
+     * fois la basse consommation demandée de nouveau, un changement de niveau s'applique d'un coup. */
+    app_peek();
+    app_user_activity();
+    fake_advance(30);
+    CHECK(app_low_power_wanted() && fake_backlight == 20);
+    s->bright_day = 60;
+    fake_ms += 50;
+    app_tick();
+    CHECK(fake_backlight == 60);
+    s->bright_day = 20;
+    fake_ms += 50;
+    app_tick();
+    CHECK(fake_backlight == 20);
+    app_user_activity();
+    app_radio_on();
+    fake_advance(3);
+
     /* un tour qui tarde (200 ms) : le fondu continue, il ne saute pas au bout */
     app_toggle();
     fake_ms += 200;
     app_tick();
     CHECK(fake_backlight > 20 && fake_backlight < 100);
     fake_advance(2);
-    app_display_restored();
+    panel_restored();
     app_user_activity();
 
     /* En veille à l'heure affichée, le toucher relève l'éclairage vingt secondes ; il redescend par paliers, et

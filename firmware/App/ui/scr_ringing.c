@@ -13,16 +13,20 @@
 
 static lv_obj_t *lbl_clock, *lbl_info, *lbl_snooze;
 
+/* L'écran reste un instant après le rappel ou l'arrêt, le temps de s'éteindre en fondu (app_view_mode) : un
+ * second appui qui tombe dessus ne fait plus rien. Sans cela « Arrêter » après « Rappel » perdrait le rappel. */
 static void snooze_cb(lv_event_t *e)
 {
     (void)e;
-    app_snooze();
+    if (app_mode() == APP_RINGING)
+        app_snooze();
 }
 
 static void stop_cb(lv_event_t *e)
 {
     (void)e;
-    app_alarm_stop();
+    if (app_mode() == APP_RINGING)
+        app_alarm_stop();
 }
 
 lv_obj_t *scr_ringing_create(void)

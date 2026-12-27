@@ -43,6 +43,10 @@
 #define OFF_STOP_MS (OFF_FADE_MS + 300)
 #define BACKLIGHT_FLOOR 5           /* en dessous, la dalle s'éteint d'elle-même (display.h) */
 #define BACKLIGHT_STEP_MS 50u
+/* Allumage, extinction : la vue ne change que dans le noir. Le noir dure le temps que l'interface redessine,
+ * et la descente qui le précède ne peut pas traîner : passé ce délai, la vue change quand même. */
+#define VIEW_BLACK_MS 100u
+#define VIEW_DIM_MAX_MS 1500u
 /* Trois notes de cloche quand l'écoute change de nature (tones.h) : montantes vers le téléphone ou une
  * émission en replay, descendantes au retour à la radio. Le téléphone doit jouer depuis un moment : le son
  * d'une notification, qui prend la place de la radio une seconde, n'est pas un changement d'écoute. */
@@ -85,6 +89,12 @@ static struct {
     uint32_t heard_ms, chime_ms;
     int backlight;
     uint32_t backlight_ms;      /* dernier palier de l'éclairage progressif */
+    /* Allumage, extinction : l'écran descend au noir sur la vue d'avant (`view`), puis la vue change */
+    bool view_dim;
+    uint8_t view;               /* app_mode_t */
+    uint32_t view_ms, view_black_ms;
+    bool peek;                  /* power.c tient la carte éveillée (heure montrée un instant, fondu avant le
+                                 * sommeil de la dalle) : paliers permis bien que la veille soit demandée */
     bool backlight_moving;      /* il n'est pas encore au niveau voulu */
     int preview_level;          /* aperçu de luminosité en cours (réglages), -1 sinon */
     uint32_t preview_ms;
@@ -239,6 +249,7 @@ static void stop_ringing(void)
 static void enter_standby_as(bool soft)
 {
     st.web_wanted = false;
+    st.peek = false;
     st.off_pending = soft;
     st.off_ms = platform_millis();
     if (!soft)
@@ -313,6 +324,45 @@ static void off_finish(void)
     }
 }
 
+/* --- La vue affichée, à l'allumage et à l'extinction ---------------------------------------- */
+
+/* Le poste passe de `old` à `next` par un geste de l'utilisateur. Écran allumé, la vue d'avant reste le
+ * temps que l'éclairage descende au noir (tick_backlight) ; écran éteint, elle change tout de suite. Un second
+ * geste pendant la descente : s'il ramène à la vue restée à l'écran, il n'y a plus rien à changer ; sinon la
+ * descente continue, vers la nouvelle vue. */
+static void view_begin(app_mode_t old, app_mode_t next)
+{
+    uint32_t now = platform_millis();
+    if (st.view_dim) {
+        if ((app_mode_t)st.view == next)
+            st.view_dim = false;
+        return;
+    }
+    st.view_black_ms = now;
+    if (st.backlight > 0 && old != next) {
+        st.view = (uint8_t)old;
+        st.view_dim = true;
+        st.view_ms = now;
+    }
+}
+
+/* Le poste passe en marche depuis `old` : depuis la veille, l'heure descend au noir, puis la vue de la radio
+ * monte ; depuis un réveil qui sonne, la vue change tout de suite */
+static void view_to_radio(app_mode_t old)
+{
+    if (old == APP_STANDBY)
+        view_begin(old, APP_RADIO);
+    else if (old != APP_RADIO)
+        st.view_dim = false;
+    /* (déjà en marche : une descente vers la vue de la radio, s'il y en a une, continue jusqu'au bout) */
+    st.peek = false;
+}
+
+app_mode_t app_view_mode(void)
+{
+    return st.view_dim ? (app_mode_t)st.view : st.mode;
+}
+
 /* --- Trois notes au changement d'écoute ---------------------------------------------------- */
 
 enum { HEARD_DIRECT, HEARD_REPLAY, HEARD_PHONE };
@@ -383,6 +433,7 @@ static void fire(int idx)
     if (st.mode == APP_RINGING)
         stop_ringing();
     off_finish();
+    st.view_dim = false;        /* l'écran du réveil tout de suite, sans passer par le noir */
     st.mode = APP_RINGING;
     st.ring_idx = idx;
     fx_reset();     /* un réveil sonne toujours avec le son normal, quel que soit l'effet laissé en route */
@@ -635,13 +686,25 @@ static void tick_backlight(uint32_t now_ms)
         level = active > idle ? active : idle;
     else
         level = idle;
+    /* On allume, on éteint : le noir d'abord, sur la vue d'avant ; la vue change (ui.c suit app_view_mode),
+     * l'interface redessine dans le noir, puis l'éclairage monte au niveau de la nouvelle vue */
+    if (st.view_dim) {
+        if (st.backlight <= 0 || now_ms - st.view_ms >= VIEW_DIM_MAX_MS) {
+            st.view_dim = false;
+            st.view_black_ms = now_ms;
+        } else {
+            level = 0;
+        }
+    }
+    if (!st.view_dim && st.backlight <= 0 && now_ms - st.view_black_ms < VIEW_BLACK_MS)
+        level = st.backlight < 0 ? level : 0;
     const int goal = level;
     if (level != st.backlight) {
         /* Progressif (ON_FADE_MS plus haut), sauf l'aperçu d'un réglage, qui suit le doigt, et le premier
          * niveau donné après le démarrage, où celui de la dalle n'est pas connu. */
         /* (et la basse consommation demandée : la carte ne tourne plus qu'un instant toutes les quinze
          * secondes, des paliers y traîneraient des dizaines de secondes) */
-        if (st.backlight >= 0 && st.preview_level < 0 && !(st.mode == APP_STANDBY && st.lp_requested)) {
+        if (st.backlight >= 0 && (st.preview_level < 0 || st.view_dim) && !(st.mode == APP_STANDBY && st.lp_requested && !st.peek)) {
             /* un palier par 50 ms écoulées : la durée ne dépend pas du rythme des tours */
             uint32_t steps = (now_ms - st.backlight_ms) / BACKLIGHT_STEP_MS;
             int at = st.backlight;
@@ -703,7 +766,7 @@ static void tick_low_power(uint32_t now_ms, int64_t now)
 {
     if (st.mode != APP_STANDBY || st.lp_requested || st.preroll_active || st.timer_end_ms || st.timer_ring_ms || st.off_pending)
         return;
-    if (st.backlight_moving)
+    if (st.backlight_moving || st.view_dim)
         return;     /* l'éclairage finit de descendre : endormie au milieu, la carte le garderait à mi-chemin */
     /* 20 s d'horloge avant de dormir ; une seconde seulement quand l'utilisateur vient d'éteindre la
      * radio avec le réglage « l'écran s'éteint » : le temps que l'interface revienne à l'horloge */
@@ -800,6 +863,7 @@ void app_radio_on(void)
     if (st.mode != APP_RADIO)
         LOG("app", "radio allumée");
     bool resumed = off_cancel();
+    view_to_radio(st.mode);
     st.mode = APP_RADIO;
     st.preroll_active = false;
     st.deep_off = false;
@@ -836,6 +900,11 @@ void app_standby(void)
     bool soft = was_on && heard_to_fade();
     if (soft)
         radio_fade_out(OFF_FADE_MS);
+    /* et l'écran descend au noir sur la vue de la radio ; l'heure ne vient qu'après, si elle doit rester */
+    if (was_on)
+        view_begin(APP_RADIO, APP_STANDBY);
+    else
+        st.view_dim = false;
     enter_standby_as(soft);
     /* L'utilisateur éteint la radio : avec le réglage « l'écran s'éteint », il s'éteint aussitôt.
      * Les autres retours en veille (réveil arrêté, rappel, démarrage) gardent leurs 20 s d'horloge. */
@@ -881,6 +950,7 @@ void app_snooze(void)
     st.snooze_utc = clock_utc() + a->snooze_min * 60;
     st.snooze_idx = st.ring_idx;
     LOG("app", "réveil %d : rappel dans %d min", st.ring_idx + 1, (int)a->snooze_min);
+    view_begin(APP_RINGING, APP_STANDBY);       /* l'écran du réveil descend au noir, l'heure vient ensuite */
     stop_ringing();
     enter_standby();
     rearm(clock_utc());
@@ -888,8 +958,14 @@ void app_snooze(void)
 
 void app_alarm_stop(void)
 {
-    if (st.mode == APP_RINGING)
+    /* Le réveil ne sonne déjà plus (rappel demandé, ou déjà arrêté) et son écran est en train de s'éteindre :
+     * un appui sur « Arrêter » qui tombe encore dessus n'annule pas le rappel. Un réveil doit sonner. */
+    if (st.mode != APP_RINGING && st.view_dim && st.view == APP_RINGING)
+        return;
+    if (st.mode == APP_RINGING) {
         LOG("app", "réveil %d : arrêté", st.ring_idx + 1);
+        view_begin(APP_RINGING, APP_STANDBY);
+    }
     stop_ringing();
     st.snooze_utc = 0;
     enter_standby();
@@ -971,9 +1047,12 @@ void app_play_station(uint16_t sid)
     settings_t *s = settings_get();
     if (!sid)
         return;
+    bool from_standby = st.mode == APP_STANDBY;
     if (st.mode == APP_RINGING)
         stop_ringing();
     if (st.mode != APP_RADIO) {
+        off_cancel();
+        view_to_radio(st.mode);
         st.mode = APP_RADIO;
         st.preroll_active = false;
         st.deep_off = false;
@@ -996,14 +1075,20 @@ void app_play_station(uint16_t sid)
         s->last_sid = sid;
         settings_save();
     }
+    /* poste allumé par ce choix (écran des stations en veille, page du module) : le son monte, comme au bouton */
+    if (from_standby && !phone_plays())
+        radio_soft_start(ON_FADE_MS);
 }
 
 void app_play_web(const webradio_t *w)
 {
     settings_t *s = settings_get();
+    bool from_standby = st.mode == APP_STANDBY;
     if (st.mode == APP_RINGING)
         stop_ringing();
     if (st.mode != APP_RADIO) {
+        off_cancel();
+        view_to_radio(st.mode);
         st.mode = APP_RADIO;
         st.preroll_active = false;
         st.deep_off = false;
@@ -1018,6 +1103,8 @@ void app_play_web(const webradio_t *w)
     st.web_wanted = false;
     webradio_play(w);
     webradio_set_last(w);
+    if (from_standby && !phone_plays())
+        radio_soft_start(ON_FADE_MS);
 }
 
 /* ---------------------------------------------------------------- présélections */
@@ -1190,11 +1277,21 @@ void app_user_activity(void)
     st.lp_requested = false;
     st.deep_off = false;
     st.dark_now = false;
+    st.peek = false;        /* (la veille n'est plus demandée : les paliers n'ont plus besoin de power.c) */
 }
 
 void app_peek(void)
 {
     st.dark_now = false;    /* l'éclairage revient, au niveau de la veille ; la veille reste demandée */
+    st.peek = true;         /* par paliers : power.c tient la carte éveillée pendant ce temps */
+}
+
+bool app_fade_dark(void)
+{
+    st.dark_now = true;
+    st.peek = true;
+    /* (le minuteur qui tourne garde l'écran allumé : rien à attendre, power.c fait comme avant) */
+    return st.backlight <= 0 || st.timer_end_ms || st.timer_ring_ms;
 }
 
 bool app_low_power_wanted(void)
@@ -1220,4 +1317,5 @@ void app_display_restored(void)
 {
     st.backlight = 0;       /* la dalle sort de son sommeil image éteinte : l'éclairage remonte de zéro */
     st.backlight_ms = platform_millis();
+    st.peek = false;
 }

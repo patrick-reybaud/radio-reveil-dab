@@ -220,8 +220,10 @@ static int screenshot(const char *name, const char *path)
         tap = strchr(tap, ';');
         if (tap || !getenv("SIM_HOLD"))
             tap_state = LV_INDEV_STATE_RELEASED;
+        /* une série d'images commence, elle, dès le relâchement ; SIM_APRES=<ms> : l'état est lu ce temps-là
+         * après le dernier toucher, au lieu de 700 ms (pour voir un écran en train de changer) */
         if (tap || !getenv("SIM_SHOTS"))
-            run_for(700);   /* une série d'images commence, elle, dès le relâchement */
+            run_for(!tap && getenv("SIM_APRES") ? (uint32_t)atoi(getenv("SIM_APRES")) : 700);
         if (!tap)
             break;
         tap++;

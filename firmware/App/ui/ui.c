@@ -19,7 +19,9 @@ radio_status_t ui_rs;
 
 static lv_obj_t *screens[UI_SCR_COUNT];
 static ui_scr_t current = UI_SCR_STANDBY, previous = UI_SCR_STANDBY;
-static app_mode_t last_mode;
+static app_mode_t last_mode;        /* la vue affichée (app_view_mode) */
+static app_mode_t last_real;        /* le mode du poste, qui peut changer puis revenir sans que la vue bouge */
+static bool home_due;
 static uint32_t last_inactive;
 static lv_obj_t *modal;
 
@@ -649,7 +651,8 @@ void ui_show(ui_scr_t scr)
 
 void ui_home(void)
 {
-    switch (app_mode()) {
+    /* (la vue : en retard sur le mode quand on allume ou qu'on éteint, le temps du passage par le noir) */
+    switch (app_view_mode()) {
     case APP_RADIO: ui_show(UI_SCR_RADIO); break;
     case APP_RINGING: ui_show(UI_SCR_RINGING); break;
     default: ui_show(UI_SCR_STANDBY); break;
@@ -853,7 +856,8 @@ void ui_init(void)
     screens[UI_SCR_WEB] = scr_web_create();
     screens[UI_SCR_WEB_FIND] = scr_web_find_create();
     radio_get_status(&ui_rs);
-    last_mode = app_mode();
+    last_mode = app_view_mode();
+    last_real = app_mode();
     ui_home();
 }
 
@@ -877,9 +881,17 @@ void ui_tick(void)
         app_user_activity();
     last_inactive = inactive;
 
-    app_mode_t mode = app_mode();
-    if (mode != last_mode) {
-        last_mode = mode;
+    /* L'écran suit la vue, en retard sur le mode le temps du passage par le noir. Si le mode a changé puis
+     * est revenu pendant ce temps (allumé puis éteint aussitôt), la vue n'a pas bougé, mais on revient quand
+     * même à l'accueil : un menu resté ouvert agirait sur un écran qui s'éteint. */
+    app_mode_t mode = app_mode(), view = app_view_mode();
+    if (mode != last_real) {
+        last_real = mode;
+        home_due = true;
+    }
+    if (view != last_mode || (home_due && view == mode)) {
+        last_mode = view;
+        home_due = false;
         ui_home();
         return;
     }
