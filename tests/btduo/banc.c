@@ -1982,12 +1982,13 @@ static void sc_volume(void)
     CHECK(bt_speaker_volume() == BT_SPK_VOL_UNKNOWN, "sans enceinte : volume inconnu");
     remote_t *s = vol_spk(AV_OK, 0);
     CHECK(s->vol_cmds == 1 && s->volume == 127, "demandé une fois, au maximum (%d demande(s), volume %d)", s->vol_cmds, s->volume);
-    CHECK(seen("SPK VOL 127") == 1 && bt_speaker_volume() == 127, "dit à la radio (%s)", last("SPK VOL"));
+    CHECK(seen("SPK VOL 127") >= 1 && bt_speaker_volume() == 127, "dit à la radio (%s)", last("SPK VOL"));
     check_streaming(s, "pendant ce temps");
     /* l'utilisateur la baisse : le poste ne le contrarie pas */
     s->volume = 20;
     run(60000);
     CHECK(s->vol_cmds == 1 && s->volume == 20, "baissée depuis l'enceinte : elle le reste (%d)", s->volume);
+    CHECK(seen("SPK VOL 127") == 3, "dit trois fois à la radio, pas davantage (%d)", seen("SPK VOL 127"));
     /* la radio redémarre, et redemande où en est le module : le volume est redit */
     int e0 = n_evs;
     bt_command("MODE");
@@ -1997,10 +1998,13 @@ static void sc_volume(void)
     bt_command("SPK OFF");
     run(500);
     CHECK(!s->sig && !s->ctl && bt_speaker_volume() == BT_SPK_VOL_UNKNOWN, "« SPK OFF » : signalisation et commande fermées");
+    e0 = n_evs;
+    run(20000);
+    CHECK(!seen_from(e0, "SPK VOL"), "lâchée : plus rien n'est redit");
     /* reprise : redemandé, la liaison est neuve */
     bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
     run(6000);
-    CHECK(s->vol_cmds == 2 && s->volume == 127 && seen("SPK VOL 127") == 3, "reliée de nouveau : redemandé (%d)", s->vol_cmds);
+    CHECK(s->vol_cmds == 2 && s->volume == 127 && seen_from(e0, "SPK VOL 127") >= 1, "reliée de nouveau : redemandé (%d)", s->vol_cmds);
 }
 
 static void sc_volume_ouverte(void)
@@ -2014,7 +2018,7 @@ static void sc_volume_ouverte(void)
             fails = 0;
             bt_on();
             remote_t *s = vol_spk(AV_OK, when[i]);
-            CHECK(s->vol_cmds == 1 && s->volume == 127 && seen("SPK VOL 127") == 1,
+            CHECK(s->vol_cmds == 1 && s->volume == 127 && seen("SPK VOL 127") >= 1,
                   "ouverte par elle après %u ms : réglée une fois (%d demande(s), volume %d)", (unsigned)when[i], s->vol_cmds, s->volume);
             check_streaming(s, "pendant ce temps");
             bt_command("SPK OFF");
@@ -2069,7 +2073,7 @@ static void sc_volume_tel(void)
     run(4000);
     CHECK(p->ctl != NULL, "commande ouverte avec le téléphone");
     remote_t *s = vol_spk(AV_OK, 0);
-    CHECK(s->vol_cmds == 1 && s->volume == 127 && seen("SPK VOL 127") == 1, "enceinte au maximum");
+    CHECK(s->vol_cmds == 1 && s->volume == 127 && seen("SPK VOL 127") >= 1, "enceinte au maximum");
     CHECK(p->vol_cmds == 0 && p->volume == 33, "le volume du téléphone n'est pas touché");
     check_streaming(s, "avec un téléphone");
     bt_command("SPK OFF");

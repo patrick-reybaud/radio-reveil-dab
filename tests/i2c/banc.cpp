@@ -70,6 +70,7 @@ static struct {
     int left;
     uint8_t tx, rx, held;
 } p;
+static double busy_lag, busy_off;   /* « occupé » retombe ce temps après la fin d'échange ; échéance, 0 : aucune */
 static uint32_t moder, odr = 0x3000, enr;
 
 static void go(phase_t ph, double us) { p.ph = ph; p.due = t_us + us; }
@@ -105,6 +106,10 @@ static void step(void)              /* fait avancer le périphérique jusqu'à m
 {
     if (!(enr & RCC_APB4ENR_I2C4EN))
         return;
+    if (busy_off && t_us >= busy_off) {
+        busy_off = 0;
+        p.isr &= ~(uint32_t)I2C_ISR_BUSY;
+    }
     while (p.ph != IDLE && p.ph != TXWAIT && p.ph != TC && p.ph != RXHELD && p.due <= t_us) {
         double now = t_us;
         t_us = p.due;               /* chaque étape part de la fin de la précédente */
@@ -150,7 +155,11 @@ static void step(void)              /* fait avancer le périphérique jusqu'à m
             }
             break;
         case STOPPING:
-            p.isr = (p.isr | I2C_ISR_STOPF) & ~(uint32_t)I2C_ISR_BUSY;
+            p.isr |= I2C_ISR_STOPF;
+            if (busy_lag)
+                busy_off = t_us + busy_lag;
+            else
+                p.isr &= ~(uint32_t)I2C_ISR_BUSY;
             slave.talking = false;
             p.ph = IDLE;
             break;
@@ -219,6 +228,7 @@ uint32_t reg::operator=(uint32_t v)
         if ((p.cr1 & I2C_CR1_PE) && !(v & I2C_CR1_PE)) {
             slave_freeze();
             p.isr = I2C_ISR_TXE;
+            busy_off = 0;
             p.cr2 &= ~(uint32_t)(I2C_CR2_START | I2C_CR2_STOP | I2C_CR2_NACK);
             p.ph = IDLE;
         }
@@ -334,6 +344,7 @@ static void power_on(void)
     scl = sda = true;
     present = true;
     preempt_at = -1;
+    busy_lag = busy_off = 0;
     memset(&hbus_i2c4, 0, sizeof hbus_i2c4);
     hbus_i2c4.Instance = I2C4;
     hbus_i2c4.State = HAL_I2C_STATE_READY;
@@ -365,7 +376,8 @@ int main(void)
     double t0 = t_us;
     CHECK(sees_raw(true));
     const long per_read = accesses;
-    printf("une lecture du tactile : %ld accès aux registres, %.0f µs\n", per_read, t_us - t0);
+    const double read_us = t_us - t0;
+    printf("une lecture du tactile : %ld accès aux registres, %.0f µs\n", per_read, read_us);
 
     /* --- Une autre tâche prend la main à chaque instant possible de la lecture, une fois */
     for (double hold : {5000.0, 19000.0, 41000.0}) {
@@ -433,6 +445,22 @@ int main(void)
     CHECK(life(sees_raw) == 0);
     p.isr |= I2C_ISR_BUSY;
     CHECK(life(sees) == 50);
+
+    /* --- « Occupé » qui retombe un peu après la fin d'échange : le bus est en ordre, rien n'est à refaire */
+    for (double lag : {0.3, 2.0, 10.0, 40.0}) {
+        power_on();
+        busy_lag = lag;
+        uint32_t f = n_freed;
+        double longest = 0;
+        for (int i = 0; i < 200; i++, t_us += 10000) {
+            finger(i / 10 & 1);
+            double at = t_us;
+            CHECK(sees(i / 10 & 1));
+            longest = t_us - at > longest ? t_us - at : longest;
+        }
+        CHECK(n_freed == f && longest < read_us + 120);         /* une lecture, pas deux */
+        printf("« occupé » en retard de %4.1f µs : %u remise(s) en marche, lecture la plus longue %.0f µs\n", lag, (unsigned)(n_freed - f), longest);
+    }
 
     /* --- Composant muet (débranché, en panne) : rien à remettre en ordre, dit une fois, et son retour aussi */
     power_on();

@@ -68,6 +68,8 @@ static const char *TAG = "bt";
 #define SPK_VOL_TRIES 10
 #define SPK_VOL_ANSWER_MS 3000    /* sans réponse de l'enceinte passé ce temps : elle ne se laisse pas régler */
 #define SPK_VOL_MAX 127
+#define SPK_VOL_SAY_MS 5000       /* dit à la radio, puis redit deux fois : un message peut se perdre */
+#define SPK_VOL_SAYS 3
 #define DEV_NAME_MAX 37
 #define META_MAX 40               /* octets d'un titre, d'un artiste, d'un album envoyés à la radio */
 
@@ -145,7 +147,7 @@ static struct {
     bd_addr_t addr;
     bool sent;                  /* demande partie, réponse attendue */
     bool done;                  /* répondu, ou renoncé : rien de plus pour cette liaison */
-    int tries;
+    int tries, says;
     int8_t level;               /* BT_SPK_VOL_UNKNOWN, BT_SPK_VOL_REFUSED, ou le volume qu'elle annonce (0 à 127) */
 } spkvol = {.level = BT_SPK_VOL_UNKNOWN};
 
@@ -433,11 +435,25 @@ static void spkvol_give_up(const char *why, unsigned code)
     ESP_LOGI(TAG, "enceinte : son volume propre ne se règle pas d'ici (%s, 0x%02x)", why, code);
 }
 
+/* Dit à la radio le volume que l'enceinte a pris : son curseur descend alors plus bas pour elle */
+static void spkvol_say(void)
+{
+    if (spkvol.level < 0 || spkvol.says >= SPK_VOL_SAYS)
+        return;
+    link_event("SPK VOL %d", spkvol.level);
+    if (++spkvol.says < SPK_VOL_SAYS)
+        spkvol_after(SPK_VOL_SAY_MS);
+}
+
 static void spkvol_cb(btstack_timer_source_t *t)
 {
     (void)t;
-    if (spk.state != SPK_STREAMING || spkvol.done)
+    if (spk.state != SPK_STREAMING)
         return;
+    if (spkvol.done) {
+        spkvol_say();
+        return;
+    }
     if (spkvol.sent) {
         spkvol_give_up("pas de réponse", 0);
         return;
@@ -484,7 +500,7 @@ static void spkvol_reset(void)
         avrcp_disconnect(spkvol.cid);
     spkvol.cid = 0;
     spkvol.sent = spkvol.done = false;
-    spkvol.tries = 0;
+    spkvol.tries = spkvol.says = 0;
     spkvol.level = BT_SPK_VOL_UNKNOWN;
 }
 
@@ -502,7 +518,7 @@ static void spkvol_answer(uint8_t ctype, uint8_t volume)
     spkvol.done = true;
     spkvol.level = (int8_t)(volume & 0x7F);
     ESP_LOGI(TAG, "enceinte : son volume propre est mis à %d/127", spkvol.level);
-    link_event("SPK VOL %d", spkvol.level);
+    spkvol_say();
 }
 
 int bt_speaker_volume(void)

@@ -40,8 +40,10 @@ void i2c_bus_unlock(void)
  * lecture d'un registre de l'I2C4 passe par le bus APB4 et prend plus de 50 ns */
 static void half_bit(void)
 {
-    for (int i = 0; i < 100; i++)
-        (void)I2C4->ISR;
+    for (int i = 0; i < 100; i++) {
+        uint32_t isr = I2C4->ISR;       /* (dans une variable : l'essai sur Mac, en C++, ne lirait rien sinon) */
+        (void)isr;
+    }
 }
 
 /* SCL et SDA (PD12, PD13) : sorties à drain ouvert commandées à la main, ou de nouveau au périphérique */
@@ -65,10 +67,21 @@ static void pin(uint32_t mask, bool high)
  * la fin ou le refus d'un échange que personne n'a vus */
 #define LEFT_OVER (I2C_ISR_BUSY | I2C_ISR_RXNE | I2C_ISR_STOPF | I2C_ISR_NACKF)
 
+/* Échange fini pour le pilote : il a vu la fin sur les fils, « occupé » peut mettre un instant de plus à
+ * retomber. Cinquante microsecondes au plus lui sont laissées ; il n'y a rien à attendre d'ordinaire. */
+static bool in_order(void)
+{
+    if (hbus_i2c4.State != HAL_I2C_STATE_READY)
+        return false;
+    for (int i = 0; i < 10 && (I2C4->ISR & LEFT_OVER) == I2C_ISR_BUSY; i++)
+        half_bit();
+    return !(I2C4->ISR & LEFT_OVER);
+}
+
 bool i2c_bus_repair(void)
 {
     i2c_bus_check();
-    if (hbus_i2c4.State == HAL_I2C_STATE_RESET || (!(I2C4->ISR & LEFT_OVER) && hbus_i2c4.State == HAL_I2C_STATE_READY))
+    if (hbus_i2c4.State == HAL_I2C_STATE_RESET || in_order())
         return false;       /* pas encore initialisé, ou en ordre : un composant qui ne répond pas, c'est autre chose */
     /* Le pilote d'I2C de ST, quand son délai expire, rend la main sans finir l'échange. Selon l'instant, le
      * périphérique garde SCL à zéro et « occupé », et tous les échanges suivants échouent ; ou il finit
