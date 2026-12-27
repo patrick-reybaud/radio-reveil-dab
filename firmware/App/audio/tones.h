@@ -18,6 +18,14 @@ typedef enum {
     TONE_COUNT
 } tone_id_t;
 
+/* Signaux du poste, hors de la liste des sonneries que l'on choisit pour un réveil : trois notes de cloche,
+ * jouées une fois, puis le silence. Montantes quand l'écoute passe au téléphone ou au replay, descendantes
+ * quand elle revient à la radio (app.c). */
+#define TONE_SWITCH_UP TONE_COUNT
+#define TONE_SWITCH_DOWN (TONE_COUNT + 1)
+#define TONE_ALL (TONE_COUNT + 2)       /* tous les numéros que tone_init() connaît */
+#define TONE_SWITCH_MS 1900             /* passé ce temps il n'en reste rien à entendre : on peut couper */
+
 const char *tone_name(uint8_t id);
 
 #define TONE_DELAY_MAX 19200   /* 400 ms à 48 kHz */

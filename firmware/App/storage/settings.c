@@ -9,6 +9,7 @@
 #include "blob.h"
 #include "eq.h"
 #include "platform.h"
+#include "sons.h"
 #include "tones.h"
 
 #define SETTINGS_VER 2
@@ -48,6 +49,14 @@ uint8_t settings_volume_floor(const settings_t *s)
     return f > s->volume_max ? s->volume_max : f;   /* le volume maximal reste toujours audible */
 }
 
+/* Un numéro de sonnerie qui se choisit : une sonnerie du poste, ou un son déposé par l'utilisateur. Jusqu'à la
+ * radio 0.18.2 seules les premières passaient : un son de l'utilisateur choisi pour un réveil ou le minuteur
+ * redevenait la cloche ou le carillon à l'écriture suivante des réglages, deux secondes après. */
+static bool ring_id_ok(uint8_t id)
+{
+    return id < TONE_COUNT || (id >= SON_TONE_BASE && id < SON_TONE_BASE + SONS_MAX);
+}
+
 static void sanitize(settings_t *s)
 {
     if (s->volume_max < SETTINGS_VOLUME_MAX_MIN || s->volume_max > 100)
@@ -69,7 +78,7 @@ static void sanitize(settings_t *s)
     if (s->bright_night > 100) s->bright_night = 100;
     if (s->bright_day < SETTINGS_BRIGHT_MIN) s->bright_day = SETTINGS_BRIGHT_MIN;
     if (s->bright_night < SETTINGS_BRIGHT_MIN) s->bright_night = SETTINGS_BRIGHT_MIN;
-    if (s->timer_tone >= TONE_COUNT) s->timer_tone = TONE_CHIME;
+    if (!ring_id_ok(s->timer_tone)) s->timer_tone = TONE_CHIME;
     if (s->eq_preset >= eq_preset_count()) s->eq_preset = 0;
     if (s->eq_bass > EQ_TONE_MAX || s->eq_bass < -EQ_TONE_MAX) s->eq_bass = 0;
     if (s->eq_treble > EQ_TONE_MAX || s->eq_treble < -EQ_TONE_MAX) s->eq_treble = 0;
@@ -87,7 +96,7 @@ static void sanitize(settings_t *s)
         if (a->volume > 100) a->volume = 100;
         if (a->fade_s > 120) a->fade_s = 120;
         if (a->snooze_min < 1 || a->snooze_min > 30) a->snooze_min = 9;
-        if (a->tone >= TONE_COUNT) a->tone = TONE_BELL;
+        if (!ring_id_ok(a->tone)) a->tone = TONE_BELL;
     }
 }
 

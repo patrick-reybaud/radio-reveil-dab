@@ -3,12 +3,18 @@
 #include <string.h>
 
 #include "app.h"
+#include "audio_out.h"
+#include "btctl.h"
 #include "clock.h"
+#include "duoctl.h"
 #include "platform.h"
 #include "replay.h"
 #include "storage_backend.h"
 
 void duoctl_init(void) {}      /* le profil des enceintes : tests/duo */
+duoctl_status_t fake_duo;
+void duoctl_get(duoctl_status_t *out) { *out = fake_duo; }
+bool fake_paused;
 
 int64_t fake_utc;
 uint32_t fake_ms = 1000;
@@ -76,6 +82,7 @@ void radio_get_status(radio_status_t *st)
     rs.sid = fake_playing_sid;
     rs.state = fake_playing_sid ? fake_radio_state : RADIO_OFF;
     rs.muted = fake_muted;
+    rs.paused = fake_paused;
     rs.volume = fake_volume;
     *st = rs;
 }
@@ -99,6 +106,13 @@ void replay_pause(bool pause)
         rp.state = pause ? REPLAY_PAUSED : REPLAY_PLAYING;
 }
 bool fake_web_active(void) { return rp.state != REPLAY_OFF && rp.live; }
+/* Une émission en replay : demandée (elle s'entend après fake_web_delay_ms), puis finie */
+void fake_episode(bool on)
+{
+    rp.live = false;
+    rp.state = on ? REPLAY_STARTING : REPLAY_OFF;
+    web_asked_ms = fake_ms;
+}
 bool webradio_supported(void) { return fake_web_supported; }
 void webradio_play(const webradio_t *w)
 {
@@ -122,27 +136,60 @@ void fake_web_drop(void)
     rp.fail_seq++;
 }
 
+/* Allumage et extinction en douceur (radio.c). Comme la vraie radio : une extinction en cours le reste jusqu'à
+ * l'arrêt, ou jusqu'à ce qu'un ordre fasse jouer autre chose (lecture, sonnerie, montée d'un réveil, remise à
+ * l'heure), qui l'annule. */
+bool fake_fading;
+int fake_soft_starts, fake_fade_outs, fake_stop_calls;
+void radio_soft_start(uint16_t ms) { fake_soft_starts += ms != 0; }
+void radio_fade_out(uint16_t ms) { fake_fading = ms != 0; fake_fade_outs += ms != 0; }
+
 /* comme la vraie radio : jouer une station DAB+ ou éteindre arrête ce que joue le lecteur */
-void radio_play(uint16_t sid) { fake_playing_sid = sid; fake_play_calls++; replay_stop(); }
-void radio_stop(void) { fake_playing_sid = 0; replay_stop(); }
+void radio_play(uint16_t sid) { fake_playing_sid = sid; fake_play_calls++; fake_fading = false; replay_stop(); }
+void radio_stop(void) { fake_playing_sid = 0; fake_stop_calls++; fake_fading = false; replay_stop(); }
 void radio_set_volume(uint8_t volume) { fake_volume = volume; }
-void radio_fade_in(uint8_t volume, uint16_t seconds) { (void)seconds; fake_volume = volume; fake_fade_calls++; }
+void radio_fade_in(uint8_t volume, uint16_t seconds) { (void)seconds; fake_volume = volume; fake_fade_calls++; fake_fading = false; }
 void radio_mute(bool mute) { fake_muted = mute; }
 void radio_eq_update(void) {}
 void radio_pause(void) {}
 void radio_resume(void) {}
 void radio_go_live(void) {}
 void radio_seek(int32_t seconds) { (void)seconds; }
-void radio_scan_start(bool reset) { (void)reset; }
+void radio_scan_start(bool reset) { (void)reset; fake_fading = false; }
 void radio_scan_cancel(void) {}
 uint8_t fake_tone_id;
 bool fake_overlay;
-void radio_tone(bool on, uint8_t tone) { fake_tone = on; fake_tone_id = tone; }
+void radio_tone(bool on, uint8_t tone) { fake_tone = on; fake_tone_id = tone; if (on) fake_fading = false; }
 /* Sons de l'utilisateur (audio/sons.c) : ceux que la page de configuration vient de supprimer */
 uint8_t fake_sons_deleted;
 uint8_t sons_take_deleted(void) { uint8_t d = fake_sons_deleted; fake_sons_deleted = 0; return d; }
-void radio_overlay(uint8_t tone, uint32_t ms, uint8_t volume) { (void)tone; (void)volume; fake_overlay = ms != 0; }
+/* Son superposé : le dernier demandé, et jusqu'à quand il dure (0 : jusqu'à l'arrêt) */
+int fake_overlay_calls;
+uint8_t fake_overlay_tone, fake_overlay_volume;
+static uint32_t overlay_until;
+void radio_overlay(uint8_t tone, uint32_t ms, uint8_t volume)
+{
+    fake_overlay = ms != 0;
+    if (ms) {
+        fake_overlay_calls++;
+        fake_overlay_tone = tone;
+        fake_overlay_volume = volume;
+    }
+    overlay_until = ms && ms != RADIO_OVERLAY_FOREVER ? (fake_ms + ms) | 1u : 0;
+}
+bool radio_tone_active(void)
+{
+    if (fake_overlay && overlay_until && (int32_t)(fake_ms - overlay_until) >= 0)
+        fake_overlay = false;       /* il a fini de lui-même */
+    return fake_tone || fake_overlay;
+}
 void radio_sync_time(void) { fake_sync_calls++; }
+
+/* Téléphone (bt/btctl.c) et bips de la mesure au micro (audio/audio_out.c) */
+btctl_status_t fake_bt;
+void btctl_get(btctl_status_t *out) { *out = fake_bt; }
+uint8_t fake_bips_left;
+uint8_t audio_out_bips_left(void) { return fake_bips_left; }
 bool radio_get_slide(const uint16_t **p, uint16_t *w, uint16_t *h) { (void)p; (void)w; (void)h; return false; }
 
 /* traces des fichiers de logique (stubs/log.h) : muettes dans les essais */

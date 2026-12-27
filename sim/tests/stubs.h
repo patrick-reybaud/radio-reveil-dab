@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "btctl.h"
+#include "duoctl.h"
 #include "radio.h"
 
 extern int64_t fake_utc;
@@ -23,6 +25,13 @@ extern int64_t fake_alarm_mark;      /* ce que la plateforme garde d'un redémar
 extern bool fake_clock_set;
 extern int64_t fake_dab_sync;
 extern int fake_sync_calls;
+/* fondus de l'allumage et de l'extinction, sons superposés, téléphone, bips de mesure */
+extern bool fake_fading;
+extern int fake_soft_starts, fake_fade_outs, fake_stop_calls, fake_overlay_calls;
+extern uint8_t fake_overlay_tone, fake_overlay_volume, fake_bips_left;
+extern btctl_status_t fake_bt;
+extern duoctl_status_t fake_duo;     /* enceinte Bluetooth : reliée, et qui joue quoi */
+extern bool fake_paused;             /* le direct est en pause */
 
 /* Radio en ligne : le module est-il là, combien de fois une station a été demandée, le temps qu'elle
  * met à s'entendre (UINT32_MAX : elle se connecte sans fin), et si la demande échoue aussitôt */
@@ -32,6 +41,7 @@ extern uint32_t fake_web_delay_ms;
 bool fake_web_playing(void);                /* une radio en ligne s'entend */
 bool fake_web_active(void);                 /* le lecteur a une radio en ligne en main, entendue ou non */
 void fake_web_drop(void);                   /* le flux se perd en pleine écoute */
+void fake_episode(bool on);                 /* une émission en replay commence, ou finit */
 
 void fake_advance(uint32_t seconds);        /* avance le temps seconde par seconde avec app_tick */
 

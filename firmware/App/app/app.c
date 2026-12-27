@@ -9,6 +9,8 @@
 
 #include <string.h>
 
+#include "audio_out.h"
+#include "btctl.h"
 #include "clock.h"
 #include "duoctl.h"
 #include "fx.h"
@@ -30,6 +32,22 @@
 #define UNSET_SYNC_PERIOD_MS 600000         /* heure inconnue : une demande au DAB toutes les 10 min */
 #define PREVIEW_MS 2000                     /* durée d'un aperçu de luminosité après le dernier geste */
 #define ACTIVITY_BOOST_MS 20000             /* éclairage relevé après un toucher en veille */
+/* Allumage et extinction en douceur. Le son monte à partir du premier son sorti (l'accord prend une à
+ * trois secondes) ; il descend avant que la radio s'arrête. L'éclairage, lui, avance par paliers d'un
+ * quart environ à chaque tour (50 ms) : l'œil juge des rapports, pas des écarts ; 0,6 s de l'écran éteint
+ * au plein éclairage, fini avant DARK_NOW_MS, où l'écran s'endort ; la basse consommation attend l'arrêt du son. */
+#define ON_FADE_MS 1200
+#define OFF_FADE_MS 700
+/* L'arrêt vient un peu après la fin de la descente : quand le poste joue avec une enceinte Bluetooth, son
+ * haut-parleur est retardé pour tomber avec elle, et finit donc sa descente après elle. */
+#define OFF_STOP_MS (OFF_FADE_MS + 300)
+#define BACKLIGHT_FLOOR 5           /* en dessous, la dalle s'éteint d'elle-même (display.h) */
+#define BACKLIGHT_STEP_MS 50u
+/* Trois notes de cloche quand l'écoute change de nature (tones.h) : montantes vers le téléphone ou une
+ * émission en replay, descendantes au retour à la radio. Le téléphone doit jouer depuis un moment : le son
+ * d'une notification, qui prend la place de la radio une seconde, n'est pas un changement d'écoute. */
+#define HEARD_PHONE_MS 1500
+#define HEARD_DIRECT_MS 300
 #define TIMER_RING_MAX_MS (5u * 60 * 1000)   /* le minuteur sonne au plus 5 min */
 #define WEB_RETRY_MS 5000                   /* radio en ligne qui ne vient pas : nouvelle demande */
 #define WEB_RESUME_MS 30000                 /* reprise à l'allumage : au-delà, on en reste au DAB+ */
@@ -59,7 +77,15 @@ static struct {
     bool lp_requested;
     bool deep_off;
     bool dark_now;              /* radio éteinte par l'utilisateur, réglage « l'écran s'éteint » : sans attendre */
+    bool off_pending;           /* radio éteinte par l'utilisateur : le son descend, l'arrêt suit (tick_off) */
+    uint32_t off_ms;
+    /* ce qui s'écoute, pour les trois notes du changement : retenu, vu à l'instant, et depuis quand */
+    uint8_t heard, heard_seen;
+    bool heard_known;
+    uint32_t heard_ms, chime_ms;
     int backlight;
+    uint32_t backlight_ms;      /* dernier palier de l'éclairage progressif */
+    bool backlight_moving;      /* il n'est pas encore au niveau voulu */
     int preview_level;          /* aperçu de luminosité en cours (réglages), -1 sinon */
     uint32_t preview_ms;
     int64_t wakeup_set;
@@ -209,16 +235,145 @@ static void stop_ringing(void)
     st.ring_idx = -1;
 }
 
-static void enter_standby(void)
+/* `soft` : le son est en train de descendre (radio_fade_out), tick_off arrêtera la radio ensuite */
+static void enter_standby_as(bool soft)
 {
     st.web_wanted = false;
-    radio_stop();
+    st.off_pending = soft;
+    st.off_ms = platform_millis();
+    if (!soft)
+        radio_stop();
     radio_mute(false);
     st.mode = APP_STANDBY;
     st.preroll_active = false;
     st.lp_requested = false;
     st.dark_now = false;
-    note_activity(platform_millis());
+    note_activity(st.off_ms);
+}
+
+static void enter_standby(void)
+{
+    enter_standby_as(false);
+}
+
+static bool phone_plays(void)
+{
+    btctl_status_t bt;
+    btctl_get(&bt);
+    return bt.phone && bt.phone_playing;
+}
+
+/* Y a-t-il, à l'extinction, un son qui va s'arrêter et qui vaut d'être descendu ? Pas celui du téléphone,
+ * qui continue de jouer poste en veille ; pas sous le seuil où l'ampli est coupé. */
+static bool heard_to_fade(void)
+{
+    radio_status_t rs;
+    replay_status_t rp;
+    if (app_volume_cut() || phone_plays())
+        return false;
+    radio_get_status(&rs);
+    replay_get(&rp);
+    return (rs.state == RADIO_PLAYING && !rs.paused && !rs.muted) || rp.state == REPLAY_PLAYING;
+}
+
+/* Extinction en douceur : la descente finie, la radio s'arrête. Rien d'autre n'a pu commencer entre-temps
+ * sans passer par off_cancel() ou off_finish() : rallumage, réveil, pré-démarrage ; et la remise à l'heure
+ * attend (tick_time_sync). Reste la recherche de stations, lancée depuis l'écran : on ne l'arrête pas. */
+static void tick_off(uint32_t now_ms)
+{
+    radio_status_t rs;
+    if (!st.off_pending || now_ms - st.off_ms < OFF_STOP_MS)
+        return;
+    st.off_pending = false;
+    radio_get_status(&rs);
+    if (st.mode == APP_STANDBY && !st.preroll_active && rs.state != RADIO_SCANNING)
+        radio_stop();
+    else
+        radio_fade_out(0);
+}
+
+/* Une extinction en douceur en cours, quand on rallume : elle n'a plus lieu, ce qui jouait continue.
+ * true : c'était le cas. */
+static bool off_cancel(void)
+{
+    if (!st.off_pending)
+        return false;
+    st.off_pending = false;
+    radio_fade_out(0);
+    return true;
+}
+
+/* La même, quand un réveil ou son pré-démarrage arrive : l'arrêt est fait tout de suite, et ils partent
+ * d'une radio arrêtée, comme ils en ont l'habitude */
+static void off_finish(void)
+{
+    if (st.off_pending) {
+        st.off_pending = false;
+        radio_stop();
+    }
+}
+
+/* --- Trois notes au changement d'écoute ---------------------------------------------------- */
+
+enum { HEARD_DIRECT, HEARD_REPLAY, HEARD_PHONE };
+
+/* Ce qui s'écoute : le direct (DAB+ ou radio en ligne), une émission en replay, ou le téléphone. Une radio en
+ * ligne est du direct : passer d'elle au DAB+ n'est pas un « retour à la radio ». Le replay compte dès qu'il
+ * est demandé : le DAB+ se tait à ce moment-là, les notes occupent l'attente. */
+static uint8_t heard_now(void)
+{
+    replay_status_t rp;
+    if (phone_plays())
+        return HEARD_PHONE;
+    replay_get(&rp);
+    return rp.state != REPLAY_OFF && !rp.live ? HEARD_REPLAY : HEARD_DIRECT;
+}
+
+/* Le volume des notes : celui de l'écoute. Quand l'enceinte Bluetooth joue seule (le poste se tait), son
+ * programme suit une pente plus douce que celle du poste (audio_out.c, tap_apply : enceinte réglée à son
+ * maximum par le module) ; les notes, qui partent chez elle au gain des sons superposés, y seraient 7 à
+ * 17 dB sous le programme. On leur donne le volume qui tombe sur cette pente. */
+static uint8_t chime_volume(void)
+{
+    uint8_t v = settings_get()->volume;
+    duoctl_status_t d;
+    duoctl_get(&d);
+    if (d.speaker && d.mode == DUO_OFF)
+        v = (uint8_t)(v < 50 ? v * 3 / 2 : 50 + v / 2);
+    return v;
+}
+
+static void tick_heard(uint32_t now_ms)
+{
+    uint8_t h = heard_now();
+    /* Hors marche (veille, réveil qui sonne), rien à annoncer ; au retour en marche, on repart de ce qui
+     * s'écoute alors, sans notes : allumer le poste n'est pas un changement d'écoute. */
+    if (st.mode != APP_RADIO) {
+        st.heard_known = false;
+        return;
+    }
+    if (!st.heard_known || h != st.heard_seen) {
+        st.heard_seen = h;
+        st.heard_ms = now_ms;
+        if (!st.heard_known) {
+            st.heard_known = true;
+            st.heard = h;
+        }
+    }
+    if (h == st.heard)
+        return;
+    if (now_ms - st.heard_ms < (h == HEARD_PHONE ? HEARD_PHONE_MS : h == HEARD_DIRECT ? HEARD_DIRECT_MS : 0u))
+        return;
+    st.heard = h;
+    /* Pas par-dessus une autre sonnerie (minuteur, essai d'un réveil) : il n'y a qu'une voie superposée, les
+     * notes la lui prendraient. Ni pendant la mesure au micro, que le téléphone écoute, ni ampli coupé. Les
+     * notes d'avant, elles, cèdent la place. */
+    bool ours = st.chime_ms && now_ms - st.chime_ms < TONE_SWITCH_MS;
+    if (st.timer_ring_ms || (!ours && radio_tone_active()) || audio_out_bips_left() || app_volume_cut())
+        return;
+    st.chime_ms = now_ms | 1u;
+    radio_overlay(h == HEARD_DIRECT ? TONE_SWITCH_DOWN : TONE_SWITCH_UP, TONE_SWITCH_MS, chime_volume());
+    LOG("app", "écoute : %s", h == HEARD_PHONE ? "téléphone" : h == HEARD_REPLAY ? "replay" : "retour à la radio");
 }
 
 static void fire(int idx)
@@ -227,6 +382,7 @@ static void fire(int idx)
     const alarm_t *a = &s->alarms[idx];
     if (st.mode == APP_RINGING)
         stop_ringing();
+    off_finish();
     st.mode = APP_RINGING;
     st.ring_idx = idx;
     fx_reset();     /* un réveil sonne toujours avec le son normal, quel que soit l'effet laissé en route */
@@ -336,6 +492,7 @@ static void tick_alarms(int64_t now)
     /* Pré-démarrage en sourdine, seulement si la radio n'est pas déjà utilisée */
     if (st.mode == APP_STANDBY && st.armed_utc && st.armed_utc - now <= PREROLL_S
         && st.preroll_utc != st.armed_utc) {
+        off_finish();
         st.preroll_utc = st.armed_utc;
         uint16_t sid = alarm_sid(&s->alarms[st.armed_idx]);
         webradio_t w;
@@ -478,10 +635,41 @@ static void tick_backlight(uint32_t now_ms)
         level = active > idle ? active : idle;
     else
         level = idle;
+    const int goal = level;
     if (level != st.backlight) {
+        /* Progressif (ON_FADE_MS plus haut), sauf l'aperçu d'un réglage, qui suit le doigt, et le premier
+         * niveau donné après le démarrage, où celui de la dalle n'est pas connu. */
+        /* (et la basse consommation demandée : la carte ne tourne plus qu'un instant toutes les quinze
+         * secondes, des paliers y traîneraient des dizaines de secondes) */
+        if (st.backlight >= 0 && st.preview_level < 0 && !(st.mode == APP_STANDBY && st.lp_requested)) {
+            /* un palier par 50 ms écoulées : la durée ne dépend pas du rythme des tours */
+            uint32_t steps = (now_ms - st.backlight_ms) / BACKLIGHT_STEP_MS;
+            int at = st.backlight;
+            if (!steps)
+                return;
+            if (steps > 4)
+                steps = 4;      /* un tour qui a tardé ne fait pas sauter le fondu */
+            for (; steps && at != level; steps--) {
+                if (level > at) {
+                    int up = at + at / 4 + 2;
+                    if (up < BACKLIGHT_FLOOR)
+                        up = BACKLIGHT_FLOOR;       /* de l'écran éteint : le premier niveau où il s'allume */
+                    at = up < level ? up : level;
+                } else {
+                    int down = at - at / 5 - 1;
+                    /* (sous le plancher, il s'éteindrait de lui-même : on finit d'un pas) */
+                    at = down > level && down >= BACKLIGHT_FLOOR ? down : level;
+                }
+            }
+            level = at;
+        }
         st.backlight = level;
+        st.backlight_ms = now_ms;
         platform_backlight((uint8_t)level);
+    } else {
+        st.backlight_ms = now_ms;       /* au repos : le prochain changement part de maintenant */
     }
+    st.backlight_moving = st.backlight != goal;
 }
 
 /* Remise à l'heure par le DAB chaque nuit à 03:30 si la radio reste éteinte (le RTC dérive de
@@ -490,7 +678,8 @@ static void tick_backlight(uint32_t now_ms)
  * aucun réveil ne sonne. Le réglage « heure automatique » ne joue pas dans ce cas (radio.c). */
 static void tick_time_sync(uint32_t now_ms)
 {
-    if (st.mode != APP_STANDBY || st.preroll_active)
+    /* (pendant l'extinction en douceur la radio joue encore : la demande l'interromprait sans rien faire) */
+    if (st.mode != APP_STANDBY || st.preroll_active || st.off_pending)
         return;
     if (!clock_is_set()) {
         if (!st.unset_sync_ms || now_ms - st.unset_sync_ms >= UNSET_SYNC_PERIOD_MS) {
@@ -512,8 +701,10 @@ static void tick_time_sync(uint32_t now_ms)
 
 static void tick_low_power(uint32_t now_ms, int64_t now)
 {
-    if (st.mode != APP_STANDBY || st.lp_requested || st.preroll_active || st.timer_end_ms || st.timer_ring_ms)
+    if (st.mode != APP_STANDBY || st.lp_requested || st.preroll_active || st.timer_end_ms || st.timer_ring_ms || st.off_pending)
         return;
+    if (st.backlight_moving)
+        return;     /* l'éclairage finit de descendre : endormie au milieu, la carte le garderait à mi-chemin */
     /* 20 s d'horloge avant de dormir ; une seconde seulement quand l'utilisateur vient d'éteindre la
      * radio avec le réglage « l'écran s'éteint » : le temps que l'interface revienne à l'horloge */
     uint32_t idle = st.dark_now ? DARK_NOW_MS : IDLE_LOW_POWER_MS;
@@ -588,6 +779,8 @@ void app_tick(void)
     tick_web(now_ms);
     tick_ringing(now_ms);
     tick_kitchen_timer(now_ms);
+    tick_off(now_ms);
+    tick_heard(now_ms);
     tick_backlight(now_ms);
     tick_time_sync(now_ms);
     tick_low_power(now_ms, now);
@@ -601,10 +794,12 @@ app_mode_t app_mode(void)
 void app_radio_on(void)
 {
     settings_t *s = settings_get();
+    bool from_standby = st.mode == APP_STANDBY;
     if (st.mode == APP_RINGING)
         stop_ringing();
     if (st.mode != APP_RADIO)
         LOG("app", "radio allumée");
+    bool resumed = off_cancel();
     st.mode = APP_RADIO;
     st.preroll_active = false;
     st.deep_off = false;
@@ -614,13 +809,20 @@ void app_radio_on(void)
     radio_set_volume(s->volume);
     st.web_wanted = false;
     uint16_t sid = resolve_sid(0);
-    if (sid)
+    /* (rallumée pendant la descente du son : la station joue encore, pas de nouvel accord) */
+    radio_status_t rs;
+    radio_get_status(&rs);
+    if (sid && !(resumed && rs.sid == sid && rs.state == RADIO_PLAYING))
         radio_play(sid);
     /* On écoutait une radio en ligne en éteignant le poste : elle reprend, par-dessus le DAB+, dès
      * que le module a redémarré. Si elle ne vient pas, le DAB+ est déjà là. */
     webradio_t w;
     if (webradio_last(&w))
         web_want(&w, false);
+    /* Allumée par l'utilisateur : le son monte au lieu d'arriver d'un coup. Pas après un réveil, qui a sa
+     * propre montée et joue déjà ; pas si le téléphone joue, que rien ne doit interrompre. */
+    if (from_standby && !phone_plays())
+        radio_soft_start(ON_FADE_MS);
 }
 
 void app_standby(void)
@@ -630,7 +832,11 @@ void app_standby(void)
         stop_ringing();
     if (was_on)
         LOG("app", "radio éteinte : veille");
-    enter_standby();
+    /* Éteinte par l'utilisateur : le son descend, puis la radio s'arrête (tick_off) */
+    bool soft = was_on && heard_to_fade();
+    if (soft)
+        radio_fade_out(OFF_FADE_MS);
+    enter_standby_as(soft);
     /* L'utilisateur éteint la radio : avec le réglage « l'écran s'éteint », il s'éteint aussitôt.
      * Les autres retours en veille (réveil arrêté, rappel, démarrage) gardent leurs 20 s d'horloge. */
     st.dark_now = was_on && settings_get()->standby_mode == STANDBY_DEEP;
@@ -653,6 +859,11 @@ void app_toggle(void)
 void app_deep_off(void)
 {
     app_standby();
+    /* Arrêt complet : la carte s'arrête dans la foulée, sans repasser par app_tick ; pas de fondu */
+    if (st.off_pending) {
+        st.off_pending = false;
+        radio_stop();
+    }
     st.snooze_utc = 0;
     st.deep_off = true;
     st.dark_now = false;
@@ -963,8 +1174,8 @@ bool app_speaker_wanted(bool tone_active, bool phone_playing)
      * doivent s'entendre, où que soit celui de l'écoute */
     if (st.mode == APP_RINGING || st.timer_ring_ms || tone_active)
         return true;
-    if (st.mode != APP_RADIO && !phone_playing)
-        return false;
+    if (st.mode != APP_RADIO && !phone_playing && !st.off_pending)
+        return false;       /* (pendant la descente du son à l'extinction, l'ampli reste : sinon il la couperait) */
     return !app_volume_cut();
 }
 
@@ -1007,5 +1218,6 @@ void app_backlight_preview(uint8_t percent)
 
 void app_display_restored(void)
 {
-    st.backlight = -1;
+    st.backlight = 0;       /* la dalle sort de son sommeil image éteinte : l'éclairage remonte de zéro */
+    st.backlight_ms = platform_millis();
 }

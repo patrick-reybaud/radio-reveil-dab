@@ -73,6 +73,20 @@ static volatile uint8_t volume = 30;
 static volatile bool muted;
 static volatile uint8_t fade_target;
 static volatile uint32_t fade_start, fade_ms;
+/* Allumage et extinction en douceur (radio_soft_start, radio_fade_out) : un facteur de plus sur le volume,
+ * qui n'y touche pas. Changé par l'interface et par la tâche audio : sous section critique. */
+enum {
+    EASE_NONE,
+    EASE_ARMED,     /* allumage demandé : silence tant que rien ne sort */
+    EASE_UP,        /* le son monte */
+    EASE_DOWN,      /* le son descend */
+    EASE_HUSH,      /* descendu : silence, en attendant l'arrêt */
+    EASE_STOPPING,  /* arrêt demandé après une descente : silence jusqu'à ce qu'il soit fait */
+};
+static volatile uint8_t ease;
+static volatile uint32_t ease_start;
+static volatile uint16_t ease_ms;
+#define EASE_HUSH_MAX_MS 3000u      /* descendu et jamais arrêté, ou arrêt qui n'aboutit pas : le son revient */
 
 #define LOCK() xSemaphoreTake(st_lock, portMAX_DELAY)
 #define UNLOCK() xSemaphoreGive(st_lock)
@@ -719,6 +733,62 @@ static void on_slide(void *ctx, dab_slide_type_t type, const uint8_t *data, size
     }
 }
 
+/* Passe d'un état du fondu à un autre, sauf si l'interface en a décidé autrement entre-temps */
+static bool ease_step(uint8_t from, uint8_t to)
+{
+    bool ok;
+    taskENTER_CRITICAL();
+    ok = ease == from;
+    if (ok) {
+        ease = to;
+        ease_start = xTaskGetTickCount();
+    }
+    taskEXIT_CRITICAL();
+    return ok;
+}
+
+/* Le volume `v`, vu à travers le fondu d'allumage ou d'extinction (tâche audio) */
+static uint8_t eased(uint8_t v)
+{
+    /* lu d'un bloc : l'interface peut le changer entre deux de ces trois lectures */
+    taskENTER_CRITICAL();
+    uint8_t e = ease;
+    uint32_t t = xTaskGetTickCount() - ease_start, ms = ease_ms ? ease_ms : 1;
+    taskEXIT_CRITICAL();
+    switch (e) {
+    case EASE_ARMED:
+        if (audio_out_level())
+            ease_step(EASE_ARMED, EASE_UP);     /* le premier son sort : la montée part d'ici */
+        return 0;
+    case EASE_UP:
+        if (t < ms)
+            return (uint8_t)((uint32_t)v * t / ms);
+        ease_step(EASE_UP, EASE_NONE);
+        return v;
+    case EASE_DOWN:
+        if (t < ms)
+            return (uint8_t)((uint32_t)v * (ms - t) / ms);
+        ease_step(EASE_DOWN, EASE_HUSH);
+        return 0;
+    case EASE_HUSH:
+        if (t >= EASE_HUSH_MAX_MS && ease_step(EASE_HUSH, EASE_NONE))
+            LOGW("audio", "extinction en douceur sans arrêt derrière : le son revient");
+        return 0;
+    case EASE_STOPPING:
+        /* Le silence dure jusqu'à ce que plus rien ne joue. Ce qui attendait encore d'être joué (une bonne
+         * demi-seconde de direct, davantage en différé) est jeté : il ressortirait sinon à plein volume,
+         * après le fondu. Le prochain allumage repart de toute façon d'un tampon vide. */
+        if (((status.state == RADIO_OFF || status.state == RADIO_ERROR) && !replay_audio_active()) || t >= EASE_HUSH_MAX_MS) {
+            ts_seek_back(0);
+            audio_out_flush();
+            ease_step(EASE_STOPPING, EASE_NONE);
+        }
+        return 0;
+    default:
+        return v;
+    }
+}
+
 static void apply_volume(void)
 {
     uint8_t v = volume;
@@ -731,6 +801,7 @@ static void apply_volume(void)
             v = (uint8_t)((uint32_t)fade_target * t / fade_ms);
         }
     }
+    v = eased(v);           /* (avance aussi en sourdine : le fondu ne reste pas en plan) */
     audio_out_volume(muted ? 0 : v);
 }
 
@@ -1181,14 +1252,33 @@ static void send(cmd_type_t t, uint16_t sid, bool reset)
     xQueueSend(cmdq, &c, pdMS_TO_TICKS(100));
 }
 
+/* Autre chose va jouer : une extinction en douceur en cours n'a plus lieu d'être, le son revient */
+static void ease_yield(void)
+{
+    taskENTER_CRITICAL();
+    if (ease == EASE_DOWN || ease == EASE_HUSH || ease == EASE_STOPPING)
+        ease = EASE_NONE;
+    taskEXIT_CRITICAL();
+}
+
 void radio_play(uint16_t sid)
 {
+    ease_yield();
     replay_stop();
     send(CMD_PLAY, sid, false);
 }
 
 void radio_stop(void)
 {
+    /* après une descente : le silence tient jusqu'à l'arrêt fait (eased) ; sinon plus de fondu du tout */
+    taskENTER_CRITICAL();
+    if (ease == EASE_DOWN || ease == EASE_HUSH) {
+        ease = EASE_STOPPING;
+        ease_start = xTaskGetTickCount();
+    } else if (ease != EASE_STOPPING) {
+        ease = EASE_NONE;
+    }
+    taskEXIT_CRITICAL();
     tone_on = false;
     fx_reset();     /* un effet ne survit pas à l'extinction : la radio se rallume toujours normale */
     replay_off();
@@ -1209,8 +1299,42 @@ void radio_set_volume(uint8_t v)
     volume = v > 100 ? 100 : v;
 }
 
+void radio_soft_start(uint16_t ms)
+{
+    taskENTER_CRITICAL();
+    ease_ms = ms;
+    ease_start = xTaskGetTickCount();
+    ease = ms ? EASE_ARMED : EASE_NONE;
+    taskEXIT_CRITICAL();
+}
+
+void radio_fade_out(uint16_t ms)
+{
+    taskENTER_CRITICAL();
+    if (!ms) {
+        if (ease == EASE_DOWN || ease == EASE_HUSH || ease == EASE_STOPPING)
+            ease = EASE_NONE;
+    } else if (ease == EASE_ARMED) {
+        ease = EASE_HUSH;       /* allumée à l'instant, rien ne s'entend encore : le silence reste */
+        ease_start = xTaskGetTickCount();
+    } else if (ease != EASE_DOWN && ease != EASE_HUSH) {
+        /* en pleine montée d'allumage, la descente part du niveau atteint, pas du volume entier */
+        uint32_t now = xTaskGetTickCount(), up = now - ease_start, back = 0;
+        if (ease == EASE_UP && ease_ms && up < ease_ms)
+            back = (uint32_t)ms * (ease_ms - up) / ease_ms;
+        ease_ms = ms;
+        ease_start = now - back;
+        ease = EASE_DOWN;
+    }
+    taskEXIT_CRITICAL();
+}
+
 void radio_fade_in(uint8_t v, uint16_t seconds)
 {
+    /* la montée d'un réveil : ni fondu d'allumage par-dessus, ni silence d'une extinction en cours */
+    taskENTER_CRITICAL();
+    ease = EASE_NONE;
+    taskEXIT_CRITICAL();
     fade_target = v > 100 ? 100 : v;
     if (!seconds) {
         fade_ms = 0;
@@ -1253,6 +1377,7 @@ void radio_seek(int32_t seconds)
 
 void radio_scan_start(bool reset)
 {
+    ease_yield();
     send(CMD_SCAN, 0, reset);
 }
 
@@ -1268,6 +1393,11 @@ void radio_sync_time(void)
 
 void radio_tone(bool on, uint8_t tone)
 {
+    if (on) {       /* une sonnerie : ni fondu d'allumage, ni silence d'une extinction en cours */
+        taskENTER_CRITICAL();
+        ease = EASE_NONE;
+        taskEXIT_CRITICAL();
+    }
     if (on && (!tone_on || tone != tone_id)) {
         tone_id = tone;
         tone_restart = true;

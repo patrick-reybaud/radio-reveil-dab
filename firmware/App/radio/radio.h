@@ -73,6 +73,15 @@ void radio_aac_release(void);
 void radio_set_volume(uint8_t volume);          /* 0..100, appliqué immédiatement */
 /* Montée progressive de 0 au volume donné (réveil). */
 void radio_fade_in(uint8_t volume, uint16_t seconds);
+/* Allumage en douceur : le son reste à zéro tant que rien ne sort (accord, attente du flux), puis monte
+ * jusqu'au volume réglé en `ms`. Un réglage du volume entre-temps change seulement où il arrive. */
+void radio_soft_start(uint16_t ms);
+/* Extinction en douceur : le son descend jusqu'au silence en `ms` et y reste, sans rien arrêter : à
+ * l'appelant d'appeler radio_stop() ensuite (sans quoi le son revient de lui-même au bout de trois secondes).
+ * Un ordre qui fait jouer autre chose entre-temps (lecture, sonnerie, montée d'un réveil, recherche) annule
+ * la descente ; 0 l'annule aussi. Le volume réglé n'est pas touché : il revient tel quel après l'arrêt, ou si
+ * la descente est annulée. */
+void radio_fade_out(uint16_t ms);
 void radio_mute(bool mute);
 /* Égaliseur du haut-parleur : relit les réglages (eq_preset, eq_bass, eq_treble, eq_loudness) et les
  * applique. À appeler après les avoir modifiés. */

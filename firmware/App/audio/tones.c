@@ -170,6 +170,36 @@ static void chime_frame(tone_gen_t *g, float *l, float *r)
     *r = 0.42f * R;
 }
 
+/* --- Changement de source : trois notes de cloche, une seule fois ---------------------------
+ * Sol, si, ré : un accord parfait, plus grave et plus court que le carillon du réveil, pour qu'on ne les
+ * confonde pas. Frappe douce (peu d'harmoniques), les trois notes sur les deux voies : le haut-parleur du
+ * poste et une enceinte en stéréo les entendent toutes. */
+
+static const float SWITCH_NOTE[3] = {783.99f, 987.77f, 1174.66f};
+#define SWITCH_STEP_MS 170u
+#define SWITCH_LEVEL 0.20f
+
+static void switch_init(tone_gen_t *g)
+{
+    for (int n = 0; n < 3; n++) {
+        float f = SWITCH_NOTE[g->id == TONE_SWITCH_UP ? n : 2 - n];
+        res_add(g, f, 1.0f, 1.0f, 2);
+        res_add(g, f * 2.76f, 0.35f, 0.16f, 2);
+        res_add(g, f * 5.40f, 0.12f, 0.05f, 2);
+    }
+}
+
+static void switch_frame(tone_gen_t *g, float *l, float *r)
+{
+    for (int n = 0; n < 3; n++)
+        if (g->n == (uint32_t)n * (g->rate * SWITCH_STEP_MS / 1000u))
+            strike(g, n * 3, 3, 1.0f);
+    float L = 0, R = 0;
+    res_out(g, &L, &R);
+    *l = SWITCH_LEVEL * L;
+    *r = SWITCH_LEVEL * R;
+}
+
 /* --- Synthétiseur planant : nappe filtrée, arpège et écho stéréo --------------------------- */
 
 /* Dents de scie à bande limitée (PolyBLEP) */
@@ -269,13 +299,15 @@ static void synth_frame(tone_gen_t *g, float *l, float *r)
 void tone_init(tone_gen_t *g, uint8_t id, uint32_t rate)
 {
     memset(g, 0, sizeof *g);
-    g->id = id < TONE_COUNT ? id : TONE_BELL;
+    g->id = id < TONE_ALL ? id : TONE_BELL;
     g->rate = rate ? rate : 48000;
     g->rnd = 12345;
     if (g->id == TONE_BELL)
         bell_init(g);
     else if (g->id == TONE_CHIME)
         chime_init(g);
+    else if (g->id == TONE_SWITCH_UP || g->id == TONE_SWITCH_DOWN)
+        switch_init(g);
 }
 
 void tone_render(tone_gen_t *g, int16_t *out, uint32_t frames, float gain)
@@ -287,6 +319,8 @@ void tone_render(tone_gen_t *g, int16_t *out, uint32_t frames, float gain)
         case TONE_DIGITAL: digital_frame(g, &l, &r); break;
         case TONE_SYNTH: synth_frame(g, &l, &r); break;
         case TONE_CHIME: chime_frame(g, &l, &r); break;
+        case TONE_SWITCH_UP:
+        case TONE_SWITCH_DOWN: switch_frame(g, &l, &r); break;
         default: beep_frame(g, &l, &r); break;
         }
         g->n++;

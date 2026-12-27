@@ -68,6 +68,12 @@ static bool tone;
 static uint8_t vol_target;
 static uint32_t fade_start, fade_ms;
 static uint8_t fade_target;
+/* Allumage et extinction en douceur, comme sur la carte (radio.c). Sans sortie son (captures d'écran), rien
+ * n'avance : l'extinction reste « en cours » jusqu'à radio_stop(). */
+enum { EASE_NONE, EASE_ARMED, EASE_UP, EASE_DOWN, EASE_HUSH };
+static volatile int ease;
+static volatile uint32_t ease_start;
+static volatile uint32_t ease_ms;
 static bool scan_reset, scan_pending;
 static uint32_t scan_next_ms;
 static uint16_t slide_px[SLIDE_W * SLIDE_H] __attribute__((aligned(64)));
@@ -553,9 +559,45 @@ void radio_get_status(radio_status_t *st)
     *st = rs;
 }
 
+static void ease_yield(void)     /* autre chose va jouer : une extinction en douceur n'a plus lieu */
+{
+    if (ease == EASE_DOWN || ease == EASE_HUSH)
+        ease = EASE_NONE;
+}
+
+void radio_soft_start(uint16_t ms)
+{
+    ease_ms = ms;
+    ease_start = platform_millis();
+    ease = ms ? EASE_ARMED : EASE_NONE;
+    if (sim_verbose && ms)
+        printf("[radio] allumage en douceur : le son montera en %u ms\n", ms);
+}
+
+void radio_fade_out(uint16_t ms)
+{
+    if (!ms) {
+        ease_yield();
+        return;
+    }
+    if (ease == EASE_ARMED) {
+        ease = EASE_HUSH;
+    } else if (ease != EASE_DOWN && ease != EASE_HUSH) {
+        uint32_t now = platform_millis(), up = now - ease_start, back = 0;
+        if (ease == EASE_UP && ease_ms && up < ease_ms)
+            back = (uint32_t)ms * (ease_ms - up) / ease_ms;
+        ease_ms = ms;
+        ease_start = now - back;
+        ease = EASE_DOWN;
+    }
+    if (sim_verbose)
+        printf("[radio] extinction en douceur : le son descend en %u ms\n", ms);
+}
+
 void radio_play(uint16_t sid)
 {
     const station_t *st = stations_find(sid);
+    ease_yield();
     replay_stop();
     if (!st)
         return;
@@ -585,6 +627,7 @@ void radio_play(uint16_t sid)
 
 void radio_stop(void)
 {
+    ease = EASE_NONE;
     replay_off();
     fx_reset();
     snd_lock();
@@ -609,6 +652,7 @@ void radio_set_volume(uint8_t volume)
 
 void radio_fade_in(uint8_t volume, uint16_t seconds)
 {
+    ease = EASE_NONE;       /* la montée d'un réveil : ni fondu d'allumage par-dessus, ni silence d'une extinction */
     fade_target = volume;
     vol_target = volume;
     fade_start = platform_millis();
@@ -714,6 +758,34 @@ static float vol_to_gain(uint8_t v)
     return v ? powf(10.0f, ((float)v - 100.0f) * 0.5f / 20.0f) : 0.0f;
 }
 
+/* Le volume vu à travers le fondu d'allumage ou d'extinction (dans la tâche du son) */
+static uint8_t eased(uint8_t v)
+{
+    uint32_t t = platform_millis() - ease_start, ms = ease_ms ? ease_ms : 1;
+    switch (ease) {
+    case EASE_ARMED:
+        if (snd_on) {       /* le premier son sort : la montée part d'ici */
+            ease_start = platform_millis();
+            ease = EASE_UP;
+        }
+        return 0;
+    case EASE_UP:
+        if (t < ms)
+            return (uint8_t)(v * t / ms);
+        ease = EASE_NONE;
+        return v;
+    case EASE_DOWN:
+        if (t < ms)
+            return (uint8_t)(v * (ms - t) / ms);
+        ease = EASE_HUSH;
+        return 0;
+    case EASE_HUSH:
+        return 0;
+    default:
+        return v;
+    }
+}
+
 static void audio_cb(void *ud, Uint8 *stream, int len)
 {
     (void)ud;
@@ -723,7 +795,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len)
     if (snd_on) {
         /* La radio : le moteur avance même quand une sonnerie la remplace ou qu'elle est muette */
         snd_pump(out, frames);
-        float g = rs.muted || snd_main_on ? 0.0f : vol_to_gain(rs.volume);
+        float g = rs.muted || snd_main_on ? 0.0f : vol_to_gain(eased(rs.volume));
         if (snd_ov_on)
             g *= 0.25f;     /* elle s'efface sous le minuteur, comme sur la carte */
         for (uint32_t i = 0; i < 2 * frames; i++)
@@ -757,8 +829,15 @@ static bool audio_open(void)
     return audio_dev != 0;
 }
 
+bool radio_tone_active(void)
+{
+    return tone || snd_ov_on;
+}
+
 void radio_tone(bool on, uint8_t id)
 {
+    if (on)
+        ease = EASE_NONE;
     if (on != tone && sim_verbose)
         printf("[radio] sonnerie %s (%s)\n", on ? "MARCHE" : "arrêt", ring_name(id));
     tone = on;

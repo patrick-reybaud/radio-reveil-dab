@@ -37,7 +37,7 @@ typedef struct {
 
 _Static_assert(sizeof(son_hdr_t) == 52, "en-tête d'un son : nombre pair d'octets, écrit tel quel");
 _Static_assert(SON_NAME_MAX <= sizeof(((son_hdr_t *)0)->name), "nom trop long pour l'en-tête");
-_Static_assert(SON_TONE_BASE >= TONE_COUNT && SON_TONE_BASE + SONS_MAX <= 255, "numéros de sonnerie");
+_Static_assert(SON_TONE_BASE >= TONE_ALL && SON_TONE_BASE + SONS_MAX <= 255, "numéros de sonnerie");
 /* « SON = n taille nom » doit tenir dans un message de la liaison */
 _Static_assert(8 + 8 + SON_NAME_MAX <= BL_MSG_MAX, "ligne de liste trop longue");
 
@@ -715,7 +715,7 @@ void ring_voice_init(ring_voice_t *v, uint8_t id, uint32_t rate)
     v->rate = rate;
     v->file = id >= SON_TONE_BASE && son_open(&v->son, (uint8_t)(id - SON_TONE_BASE), rate);
     if (!v->file)
-        tone_init(&v->gen, id < TONE_COUNT ? id : TONE_BELL, rate);
+        tone_init(&v->gen, id < TONE_ALL ? id : TONE_BELL, rate);     /* sonneries, et signaux du poste (tones.h) */
 }
 
 void ring_voice_render(ring_voice_t *v, int16_t *out, uint32_t frames, float gain)

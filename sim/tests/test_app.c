@@ -1,8 +1,11 @@
 /* Tests de la logique des réveils (App/app/app.c). */
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "app.h"
+#include "clock.h"
+#include "duo.h"
 #include "fx.h"
 #include "platform.h"
 #include "replay.h"
@@ -780,6 +783,7 @@ static void test_web_resume(void)
     fake_advance(60);
     CHECK(fake_web_playing() && fake_web_plays == 1);
     app_standby();
+    fake_advance(1);                        /* le son descend d'abord, la radio s'arrête ensuite */
     CHECK(!fake_web_playing() && fake_playing_sid == 0);
     fake_advance(600);
     CHECK(fake_web_plays == 1);
@@ -827,6 +831,7 @@ static void test_web_resume(void)
     /* le module tarde à se présenter : la demande part quand il est là, même vingt secondes après,
      * et elle a ses trente secondes à elle */
     app_standby();
+    fake_advance(2);                        /* le son descendu, la radio arrêtée */
     fake_web_supported = false;
     app_radio_on();
     fake_advance(20);
@@ -839,6 +844,7 @@ static void test_web_resume(void)
     n = fake_web_plays;
     /* il ne vient pas du tout : au bout de trente secondes on n'attend plus */
     app_standby();
+    fake_advance(2);                        /* le son descendu, la radio arrêtée */
     fake_web_supported = false;
     app_radio_on();
     fake_advance(40);
@@ -847,6 +853,7 @@ static void test_web_resume(void)
     CHECK(fake_web_plays == n && !fake_web_active());
     /* l'auditeur choisit une station DAB+ pendant que la reprise se prépare : elle est abandonnée */
     app_standby();
+    fake_advance(2);                        /* le son descendu, la radio arrêtée */
     fake_web_supported = false;
     app_radio_on();
     app_play_station(0xF204);
@@ -1014,8 +1021,534 @@ static void test_presets(void)
     app_presets_clear();
 }
 
+/* Allumage et extinction en douceur du son */
+static void test_soft_power(void)
+{
+    settings_t *s;
+    setup(1793079900 + 5 * 3600 + 900);     /* le jour */
+    s = settings_get();
+    s->volume = 40;
+    fake_bt = (btctl_status_t){0};
+    fake_soft_starts = fake_fade_outs = 0;
+
+    /* allumé par l'utilisateur : le son montera à partir du premier son sorti */
+    app_radio_on();
+    CHECK(fake_soft_starts == 1 && fake_playing_sid == 0xF204 && app_mode() == APP_RADIO);
+    fake_advance(5);
+    CHECK(fake_soft_starts == 1);
+    /* éteint : le son descend d'abord. La veille est là tout de suite pour l'écran ; la radio joue encore,
+     * l'ampli reste, la basse consommation attend ; puis la radio s'arrête. */
+    fake_stop_calls = fake_low_power_calls = 0;
+    app_standby();
+    CHECK(app_mode() == APP_STANDBY && fake_fade_outs == 1 && fake_fading && fake_stop_calls == 0 && fake_playing_sid == 0xF204);
+    CHECK(app_speaker_wanted(false, false));
+    fake_ms += 400;
+    app_tick();
+    CHECK(fake_stop_calls == 0 && app_speaker_wanted(false, false) && fake_low_power_calls == 0);
+    fake_ms += 500;                         /* la descente est finie (0,7 s) : l'arrêt attend encore un peu */
+    app_tick();
+    CHECK(fake_stop_calls == 0 && app_speaker_wanted(false, false));
+    fake_ms += 150;
+    app_tick();
+    CHECK(fake_stop_calls == 1 && fake_playing_sid == 0 && !fake_fading && !app_speaker_wanted(false, false));
+    fake_advance(30);
+    CHECK(fake_stop_calls == 1 && fake_low_power_calls == 1);      /* arrêtée une fois, et la veille suit son cours */
+
+    /* rallumé pendant la descente : elle est annulée, rien ne s'arrête, le son remonte */
+    app_radio_on();
+    fake_advance(5);
+    fake_stop_calls = 0;
+    fake_soft_starts = 0;
+    app_standby();
+    fake_ms += 200;
+    app_tick();
+    CHECK(fake_fading);
+    fake_play_calls = 0;
+    app_radio_on();
+    CHECK(!fake_fading && fake_soft_starts == 1 && app_mode() == APP_RADIO);
+    CHECK(fake_play_calls == 0);            /* la station joue encore : pas de nouvel accord */
+    fake_advance(5);
+    CHECK(fake_stop_calls == 0 && fake_playing_sid == 0xF204);
+
+    /* un réveil sonne pendant la descente : elle est annulée, et l'arrêt différé ne vient pas le couper */
+    s->alarms[0] = (alarm_t){.on = true, .hh = 7, .mm = 0, .days = 0x7F, .source = ALARM_SRC_STATION, .sid = 0xF204, .volume = 30};
+    app_standby();
+    CHECK(fake_fading);
+    fake_stop_calls = fake_play_calls = 0;
+    app_ring_now(0);
+    /* (l'arrêt est fait tout de suite, puis le réveil part d'une radio arrêtée, comme d'habitude) */
+    CHECK(!fake_fading && app_mode() == APP_RINGING && fake_stop_calls == 1 && fake_play_calls == 1);
+    fake_stop_calls = 0;
+    fake_advance(3);
+    CHECK(fake_stop_calls == 0 && app_mode() == APP_RINGING && fake_playing_sid == 0xF204);
+    /* le réveil arrêté : tout de suite, sans fondu ; rallumer après un réveil : pas de fondu non plus, il joue déjà */
+    fake_fade_outs = 0;
+    app_alarm_stop();
+    CHECK(fake_stop_calls == 1 && fake_fade_outs == 0 && !fake_fading);
+    app_ring_now(0);
+    fake_soft_starts = 0;
+    app_radio_on();
+    CHECK(fake_soft_starts == 0 && app_mode() == APP_RADIO);
+    s->alarms[0].on = false;
+    fake_advance(5);
+
+    /* arrêt complet (appui long) : tout de suite, la carte s'arrête dans la foulée */
+    fake_stop_calls = fake_fade_outs = 0;
+    app_deep_off();
+    CHECK(fake_stop_calls >= 1 && !fake_fading && fake_playing_sid == 0);
+    app_user_activity();
+
+    /* rien à descendre : volume sous le seuil où l'ampli est coupé, radio pas encore accordée, ou en sourdine */
+    app_radio_on();
+    fake_advance(5);
+    s->volume = 0;
+    fake_stop_calls = fake_fade_outs = 0;
+    app_standby();
+    CHECK(fake_fade_outs == 0 && fake_stop_calls == 1);
+    s->volume = 40;
+    app_radio_on();
+    fake_radio_state = RADIO_TUNING;
+    fake_stop_calls = 0;
+    app_standby();
+    CHECK(fake_fade_outs == 0 && fake_stop_calls == 1);
+    fake_radio_state = RADIO_PLAYING;
+
+    /* le téléphone joue : rien ne l'interrompt. Pas de montée si on allume le poste, pas de descente si on
+     * l'éteint : lui continue de jouer poste en veille. */
+    fake_bt.phone = fake_bt.phone_playing = true;
+    fake_soft_starts = fake_fade_outs = 0;
+    app_radio_on();
+    CHECK(fake_soft_starts == 0);
+    fake_advance(3);
+    fake_stop_calls = 0;
+    app_standby();
+    CHECK(fake_fade_outs == 0 && fake_stop_calls == 1 && !fake_fading);
+    fake_bt = (btctl_status_t){0};
+
+    /* le direct en pause, ou en sourdine : rien ne s'entend, rien à descendre */
+    app_radio_on();
+    fake_advance(3);
+    fake_paused = true;
+    fake_stop_calls = fake_fade_outs = 0;
+    app_standby();
+    CHECK(fake_fade_outs == 0 && fake_stop_calls == 1);
+    fake_paused = false;
+    app_radio_on();
+    fake_advance(3);
+    fake_muted = true;
+    fake_stop_calls = 0;
+    app_standby();
+    CHECK(fake_fade_outs == 0 && fake_stop_calls == 1);
+    fake_muted = false;
+
+    /* Une émission en replay s'éteint en douceur elle aussi, même sans DAB+ dessous (pas de réception) ;
+     * pendant qu'elle se charge, il n'y a rien à descendre. */
+    fake_radio_state = RADIO_TUNING;
+    app_radio_on();
+    fake_advance(3);
+    fake_episode(true);
+    fake_advance(1);                        /* elle se charge encore (trois secondes) */
+    fake_stop_calls = fake_fade_outs = 0;
+    app_standby();
+    CHECK(fake_fade_outs == 0 && fake_stop_calls == 1);
+    app_radio_on();
+    fake_advance(3);
+    fake_episode(true);
+    fake_advance(5);                        /* elle joue */
+    fake_stop_calls = fake_fade_outs = 0;
+    app_standby();
+    CHECK(fake_fade_outs == 1 && fake_stop_calls == 0);
+    fake_advance(2);
+    CHECK(fake_stop_calls == 1);
+    fake_episode(false);
+    fake_radio_state = RADIO_PLAYING;
+
+    /* L'heure du poste n'est pas connue : en veille il la demande au DAB+. Pendant la descente du son, la
+     * demande attend : sinon elle interromprait la radio sans la remettre à l'heure, et l'arrêt ne viendrait
+     * jamais (radio allumée en veille, poste qui ne s'endort plus). */
+    fake_clock_set = false;
+    app_radio_on();
+    fake_advance(3);
+    fake_sync_calls = fake_stop_calls = 0;
+    app_standby();
+    fake_ms += 400;
+    app_tick();
+    CHECK(fake_sync_calls == 0 && fake_stop_calls == 0 && fake_fading);
+    fake_advance(2);
+    CHECK(fake_stop_calls == 1 && fake_playing_sid == 0 && fake_sync_calls >= 1);
+    fake_clock_set = true;
+    /* de même à 03 h 30, heure de la remise à l'heure de la nuit */
+    setup(1793079900 - 3 * 3600 - 900 - 20);            /* 03:29:40 */
+    s = settings_get();
+    s->volume = 40;
+    s->auto_time = true;
+    app_radio_on();
+    fake_advance(19);                       /* 03:29:59 */
+    fake_sync_calls = fake_stop_calls = 0;
+    app_standby();
+    fake_advance(5);
+    CHECK(fake_stop_calls == 1 && fake_playing_sid == 0 && fake_sync_calls == 1);
+
+    /* Le pré-démarrage d'un réveil tombe pendant la descente : l'arrêt est fait d'abord, puis la station du
+     * réveil est accordée en sourdine, comme depuis une radio arrêtée */
+    setup(1793079900 + 5 * 3600 + 900);
+    s = settings_get();
+    s->volume = 40;
+    app_radio_on();
+    fake_advance(3);
+    {
+        struct tm l;
+        clock_now(&l);
+        int m = l.tm_hour * 60 + l.tm_min + 1;      /* dans une minute au plus : le pré-démarrage part aussitôt */
+        s->alarms[0] = (alarm_t){.on = true, .hh = (uint8_t)(m / 60 % 24), .mm = (uint8_t)(m % 60), .days = 0x7F,
+                                 .source = ALARM_SRC_STATION, .sid = 0xF204, .volume = 30, .snooze_min = 9};
+        settings_save();
+    }
+    fake_advance(1);
+    fake_stop_calls = fake_play_calls = 0;
+    app_standby();
+    CHECK(fake_fading && fake_stop_calls == 0);
+    fake_ms += 200;
+    app_tick();
+    CHECK(fake_stop_calls == 1 && fake_play_calls == 1 && fake_muted && fake_playing_sid == 0xF204 && !fake_fading);
+    fake_advance(3);
+    CHECK(fake_stop_calls == 1 && fake_playing_sid == 0xF204);     /* l'arrêt différé ne vient pas l'arrêter */
+    fake_advance(70);
+    CHECK(app_mode() == APP_RINGING && fake_playing_sid == 0xF204 && !fake_muted);
+    app_alarm_stop();
+    s->alarms[0].on = false;
+}
+
+/* Trois notes de cloche quand l'écoute change : montantes vers le replay ou le téléphone, descendantes au
+ * retour à la radio */
+static void test_source_chime(void)
+{
+    settings_t *s;
+    setup(1793079900 + 5 * 3600 + 900);
+    s = settings_get();
+    s->volume = 40;
+    fake_bt = (btctl_status_t){0};
+    fake_bips_left = 0;
+    fake_web_delay_ms = 3000;
+    app_radio_on();
+    fake_overlay_calls = 0;
+    fake_advance(5);
+    CHECK(fake_overlay_calls == 0);         /* allumer le poste n'est pas un changement d'écoute */
+
+    /* une émission en replay : montantes dès qu'elle est demandée (le DAB+ se tait à ce moment-là), au volume
+     * de l'écoute ; rien de plus quand elle se met à jouer, ni si on la met en pause */
+    fake_episode(true);
+    fake_advance(1);
+    CHECK(fake_overlay_calls == 1 && fake_overlay_tone == TONE_SWITCH_UP && fake_overlay_volume == 40);
+    fake_advance(10);
+    replay_pause(true);
+    fake_advance(5);
+    replay_pause(false);
+    fake_advance(5);
+    CHECK(fake_overlay_calls == 1);
+    /* elle finit : descendantes */
+    fake_episode(false);
+    fake_advance(1);
+    CHECK(fake_overlay_calls == 2 && fake_overlay_tone == TONE_SWITCH_DOWN);
+
+    /* le téléphone : le son d'une notification prend la place de la radio une seconde, sans notes */
+    fake_bt.phone = true;
+    fake_bt.phone_playing = true;
+    fake_advance(1);
+    fake_bt.phone_playing = false;
+    fake_advance(5);
+    CHECK(fake_overlay_calls == 2);
+    /* il joue pour de bon : montantes au bout d'une seconde et demie ; il s'arrête : descendantes */
+    fake_bt.phone_playing = true;
+    app_tick();
+    fake_ms += 1000;
+    app_tick();
+    CHECK(fake_overlay_calls == 2);
+    fake_advance(1);
+    CHECK(fake_overlay_calls == 3 && fake_overlay_tone == TONE_SWITCH_UP);
+    fake_advance(30);
+    fake_bt.phone_playing = false;
+    app_tick();
+    fake_ms += 200;
+    app_tick();
+    CHECK(fake_overlay_calls == 3);         /* un trou d'un instant dans son flux n'est pas un retour à la radio */
+    fake_ms += 200;
+    app_tick();
+    CHECK(fake_overlay_calls == 4 && fake_overlay_tone == TONE_SWITCH_DOWN);
+    fake_advance(5);
+    /* deux changements coup sur coup : les secondes notes remplacent les premières, encore en train de sonner */
+    fake_episode(true);
+    fake_advance(1);
+    CHECK(fake_overlay_calls == 5 && fake_overlay && radio_tone_active());
+    fake_episode(false);
+    app_tick();
+    fake_ms += 400;
+    app_tick();
+    CHECK(fake_overlay_calls == 6 && fake_overlay_tone == TONE_SWITCH_DOWN);
+    fake_advance(5);
+    fake_overlay_calls = 4;
+    /* l'essai d'une sonnerie est en cours (écran des réveils) : il n'y a qu'une voie superposée, les notes ne
+     * la lui prennent pas */
+    radio_overlay(TONE_BELL, 8000, 50);
+    fake_overlay_calls = 4;
+    fake_episode(true);
+    fake_advance(2);
+    CHECK(fake_overlay_calls == 4 && fake_overlay_tone == TONE_BELL && radio_tone_active());
+    fake_episode(false);
+    fake_advance(2);
+    CHECK(fake_overlay_calls == 4 && fake_overlay_tone == TONE_BELL);
+    fake_advance(10);
+    CHECK(!radio_tone_active());
+
+    /* L'enceinte Bluetooth joue seule : son programme suit une pente plus douce que celle du poste, les notes
+     * prennent le volume qui tombe dessus. Poste et enceinte ensemble : le volume de l'écoute, comme sans elle. */
+    fake_duo = (duoctl_status_t){.speaker = true, .mode = DUO_OFF};
+    fake_episode(true);
+    fake_advance(1);
+    CHECK(fake_overlay_calls == 5 && fake_overlay_volume == 60);       /* 40 → 60 */
+    s->volume = 70;
+    fake_episode(false);
+    fake_advance(3);
+    CHECK(fake_overlay_calls == 6 && fake_overlay_volume == 85);       /* 70 → 85 */
+    fake_duo.mode = DUO_BOTH;
+    fake_episode(true);
+    fake_advance(3);
+    CHECK(fake_overlay_calls == 7 && fake_overlay_volume == 70);
+    fake_duo = (duoctl_status_t){0};
+    s->volume = 40;
+    fake_episode(false);
+    fake_advance(5);
+    fake_overlay_calls = 4;
+
+    /* le téléphone par-dessus une émission, puis l'émission qui reprend : montantes les deux fois */
+    fake_episode(true);
+    fake_advance(8);
+    CHECK(fake_overlay_calls == 5 && fake_overlay_tone == TONE_SWITCH_UP);
+    fake_bt.phone_playing = true;
+    fake_advance(3);
+    CHECK(fake_overlay_calls == 6 && fake_overlay_tone == TONE_SWITCH_UP);
+    fake_bt.phone_playing = false;
+    fake_advance(2);
+    CHECK(fake_overlay_calls == 7 && fake_overlay_tone == TONE_SWITCH_UP);
+    fake_episode(false);
+    fake_advance(2);
+    CHECK(fake_overlay_calls == 8 && fake_overlay_tone == TONE_SWITCH_DOWN);
+    fake_advance(5);
+
+    /* une radio en ligne est du direct : pas de notes entre elle et le DAB+ */
+    app_play_web(&fip_jazz);
+    fake_advance(10);
+    CHECK(fake_web_playing() && fake_overlay_calls == 8);
+    app_play_station(0xF204);
+    fake_advance(5);
+    CHECK(!fake_web_active() && fake_overlay_calls == 8);
+
+    /* le minuteur sonne : les notes lui prendraient sa voie, elles ne jouent pas */
+    app_timer_start(2);
+    fake_advance(4);
+    CHECK(app_timer_ringing());
+    int calls = fake_overlay_calls;
+    uint8_t ring = fake_overlay_tone;
+    fake_episode(true);
+    fake_advance(3);
+    CHECK(fake_overlay_calls == calls && fake_overlay_tone == ring && fake_overlay);
+    app_timer_dismiss();
+    fake_advance(2);
+    calls = fake_overlay_calls;
+    /* la mesure au micro est en cours : le téléphone écoute, pas de notes */
+    fake_bips_left = 4;
+    fake_episode(false);
+    fake_advance(2);
+    CHECK(fake_overlay_calls == calls);
+    fake_bips_left = 0;
+    /* volume sous le seuil où l'ampli est coupé : pas de notes */
+    s->volume = 0;
+    fake_episode(true);
+    fake_advance(2);
+    CHECK(fake_overlay_calls == calls);
+    s->volume = 40;
+    fake_episode(false);
+    fake_advance(2);
+    CHECK(fake_overlay_calls == calls + 1 && fake_overlay_tone == TONE_SWITCH_DOWN);
+    calls = fake_overlay_calls;
+
+    /* éteindre pendant une émission : pas de notes ; ni en veille quand le téléphone joue, ni en rallumant
+     * pendant qu'il joue ; il s'arrête, poste allumé : descendantes */
+    fake_episode(true);
+    fake_advance(8);
+    calls = fake_overlay_calls;
+    app_standby();
+    fake_advance(3);
+    fake_episode(false);
+    fake_bt.phone_playing = true;
+    fake_advance(5);
+    CHECK(fake_overlay_calls == calls);
+    app_radio_on();
+    fake_advance(5);
+    CHECK(fake_overlay_calls == calls);
+    fake_bt.phone_playing = false;
+    fake_advance(1);
+    CHECK(fake_overlay_calls == calls + 1 && fake_overlay_tone == TONE_SWITCH_DOWN);
+    /* un réveil sonne pendant une émission, puis on l'arrête : pas de notes */
+    calls = fake_overlay_calls;
+    fake_advance(5);
+    s->alarms[0] = (alarm_t){.on = true, .hh = 7, .mm = 0, .days = 0x7F, .source = ALARM_SRC_TONE, .tone = TONE_BELL, .volume = 30};
+    app_ring_now(0);
+    fake_advance(3);
+    app_alarm_stop();
+    fake_advance(3);
+    CHECK(fake_overlay_calls == calls);
+    s->alarms[0].on = false;
+    fake_bt = (btctl_status_t){0};
+}
+
+/* Éclairage progressif à l'allumage et à l'extinction */
+static void test_backlight_ramp(void)
+{
+    settings_t *s;
+    setup(1793079900 + 5 * 3600 + 900);     /* le jour */
+    s = settings_get();
+    s->bright_day = 20;
+    s->standby_mode = STANDBY_CLOCK;
+    fake_advance(25);
+    CHECK(fake_backlight == 20);
+
+    /* allumage : il monte par paliers, sans dépasser ni redescendre, et y est en moins d'une seconde */
+    app_radio_on();
+    int prev = fake_backlight, steps = 0, at = 0;
+    for (int i = 1; i <= 20; i++) {
+        fake_ms += 50;
+        app_tick();
+        CHECK(fake_backlight >= prev && fake_backlight <= 100);
+        steps += fake_backlight != prev;
+        if (fake_backlight == 100 && !at)
+            at = i * 50;
+        prev = fake_backlight;
+    }
+    CHECK(prev == 100 && steps >= 5 && at >= 250 && at <= 800);
+    printf("  éclairage : de 20 à 100 %% en %d ms, %d paliers\n", at, steps);
+
+    /* extinction, réglage « l'écran s'éteint » : il descend par paliers jusqu'à s'éteindre, sans passer par
+     * les niveaux où la dalle s'éteindrait d'elle-même, et avant que l'écran s'endorme (une seconde) */
+    s->standby_mode = STANDBY_DEEP;
+    fake_low_power_calls = 0;
+    app_toggle();
+    steps = at = 0;
+    for (int i = 1; i <= 19; i++) {
+        fake_ms += 50;
+        app_tick();
+        CHECK(fake_backlight <= prev && (fake_backlight == 0 || fake_backlight >= 5));
+        steps += fake_backlight != prev;
+        if (fake_backlight == 0 && !at)
+            at = i * 50;
+        prev = fake_backlight;
+        CHECK(fake_backlight == 0 || fake_low_power_calls == 0);
+    }
+    CHECK(prev == 0 && steps >= 5 && at >= 250 && at <= 900);
+    printf("  éclairage : de 100 %% à l'écran éteint en %d ms, %d paliers\n", at, steps);
+    fake_advance(2);
+    CHECK(fake_low_power_calls == 1 && fake_low_power_level == PLATFORM_LP_DARK);
+
+    /* la dalle est rallumée par le bouton (power.c) : l'éclairage repart de zéro et monte */
+    app_display_restored();
+    app_user_activity();
+    app_radio_on();
+    fake_ms += 50;
+    app_tick();
+    CHECK(fake_backlight == 5);
+    prev = 5;
+    for (int i = 0; i < 20; i++) {
+        fake_ms += 50;
+        app_tick();
+        CHECK(fake_backlight >= prev);
+        prev = fake_backlight;
+    }
+    CHECK(prev == 100);
+    /* un tour qui tarde (200 ms) : le fondu continue, il ne saute pas au bout */
+    app_toggle();
+    fake_ms += 200;
+    app_tick();
+    CHECK(fake_backlight > 20 && fake_backlight < 100);
+    fake_advance(2);
+    app_display_restored();
+    app_user_activity();
+
+    /* En veille à l'heure affichée, le toucher relève l'éclairage vingt secondes ; il redescend par paliers, et
+     * la basse consommation attend qu'il ait fini : endormie au milieu, la carte le garderait à mi-chemin. */
+    s->standby_mode = STANDBY_CLOCK;
+    s->bright_day = 20;
+    app_standby();
+    fake_advance(40);
+    app_user_activity();
+    fake_advance(2);
+    CHECK(fake_backlight == 100);
+    fake_low_power_calls = 0;
+    {
+        bool mid = false;
+        for (int i = 0; i < 25 * 20; i++) {
+            fake_ms += 50;
+            app_tick();
+            mid |= fake_backlight > 20 && fake_backlight < 100;
+            CHECK(fake_low_power_calls == 0 || fake_backlight == 20);
+        }
+        CHECK(mid && fake_backlight == 20 && fake_low_power_calls == 1);
+    }
+    /* La basse consommation une fois demandée, la carte ne tourne plus qu'un instant toutes les quinze
+     * secondes : un changement de niveau (le passage au réglage de nuit) s'applique d'un coup */
+    s->bright_day = 60;
+    fake_ms += 50;
+    app_tick();
+    CHECK(fake_backlight == 60);
+    s->bright_day = 20;
+    fake_ms += 50;
+    app_tick();
+    CHECK(fake_backlight == 20);
+    app_user_activity();
+
+    /* l'aperçu d'un réglage suit le doigt : tout de suite */
+    s->standby_mode = STANDBY_CLOCK;
+    fake_advance(30);
+    app_backlight_preview(60);
+    fake_ms += 50;
+    app_tick();
+    CHECK(fake_backlight == 60);
+    app_backlight_preview(15);
+    fake_ms += 50;
+    app_tick();
+    CHECK(fake_backlight == 15);
+}
+
+/* Un son déposé par l'utilisateur, choisi pour un réveil ou pour le minuteur, reste choisi quand les réglages
+ * s'écrivent (deux secondes après) et au démarrage suivant. Un numéro qui n'est ni une sonnerie du poste ni un
+ * emplacement de son, lui, redevient la cloche. */
+static void test_user_sound_kept(void)
+{
+    settings_t *s;
+    setup(1793079900 + 5 * 3600 + 900);
+    s = settings_get();
+    s->alarms[1].tone = SON_TONE_BASE + 3;
+    s->alarms[2].tone = TONE_SWITCH_UP;     /* un signal du poste n'est pas une sonnerie de réveil */
+    s->alarms[3].tone = SON_TONE_BASE + SONS_MAX;
+    s->timer_tone = SON_TONE_BASE;
+    settings_save();
+    fake_advance(5);
+    CHECK(s->alarms[1].tone == SON_TONE_BASE + 3 && s->timer_tone == SON_TONE_BASE);
+    CHECK(s->alarms[2].tone == TONE_BELL && s->alarms[3].tone == TONE_BELL);
+    settings_init();
+    s = settings_get();
+    CHECK(s->alarms[1].tone == SON_TONE_BASE + 3 && s->timer_tone == SON_TONE_BASE);
+    s->alarms[1].tone = TONE_BELL;
+    s->timer_tone = TONE_CHIME;
+    settings_save();
+    fake_advance(5);
+}
+
 int main(void)
 {
+    test_user_sound_kept();
+    test_soft_power();
+    test_source_chime();
+    test_backlight_ramp();
     test_presets();
     test_web_alarm();
     test_web_alarm_fallback();
