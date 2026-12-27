@@ -64,6 +64,9 @@ void btspk_enable(bool en)
     spk_fed = en;
 }
 
+/* la télécommande de la page, que btctl.c prévient des coupures de la liaison : son banc est tests/tel */
+void telctl_link(bool up) { (void)up; }
+
 /* le reste de ce que demande duoctl.c, à qui btctl.c confie la décision : volumes par côté, bips,
  * profils gardés (aucun ici), heure */
 void audio_out_duo_volumes(uint8_t l, uint8_t r) { (void)l, (void)r; }

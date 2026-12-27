@@ -1,6 +1,6 @@
 set(MODEM "${CMAKE_CURRENT_LIST_DIR}/../../../esp32/main")
 idf_component_register(
-    SRCS "banc.c" "${MODEM}/majnet.c" "${MODEM}/majfiche.c" "${MODEM}/update.c" "${MODEM}/https.c" "${MODEM}/synchro.c" "${MODEM}/sonscat.c" "${MODEM}/trial.c"
+    SRCS "banc.c" "${MODEM}/majnet.c" "${MODEM}/majfiche.c" "${MODEM}/update.c" "${MODEM}/https.c" "${MODEM}/synchro.c" "${MODEM}/tele.c" "${MODEM}/sonscat.c" "${MODEM}/trial.c"
          "${MODEM}/memoire.c" "${MODEM}/traces.c" "${MODEM}/jrncat.c" "${MODEM}/bug.c" "${MODEM}/bugcat.c"
     INCLUDE_DIRS "${MODEM}" "../../../firmware/App/bt"
     REQUIRES esp_eth esp_netif esp_event esp_http_server esp_http_client app_update esp_app_format mbedtls nvs_flash esp_timer

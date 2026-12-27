@@ -368,6 +368,58 @@ attendu 200 "effacée" "(clé effacée)" -- -H "$T" -X POST "$A/rpkey"
 marge=$(grep "^tâche maj" "$C" | tail -1 | sed 's/[^0-9]*\([0-9]*\).*/\1/')
 [ "${marge:-0}" -ge 1500 ] && echo "BON    pile de la tâche qui parle à GitHub : $marge octets de marge" || { echo "ÉCHEC  pile de la tâche qui parle à GitHub : ${marge:-?} octets de marge"; fails=$((fails + 1)); }
 
+# ---- Télécommande (tele.c) : l'état que la radio pousse, lu sans l'interroger ; les ordres de la page.
+# (Après les tickets : chaque connexion chiffrée écrit une ligne dans les traces du module, et l'essai du
+# ticket « radio sans journal » doit y retrouver la première ligne du démarrage.)
+tel() { attendu "$1" "$2" "$3" -- $K -H "$T" --data "$4" "$X/tel"; }
+lire() { attendu 200 "$1" "$2" -- $K -H "$T" "$X/tel$3"; }
+lire '{"etat":false}' "télécommande : rien tant que la radio n'a rien dit"
+sleep 1
+lire '{"etat":true,"age":[0-9]*,"mode":1,"vol":30,"max":90,"n":5,"sig":"B00B","sid":"F201","src":"D","nom":"FRANCE INTER","texte":"Le 7/9.30 avec les invités de la matinale"}' \
+    "télécommande : l'état, à la lecture suivante"
+n0=$(grep -c "radio ← TEL" "$C")
+for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -m 20 $K -H "$H" -H "$T" "$X/tel" > /dev/null; done
+n1=$(grep -c "radio ← TEL" "$C")
+[ $((n1 - n0)) -le 2 ] && echo "BON    télécommande : dix lectures de suite, $((n1 - n0)) message(s) vers la radio" || { echo "ÉCHEC  télécommande : dix lectures, $((n1 - n0)) messages vers la radio"; fails=$((fails + 1)); }
+tel 200 "" "télécommande : volume" "VOL 55"
+sleep 1
+lire '"vol":55' "télécommande : le volume a suivi"
+tel 200 "" "télécommande : volume au-delà du maximum du poste" "VOL 100"
+tel 200 "" "télécommande : un cran de moins" "VOL-"
+tel 200 "" "télécommande : un cran de plus" "VOL+"
+tel 200 "" "télécommande : station suivante" "NEXT"
+sleep 1
+lire '"vol":90,"max":90,"n":5,"sig":"B00B","sid":"F203","src":"D","nom":"FRANCE MUSIQUE"' "télécommande : borné à 90, FRANCE MUSIQUE"
+tel 200 "" "télécommande : une station par son numéro" "SID 1234"
+sleep 1
+lire '"sid":"1234","src":"D","nom":"Radio \\"Guillemets\\" & <b>"' "télécommande : un nom avec guillemets, en JSON correct"
+tel 200 "" "télécommande : veille" "OFF"
+sleep 1
+lire '"mode":0,"vol":90,"max":90,"n":5,"sig":"B00B","sid":"0","src":"-","nom":"","texte":""}' "télécommande : en veille, plus rien à l'écoute"
+tel 200 "" "télécommande : marche" "ON"
+lire "" "télécommande : la liste est demandée à la radio" "?l=1"
+sleep 2
+lire '"presets":\[{"k":"D","nom":"FRANCE INTER"},{"k":"-","nom":""},{"k":"-","nom":""},{"k":"W","nom":"Radio Meuh"}' "télécommande : les touches" "?l=1"
+curl -s -m 20 $K -H "$H" -H "$T" "$X/tel?l=1" > "$B/tel.json"
+python3 - "$B/tel.json" $SANS_EXT <<'PY' && echo "BON    télécommande : état et liste relus par un vrai lecteur JSON" || { echo "ÉCHEC  télécommande : JSON de la liste"; fails=$((fails + 1)); }
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["etat"] and d["mode"] == 1 and len(d["presets"]) == 8
+if len(sys.argv) > 2:       # module sans mémoire externe : les touches, pas de liste de stations
+    assert d["stations"] == [], d["stations"]
+else:
+    assert [s["sid"] for s in d["stations"]] == ["F224", "F202", "F201", "F203", "1234"], d["stations"]
+    assert d["stations"][4]["nom"] == 'Radio "Guillemets" & <b>' and d["stations"][1]["nom"] == "FRANCE CULTURE"
+PY
+n0=$(grep -c "radio ← TEL LIST" "$C")
+for i in 1 2 3; do curl -s -m 20 $K -H "$H" -H "$T" "$X/tel?l=1" > /dev/null; done
+[ "$(grep -c "radio ← TEL LIST" "$C")" = "$n0" ] && [ "$n0" = 1 ] && echo "BON    télécommande : la liste n'est demandée qu'une fois à la radio" || { echo "ÉCHEC  télécommande : liste demandée $(grep -c "radio ← TEL LIST" "$C") fois"; fails=$((fails + 1)); }
+for d in "" "VOL" "VOL 101" "VOL -1" "VOL +" "VOL++" "P 0" "P 9" "SID 0" "LIST" "?" "W" "BT OFF" "ON; OFF" "UPDATE ON 1234" "un ordre bien trop long pour le tampon"; do
+    tel 400 "incompris" "télécommande : « $d » refusé" "$d"
+done
+attendu 403 "refusée" "télécommande : ordre sans l'en-tête de la page, refusé" -- $K --data "OFF" "$X/tel"
+attendu 403 "refusée" "télécommande : lecture sans l'en-tête de la page, refusée" -- $K "$X/tel"
+
 sleep 2
 bilan=$(grep "^bilan" "$C" | tail -1)
 echo "$bilan"

@@ -22,6 +22,7 @@
 #include "sons.h"
 #include "stm32h747i_discovery_sdram.h"
 #include "task.h"
+#include "telctl.h"
 #include "input.h"
 #include "lvgl.h"
 
@@ -692,6 +693,15 @@ void power_poll(void)
     /* Bug en cours de déclaration : le module lit le journal et envoie le ticket */
     if (bugctl_hold())
         return;
+    /* La page du module est ouverte, avec sa télécommande : éteindre le module fermerait la page, et le
+     * poste ne pourrait plus être rallumé de là. Elle fermée, la veille suit vingt secondes après.
+     * Réglage « l'écran s'éteint » : tant que le module est gardé la dalle ne dort pas, donc l'heure
+     * reste affichée ; sans cela le toucher agirait sur un écran noir. Une fois la dalle endormie
+     * (le poste s'est réveillé de lui-même, pour chercher une mise à jour), la page ne retient plus rien. */
+    if (!dark && telctl_hold()) {
+        app_peek();
+        return;
+    }
     /* Le téléphone joue sur le poste : la veille couperait le Bluetooth, donc la musique */
     btctl_status_t bt;
     btctl_get(&bt);

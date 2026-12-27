@@ -95,6 +95,9 @@ App/bt/              btlink.c (liaison SPI5 avec le modem Bluetooth ESP32, tâch
                      majauto.c (versions publiées sur GitHub : quand chercher, quand installer),
                      duoctl.c (profil de l'enceinte reliée, storage/spkprof.c : retard du poste et volume de chaque
                      côté ; messages SYNC de la page de mesure du modem ; partagé avec le simulateur),
+                     telctl.c (télécommande : les ordres de la page du modem, exécutés comme un geste à l'écran, et
+                     l'état que montre l'écran, redit à chaque changement tant que la page est ouverte ; messages TEL ;
+                     essai : make -C ../tests/tel),
                      bugctl.c (déclarer un bug : le titre saisi à l'écran part au modem, qui en fait un ticket
                      GitHub avec le journal ; API bugctl.h, simulée par ../sim/bug_sim.c ; essai : make -C ../tests/bug) ;
                      étude : ../docs/BLUETOOTH_ESP32.md

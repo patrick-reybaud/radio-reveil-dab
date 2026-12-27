@@ -32,6 +32,7 @@
 #include "nvs_flash.h"
 #include "replay.h"
 #include "synchro.h"
+#include "tele.h"
 #include "traces.h"
 #include "update.h"
 #include "wifi.h"
@@ -126,6 +127,9 @@ void app_main(void)
         /* Réponses de la radio à la page au sujet du journal : elles ne s'y écrivent pas, chaque
          * lecture y ajouterait des lignes */
         if (traces_command(cmd))
+            continue;
+        /* ni ce que la radio dit à la télécommande de la page : son état, à chaque changement (tele.h) */
+        if (tele_command(cmd, (uint32_t)(esp_timer_get_time() / 1000)))
             continue;
         /* un mot de passe ou une clé ne sont pas écrits dans les traces */
         ESP_LOGI(TAG, "commande : %s", !strncmp(cmd, "WSET ", 5) ? "WSET ..." : !strncmp(cmd, "RP KEY ", 7) ? "RP KEY ..."

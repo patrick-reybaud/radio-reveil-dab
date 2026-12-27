@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "link.c" "bt.c" "avdtp_garde.c" "audio.c" "update.c" "https.c" "synchro.c" "trial.c" "board.c"
+    SRCS "main.c" "link.c" "bt.c" "avdtp_garde.c" "audio.c" "update.c" "https.c" "synchro.c" "tele.c" "trial.c" "board.c"
          "net.c" "wifi.c" "wcfg.c" "sonscat.c" "memoire.c" "traces.c" "jrncat.c" "replay.c" "rpapi.c" "wradio.c" "m4a.c" "chan.c" "majnet.c" "majfiche.c" "bug.c" "bugcat.c"
     # btlink_proto.h, btlink_flux.h et fw_stage.h sont communs avec le micrologiciel du STM32
     INCLUDE_DIRS "." "../../firmware/App/bt"

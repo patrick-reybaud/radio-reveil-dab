@@ -33,6 +33,7 @@
 #include "sdkconfig.h"
 #include "sonscat.h"
 #include "synchro.h"
+#include "tele.h"
 #include "esp_wifi.h"
 #include "traces.h"
 #include "trial.h"
@@ -802,6 +803,50 @@ static esp_err_t synchro_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, json);
 }
 
+/* ---------------------------------------------------------------- télécommande */
+
+/* « GET /tel » : ce que montre le poste (tele.h) ; « GET /tel?l=1 » : avec ses présélections et ses
+ * stations. La réponse vient de ce que la radio a déjà dit : la lire ne lui demande rien, sinon, toutes
+ * les deux secondes, un mot pour dire que la page regarde encore. */
+static esp_err_t tel_get(httpd_req_t *req)
+{
+    char q[8] = "", msg[24];
+    web_used();
+    if (!from_our_page(req))
+        return plain(req, "403 Forbidden", NOT_OURS);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (!link_is_up())
+        return httpd_resp_sendstr(req, "{\"etat\":false,\"lien\":false}");
+    bool list = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK && !strcmp(q, "l=1");
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    for (int i = 0; i < 3 && tele_due(now, list, msg, sizeof msg); i++)
+        link_event("%s", msg);
+    /* le temps de la réponse seulement ; avec la liste, hors de la mémoire interne (memoire.h) */
+    size_t cap = list ? TELE_JSON_MAX : 700;
+    char *json = malloc(cap);
+    size_t n = json ? tele_json(json, cap, now, list) : 0;
+    esp_err_t e = n ? httpd_resp_send(req, json, (ssize_t)n) : plain(req, "503 Service Unavailable", "Mémoire du module insuffisante pour l'instant.");
+    free(json);
+    return e;
+}
+
+/* « POST /tel » : un ordre pour le poste, en un mot et son nombre (tele.h). Il part sans attendre : la
+ * radio dit d'elle-même ce qui a changé, et la page le lit à sa lecture suivante. */
+static esp_err_t tel_post(httpd_req_t *req)
+{
+    char body[24] = "", msg[24];
+    web_used();
+    if (!from_our_page(req))
+        return plain(req, "403 Forbidden", NOT_OURS);
+    if (req->content_len >= sizeof body || !recv_full(req, (uint8_t *)body, req->content_len) || !tele_order(body, msg, sizeof msg))
+        return plain(req, "400 Bad Request", "Ordre incompris.");
+    if (!link_is_up())
+        return plain(req, "409 Conflict", "La radio n'est pas reliée au module.");
+    link_event("%s", msg);
+    return plain(req, "200 OK", "");
+}
+
 static bool server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -813,6 +858,14 @@ static bool server_start(void)
     https_prepare(&cfg);
     if (!sons_sem)
         sons_sem = xSemaphoreCreateBinary();
+    /* la liste des stations de la télécommande : hors de la mémoire interne, ou pas de liste */
+    static void *tele_mem;
+    static bool tele_ready;
+    if (!tele_ready) {
+        tele_mem = heap_caps_malloc(TELE_MEMORY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        tele_init(tele_mem, tele_mem ? TELE_MEMORY : 0);
+        tele_ready = true;
+    }
     if (httpd_start(&server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "serveur web : démarrage impossible");
         server = NULL;
@@ -832,6 +885,8 @@ static bool server_start(void)
         {.uri = "/journal", .method = HTTP_GET, .handler = journal_get},
         {.uri = "/journal/module", .method = HTTP_GET, .handler = journal_module_get},
         {.uri = "/synchro", .method = HTTP_POST, .handler = synchro_post},
+        {.uri = "/tel", .method = HTTP_GET, .handler = tel_get},
+        {.uri = "/tel", .method = HTTP_POST, .handler = tel_post},
     };
     for (unsigned i = 0; i < sizeof uris / sizeof uris[0]; i++)
         if (httpd_register_uri_handler(server, &uris[i]) != ESP_OK) {

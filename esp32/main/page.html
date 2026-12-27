@@ -59,6 +59,10 @@ progress{width:100%;height:8px;accent-color:var(--accent);margin:10px 0 0}
 .deux{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px;margin-top:14px}
 .sig{display:inline-flex;align-items:flex-end;gap:2px;height:13px;margin-right:8px;vertical-align:-1px}.sig i{width:4px;background:var(--trait);border-radius:1px}
 .sig i:nth-child(1){height:4px}.sig i:nth-child(2){height:7px}.sig i:nth-child(3){height:10px}.sig i:nth-child(4){height:13px}.sig i.a{background:var(--ok)}
+/* télécommande */
+.paire{display:inline-flex;gap:8px}.tc-nom{font-size:1.6rem;font-weight:600;line-height:1.25;margin:0;overflow-wrap:anywhere}.tc-txt{color:var(--doux);margin:4px 0 12px;min-height:1.5em;overflow-wrap:anywhere}
+#tc-pre button,#tc-st button{justify-content:flex-start;text-align:left;gap:10px}#tc-pre b{color:var(--accent);flex:none}#tc-pre button:disabled b{color:inherit}
+#tc-pre,#tc-st{grid-template-columns:repeat(auto-fill,minmax(158px,1fr))}#tc-pre button,#tc-st button{min-width:0;padding:4px 12px;overflow-wrap:anywhere}#tc-q{margin:0 0 4px}
 /* journal */
 .seg{display:inline-flex;border:1px solid var(--trait);border-radius:8px;overflow:hidden}
 .seg button{border:0;border-radius:0;background:transparent;color:var(--doux);font-weight:400;min-height:40px}.seg button[aria-pressed=true]{background:var(--voile);color:var(--texte);font-weight:600}
@@ -99,6 +103,7 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
  <div class="marque"><b>Tuner 1975</b><span>Configuration</span></div>
  <nav aria-label="Sections">
   <a id="n-etat" href="#etat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg>État</a>
+  <a id="n-telecommande" href="#telecommande"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><circle cx="12" cy="7" r="1.6"/><path d="M10 13h4M10 17h4"/></svg>Télécommande</a>
   <a id="n-sonneries" href="#sonneries"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0112 0v5l2 2H4zM10 21h4"/></svg>Sonneries</a>
   <a id="n-radio-france" href="#radio-france"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/></svg>Radio France</a>
   <a id="n-enceinte" href="#enceinte"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/><circle cx="12" cy="14" r="3.5"/><path d="M12 7h.01"/></svg>Enceinte</a>
@@ -122,6 +127,23 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
   <div class="carte"><h2>Réseau</h2><dl class="kv" id="kv-reseau"></dl><p class="note" id="note-reseau" hidden></p></div>
   <div class="carte"><h2>Journal</h2><dl class="kv" id="kv-journal"></dl><p class="note" id="note-journal" hidden></p><p><a class="b b2" href="#journal">Ouvrir le journal</a></p></div>
  </div>
+</section>
+
+<section id="s-telecommande" aria-labelledby="t-tel" hidden>
+ <h1 id="t-tel">Télécommande</h1>
+ <p class="chapo">Le poste, piloté d'ici : ce qu'il joue, son volume, ses touches et ses stations.</p>
+ <div class="pastilles"><span class="p" id="p-tel"><i></i><span>Lecture…</span></span></div>
+ <div class="carte"><h2>À l'écoute <span class="compte" id="tc-src"></span></h2>
+  <p class="tc-nom" id="tc-nom">…</p><p class="tc-txt" id="tc-txt"></p>
+  <div class="rang"><button id="tc-marche" disabled>Allumer</button><button id="tc-stop" hidden>Arrêter la sonnerie</button><button class="b2" id="tc-rappel" hidden>Rappel</button>
+   <span class="paire"><button class="b2" id="tc-prec" disabled>◀ Précédente</button><button class="b2" id="tc-suiv" disabled>Suivante ▶</button></span></div>
+  <div class="reg"><label for="tc-vol">Volume</label><output for="tc-vol" id="o-vol"></output><i></i><button class="b2" id="tc-moins" aria-label="Moins fort" disabled>−</button><input type="range" id="tc-vol" min="0" max="100" step="1" disabled><button class="b2" id="tc-plus" aria-label="Plus fort" disabled>+</button></div>
+  <p id="tc-msg" class="msg" role="status" aria-live="polite"></p></div>
+ <div class="carte"><h2>Touches</h2><div class="choix" id="tc-pre"></div><p class="note" id="tc-pre-note" hidden></p></div>
+ <div class="carte"><h2>Stations DAB+ <span class="compte" id="tc-n"></span></h2>
+  <input type="search" id="tc-q" placeholder="Chercher une station" aria-label="Chercher une station" hidden>
+  <div class="choix" id="tc-st"></div><p class="note" id="tc-st-note" hidden></p></div>
+ <p class="note">En veille, le poste garde son module sans fil allumé tant que cette section est affichée, pour qu'on puisse le rallumer d'ici ; il le rendort une vingtaine de secondes après.</p>
 </section>
 
 <section id="s-sonneries" aria-labelledby="t-sonneries" hidden>
@@ -233,7 +255,7 @@ const creer=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!
 const cle=()=>$('cle').value.trim();
 // Hors micrologiciels, tout se fait sans clé de session. Cet en-tête dit au module que la demande vient de sa page.
 const H={'X-Tuner':'1'};
-const SECT={etat:'État',sonneries:'Sonneries','radio-france':'Radio France',enceinte:'Enceinte',journal:'Journal',bugs:'Bugs','mise-a-jour':'Mise à jour'};
+const SECT={etat:'État',telecommande:'Télécommande',sonneries:'Sonneries','radio-france':'Radio France',enceinte:'Enceinte',journal:'Journal',bugs:'Bugs','mise-a-jour':'Mise à jour'};
 let section='etat',envoi=false,enTic=false,st=null,et=null,joignable=null,refus='',sons=null,confirme=-1;
 const du={status:0,etat:0,sons:0,jr:0};
 
@@ -787,6 +809,80 @@ async function regler(){if(!window.isSecureContext){location.href=SECURE+'#encei
 $('e-go').onclick=regler;$('e-stop').onclick=()=>E.stop&&E.stop();
 $('e-hote').textContent=location.hostname;$('bug-lien').href=SECURE+'#bugs';$('bug-secu').hidden=window.isSecureContext;
 
+// ---- Télécommande. Le poste dit son état au module, qui le garde : la page le lit toutes les deux secondes, sans
+// que le poste soit interrogé. Un ordre part sans attendre, et les lectures qui suivent, rapprochées, montrent son effet.
+const T={et:null,err:'',du:0,vite:0,sans:0,veut:0,lu:0,reprise:0,liste:null,sig:null,tire:false,volDu:0,volDit:-1,volSuiv:0,volT:0,vu:Date.now(),pause:false};
+const SRC={D:'DAB+',W:'Radio en ligne',R:'Replay',T:'Téléphone'},PAUSE=600000;
+const direT=t=>{$('tc-msg').textContent=t};
+// (`T.sans` : depuis quand le module n'a pas d'état à rendre. Au début, ou quand il vient de redémarrer, c'est l'affaire
+// d'un instant ; au-delà de cinq secondes, c'est que la radio ne connaît pas la télécommande.)
+async function lireTel(){const veut=!T.liste||!!T.et&&!!T.et.etat&&T.et.sig!=T.sig;if(!veut)T.veut=0;else if(!T.veut)T.veut=Date.now();
+ try{const r=await appel('/tel'+(veut?'?l=1':''),{headers:H},'json');
+  if(r.ok){T.et=r.corps;T.err='';if(r.corps.etat)T.sans=0;else if(!T.sans)T.sans=Date.now();
+   if(r.corps.stations){T.liste=r.corps;T.sig=r.corps.sig;peindreListe()}}else{T.err=String(r.corps);T.sans=0}}
+ catch(e){T.err='Pas de réponse du module.';T.sans=0}
+ // Plus vite après un ordre, et tant que le poste n'a pas encore redit son état : au début, ou quand la page revient
+ // après un silence (onglet caché, autre section), l'état gardé par le module datant alors d'avant ce silence. De même
+ // pendant les quelques secondes où le poste envoie sa liste au module.
+ const t=Date.now(),e=T.et;if(t-T.lu>5000)T.reprise=t;T.lu=t;
+ T.du=t+(t<T.vite?400:e&&(!e.etat&&e.lien!==false&&t-T.sans<5000||e.etat&&(e.age>12000&&t-T.reprise<4000||veut&&!e.stations&&t-T.veut<6000))?600:2000);vueTel()}
+// Le poste redit tout son état toutes les dix secondes : au-delà de vingt-cinq (deux fois de suite sans nouvelles), il ne répond plus
+const vieuxTel=e=>e.age>25000&&Date.now()-T.reprise>4000;
+function vueTel(){const e=T.et,la=!!(e&&e.etat),vieux=la&&vieuxTel(e),m=la&&!vieux?e.mode:-1,ok=m>=0&&!T.pause&&!T.err,tard=Date.now()-T.sans>=5000;
+ // (poste en veille, le téléphone peut jouer dessus : c'est dit, avec ce qu'il joue)
+ const joue=m>=0&&e.src!='-';
+ pastille($('p-tel'),T.pause?'':T.err||e&&!la&&(e.lien===false||tard)||vieux?'er':m==1?'ok':m>1?'al':'',
+  T.pause?'En pause : le poste dort':T.err?T.err:!e?'Lecture…':e.lien===false?'Le poste n\'est pas relié à son module':!la?(tard?'Le poste ne répond pas : il lui faut la version 0.18.0 de la radio':'Lecture…'):
+  vieux?'Le poste ne répond plus':m==0?(joue?'En veille, le téléphone joue':'En veille'):m==1?'En marche':m==2?'Le réveil sonne':'Le minuteur sonne');
+ $('tc-src').textContent=joue&&SRC[e.src]||'';
+ $('tc-nom').textContent=m<0?'…':joue&&e.nom?e.nom:m==0?'En veille':m==2?'Réveil':m==3?'Minuteur':'Rien à l\'écoute';$('tc-txt').textContent=joue?e.texte:'';
+ const b=$('tc-marche');b.hidden=m==2;b.disabled=!ok||m==3;b.textContent=m==0?'Allumer':'Mettre en veille';b.className=m==0?'':'b2';
+ $('tc-stop').hidden=m<2;$('tc-rappel').hidden=m!=2;$('tc-stop').disabled=$('tc-rappel').disabled=!ok;
+ $('tc-prec').disabled=$('tc-suiv').disabled=!ok||m!=1||!e.n;
+ // Le réveil a son propre volume : celui de l'écoute ne s'entendrait pas, il ne se règle pas pendant qu'il sonne
+ const v=$('tc-vol');for(const i of['tc-vol','tc-moins','tc-plus'])$(i).disabled=!ok||m==2;
+ if(la&&!T.tire&&Date.now()>=T.volDu){v.max=e.max;v.value=e.vol;$('o-vol').textContent=e.vol;T.volDit=e.vol}
+ if(T.pause)direT('Le poste est en veille et cette page n\'a pas servi depuis dix minutes : elle le laisse dormir. Pour le rallumer, appuyez sur son bouton.');
+ marquer()}
+// Les touches et les stations : relues quand le poste dit que les siennes ont changé
+function peindreListe(){const p=$('tc-pre');p.textContent='';
+ T.liste.presets.forEach((k,i)=>{const b=creer('button');b.append(creer('b','',i+1),k.k=='-'?'libre':k.nom);b._k=k;b.onclick=()=>ordre('P '+(i+1));p.append(b)});
+ note('tc-pre-note',T.liste.presets.every(k=>k.k=='-')?'Aucune touche n\'est réglée sur le poste.':'');filtrer()}
+function filtrer(){const L=T.liste,s=$('tc-st'),q=norm($('tc-q').value.trim()),n=T.et&&T.et.n||0;if(!L)return;s.textContent='';
+ $('tc-q').hidden=L.stations.length<13;
+ for(const x of L.stations){if(q&&!norm(x.nom).includes(q))continue;const b=creer('button','',x.nom);b._sid=x.sid;b.onclick=()=>ordre('SID '+x.sid);s.append(b)}
+ $('tc-n').textContent=L.stations.length?L.stations.length+(n>L.stations.length?' sur '+n:''):'';
+ note('tc-st-note',!L.stations.length?(n?'Le module n\'a pas pu garder la liste des '+n+' stations.':'Aucune station : lancez une recherche sur le poste.'):s.children.length?(n>L.stations.length?'Les autres stations se choisissent sur le poste.':''):'Aucune station ne porte ce nom.');marquer()}
+function marquer(){const e=T.et,la=!!(e&&e.etat)&&!vieuxTel(e),libre=la&&!T.pause&&!T.err&&e.mode<2;
+ for(const b of $('tc-st').children){b.setAttribute('aria-pressed',la&&e.mode==1&&e.src=='D'&&b._sid==e.sid);b.disabled=!libre}
+ for(const b of $('tc-pre').children){const k=b._k;b.setAttribute('aria-pressed',la&&e.mode==1&&k.k!='-'&&k.k==e.src&&k.nom==e.nom);b.disabled=!libre||k.k=='-'}}
+async function ordre(o){let ok=false;
+ try{const r=await appel('/tel',{method:'POST',headers:{...H,'Content-Type':'text/plain'},body:o},'text');ok=r.ok;direT(ok?'':String(r.corps))}
+ catch(e){direT('Pas de réponse du module.')}
+ const t=Date.now();T.vite=t+4000;T.du=t+250;return ok}
+// Le curseur du volume : trois ordres par seconde au plus pendant qu'on le tire, et la valeur finale à coup sûr.
+// `T.volDit` est la dernière valeur dite au poste, ou lue de lui : la même n'est pas redite, mais un ordre qui n'est pas
+// parti la fait oublier, et un volume changé sur le poste la remplace (vueTel).
+function volume(fin){const v=+$('tc-vol').value,t=Date.now();$('o-vol').textContent=v;T.volDu=t+1500;clearTimeout(T.volT);
+ if(v==T.volDit)return;
+ if(!fin&&t<T.volSuiv){T.volT=setTimeout(()=>volume(false),T.volSuiv-t);return}
+ T.volDit=v;T.volSuiv=t+330;ordre('VOL '+v).then(ok=>{if(!ok&&T.volDit==v)T.volDit=-1})}
+$('tc-vol').oninput=()=>{T.tire=true;volume(false)};$('tc-vol').onchange=()=>{T.tire=false;volume(true)};
+// − et + : un cran, que le poste fait lui-même comme pour sa molette (le seuil où l'ampli se coupe est un cran) ; la valeur
+// affichée est celle qu'il redit ensuite
+for(const[i,o]of[['tc-moins','VOL-'],['tc-plus','VOL+']])$(i).onclick=()=>{clearTimeout(T.volT);T.volDu=0;ordre(o)};
+$('tc-marche').onclick=()=>ordre(T.et&&T.et.mode==0?'ON':'OFF');$('tc-stop').onclick=()=>ordre('STOP');$('tc-rappel').onclick=()=>ordre('SNOOZE');
+$('tc-prec').onclick=()=>ordre('PREV');$('tc-suiv').onclick=()=>ordre('NEXT');
+let tcq=0;$('tc-q').oninput=()=>{clearTimeout(tcq);tcq=setTimeout(filtrer,150)};
+// Poste en veille et page oubliée ouverte : au bout de dix minutes sans geste, elle cesse de le tenir éveillé
+for(const g of['pointerdown','keydown'])addEventListener(g,()=>{T.vu=Date.now();if(T.pause){T.pause=false;T.du=0;direT('')}},true);
+addEventListener('hashchange',()=>{T.du=0;T.vu=Date.now()});
+async function tourTel(t){if(T.pause)return;
+ // module injoignable : /status vient de le constater, inutile d'attendre huit secondes de plus pour le dire ici
+ if(joignable===false){T.err='Pas de réponse du module.';T.du=t+1000;vueTel();return}
+ if(T.et&&T.et.etat&&T.et.mode==0&&t-T.vu>PAUSE){T.pause=true;vueTel();return}
+ await lireTel()}
+
 // ---- Cadence : seule la section affichée interroge le module, et rien ne part pendant un envoi de fichier
 async function tic(){if(enTic||envoi||E.mesure)return;enTic=true;
  try{const t=Date.now();
@@ -797,6 +893,7 @@ async function tic(){if(enTic||envoi||E.mesure)return;enTic=true;
   if(t>=du.etat&&(section=='etat'||section=='mise-a-jour'||!et)){du.etat=t+(section=='etat'?5000:20000);await lireEtat();if(section=='etat')await periode()}
   if(section=='sonneries'&&t>=du.sons){du.sons=t+15000;await lister()}
   if(section=='enceinte'&&t>=E.du&&!E.tire)await synchro('ETAT');
+  if(section=='telecommande'&&t>=T.du)await tourTel(t);
   if(section=='journal'&&t>=du.jr&&(J.suivi||!J.pret&&!J.secours)){du.jr=t+2000;await suivre()}
   if(section=='bugs'){if(t>=du.jr){du.jr=t+10000;await suivre()}vueBug()}}
  catch(e){}

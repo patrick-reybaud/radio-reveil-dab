@@ -32,7 +32,9 @@
 #include "replay.h"
 #include "soc/soc.h"
 #include "soc/timer_group_reg.h"
+#include "esp_timer.h"
 #include "synchro.h"
+#include "tele.h"
 #include "traces.h"
 #include "update.h"
 
@@ -93,8 +95,64 @@ static void answer(const char *fmt, ...)
     vsnprintf(m, sizeof m, fmt, ap);
     va_end(ap);
     printf("   radio → %s\n", m);
-    if (!traces_command(m) && !update_sons_command(m))      /* comme la boucle des commandes du module (main.c) */
+    /* comme la boucle des commandes du module (main.c) */
+    if (!traces_command(m) && !tele_command(m, (uint32_t)(esp_timer_get_time() / 1000)) && !update_sons_command(m))
         synchro_command(m);
+}
+
+/* Télécommande (telctl.c de la radio) : son état, redit en entier à « TEL ? » et après chaque ordre ; ses
+ * touches et ses stations à « TEL LIST ». Une station porte des guillemets et une balise : la page les
+ * reçoit en JSON. */
+static struct { int mode, vol, at; } tel = {1, 30, 2};
+static const struct { unsigned sid; const char *name; } tel_st[] = {
+    {0xF224, "FIP"}, {0xF202, "FRANCE CULTURE"}, {0xF201, "FRANCE INTER"}, {0xF203, "FRANCE MUSIQUE"}, {0x1234, "Radio \"Guillemets\" & <b>"}};
+#define TEL_N ((int)(sizeof tel_st / sizeof tel_st[0]))
+
+static void tel_state(void)
+{
+    answer("TEL E %d %d 90 %c %X %d B00B", tel.mode, tel.vol, tel.mode ? 'D' : '-', tel.mode ? tel_st[tel.at].sid : 0, TEL_N);
+    answer("TEL N %s", tel.mode ? tel_st[tel.at].name : "");
+    answer("TEL T %s", tel.mode ? "Le 7/9.30 avec les invités de la" : "");
+    answer("TEL U %s", tel.mode ? "matinale" : "");
+}
+
+static void tel_message(const char *a)
+{
+    int n;
+    unsigned sid;
+    if (!strcmp(a, "W"))
+        return;                             /* la page regarde encore : rien à redire */
+    if (!strcmp(a, "LIST")) {
+        for (int i = 1; i <= 8; i++)
+            answer("TEL K %d %s", i, i == 1 ? "D FRANCE INTER" : i == 4 ? "W Radio Meuh" : "- ");
+        for (int i = 0; i < TEL_N; i++) {
+            answer("TEL S %d %X %s", i, tel_st[i].sid, tel_st[i].name);
+            if (i % 4 == 3)
+                vTaskDelay(pdMS_TO_TICKS(50));      /* quatre messages par tour de l'interface */
+        }
+        answer("TEL L %d", TEL_N);
+        return;
+    }
+    if (!strcmp(a, "ON"))
+        tel.mode = 1;
+    else if (!strcmp(a, "OFF"))
+        tel.mode = 0;
+    else if (!strcmp(a, "VOL+") || !strcmp(a, "VOL-"))
+        tel.vol += a[3] == '+' ? (tel.vol < 90 ? 2 : 0) : (tel.vol >= 2 ? -2 : 0);
+    else if (sscanf(a, "VOL %d", &n) == 1)
+        tel.vol = n > 90 ? 90 : n;
+    else if (!strcmp(a, "NEXT"))
+        tel.at = (tel.at + 1) % TEL_N;
+    else if (!strcmp(a, "PREV"))
+        tel.at = (tel.at + TEL_N - 1) % TEL_N;
+    else if (sscanf(a, "SID %x", &sid) == 1) {
+        for (int i = 0; i < TEL_N; i++)
+            if (tel_st[i].sid == sid) {
+                tel.at = i;
+                tel.mode = 1;
+            }
+    }
+    tel_state();
 }
 
 /* Poste et enceinte (duoctl.c de la radio) : son état après chaque demande. L'enceinte se détache et
@@ -218,6 +276,8 @@ static void radio_task(void *arg)
             answer("SON FIN %d %d %lu", n, SLOTS, (unsigned long)MAX_BYTES);
         } else if (!strncmp(m, "SYNC ", 5)) {
             duo_message(m + 5);
+        } else if (!strncmp(m, "TEL ", 4)) {
+            tel_message(m + 4);
         } else if (!strcmp(m, "JRN ?")) {
             if (journal_absent)
                 answer("JRN = -");

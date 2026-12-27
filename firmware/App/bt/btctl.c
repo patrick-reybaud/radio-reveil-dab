@@ -11,6 +11,7 @@
 #include "btlink.h"
 #include "btspk.h"
 #include "duoctl.h"
+#include "telctl.h"
 #include "log.h"
 #include "task.h"
 
@@ -253,6 +254,7 @@ void btctl_link(bool up)
     st.seq++;
     UNLOCK();
     duoctl_link(up);
+    telctl_link(up);
     if (up)
         btlink_send("MODE");   /* le modem redit son rôle : enceinte ou téléphone */
 }

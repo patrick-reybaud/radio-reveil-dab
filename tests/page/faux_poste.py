@@ -73,6 +73,16 @@ gh = {"jeton": "", "ticket": 0}     # jeton GitHub et dernier ticket (module 0.1
 # réglage du poste avec son enceinte (synchro.c) : phase 0 sans enceinte, 1 prête, 2 bips en cours
 enceinte = {"phase": 1, "mode": 0, "retard": 350, "poste": 0, "enceinte": 0, "mesure": False}
 enceinte_fin = [0.0]
+# télécommande (tele.c du module, telctl.c de la radio) : ce que montre le poste, ses touches, ses stations
+STATIONS = [(0xF224, "FIP"), (0xF22A, "FIP JAZZ"), (0xF229, "FIP ROCK"), (0xF202, "FRANCE CULTURE"), (0xF206, "FRANCE INFO"),
+            (0xF201, "FRANCE INTER"), (0xF203, "FRANCE MUSIQUE"), (0xF21A, "FRANCE BLEU PROVENCE"), (0xF2F8, "MOUV'"),
+            (0xF210, "MON PETIT INTER"), (0xF8E1, "NOSTALGIE"), (0xF8D2, "NRJ"), (0xF21C, "RADIO CLASSIQUE"),
+            (0xF8A3, "RADIO \"GUILLEMETS\" & <b>"), (0xF213, "RFI"), (0xF8F2, "RTL"), (0xF8F4, "TSF JAZZ")]
+TEXTES = {0xF201: "Le 7/9.30 avec les invités de la matinale et le journal de 8 heures",
+          0xF224: "So What · Miles Davis", 0xF203: "Musique matin"}
+tel = {"mode": 1, "vol": 30, "max": 90, "src": "D", "sid": 0xF201, "web": "",
+       "presets": [["D", "FRANCE INTER"], ["-", ""], ["D", "FIP"], ["W", "Radio Meuh"], ["-", ""], ["-", ""], ["-", ""], ["-", ""]],
+       "sig": 0xB00B, "liste_du": 0xB00B, "ordres": [], "lectures": 0, "listes": 0, "age": -1, "telephone": False}
 trace = []
 T0 = time.time()
 
@@ -309,7 +319,7 @@ class Poste(BaseHTTPRequestHandler):
         chemin = urlparse(self.path).path
         if chemin == "/faux":       # propre au faux poste, hors du compte
             with compte_verrou:
-                self.repondre(200, json.dumps({**compte, **etat, "blocs": blocs()}), "application/json")
+                self.repondre(200, json.dumps({**compte, **etat, "blocs": blocs(), "tel": tel}), "application/json")
             return
         self.un_seul(self.servir_get)
 
@@ -327,6 +337,20 @@ class Poste(BaseHTTPRequestHandler):
                     enceinte["phase"] = int(q["enceinte"][0])
                 if "ticket" in q:
                     gh["ticket"] = int(q["ticket"][0])
+                if "reveil" in q:               # 2 : un réveil sonne, 3 : le minuteur
+                    tel["mode"] = int(q["reveil"][0])
+                if "touche" in q:               # « 2:D:FRANCE CULTURE » : une touche rangée sur le poste
+                    n, k, nom = q["touche"][0].split(":", 2)
+                    tel["presets"][int(n) - 1] = [k, nom]
+                    tel["sig"] += 1
+                if "tel" in q:                  # « oubli » : la liste des ordres reçus repart de zéro
+                    del tel["ordres"][:]
+                if "age" in q:                  # la radio n'a rien redit depuis tant de millisecondes (-1 : elle parle)
+                    tel["age"] = int(q["age"][0])
+                if "vol" in q:                  # la molette du poste
+                    tel["vol"] = int(q["vol"][0])
+                if "telephone" in q:            # un téléphone joue sur le poste, en marche ou en veille
+                    tel["telephone"] = q["telephone"][0] == "1"
             self.repondre(200, json.dumps(etat), "application/json")
             return
         self.un_seul(self.servir_post)
@@ -359,10 +383,12 @@ class Poste(BaseHTTPRequestHandler):
             self.repondre(200, json.dumps({"ok": True, "places": PLACES, "max": MAXI, "sons": [
                 {"i": i, "octets": len(c), "nom": n} for i, (n, c) in sorted(sons.items())]}, ensure_ascii=False),
                 "application/json")
-        elif chemin in ("/etat", "/journal", "/journal/module") and not self.de_notre_page():
+        elif chemin in ("/etat", "/journal", "/journal/module", "/tel") and not self.de_notre_page():
             self.repondre(403, REFUS)
         elif chemin == "/etat":
             self.servir_etat()
+        elif chemin == "/tel":
+            self.servir_tel(u.query == "l=1")
         elif chemin == "/journal":
             self.servir_journal(q)
         elif chemin == "/journal/module":
@@ -398,6 +424,71 @@ class Poste(BaseHTTPRequestHandler):
             self.repondre(400, "Demande incomprise.")
             return
         self.repondre(200, json.dumps(e), "application/json")
+
+    def servir_tel(self, liste):
+        """Comme tele.c du module : l'état que la radio a poussé ; avec « l=1 », les touches et les stations,
+        une lecture après que le poste a dit que les siennes ont changé (le temps qu'il les renvoie)."""
+        t = tel
+        t["lectures"] += 1
+        t["listes"] += liste
+        if etat["muet"]:
+            self.repondre(200, '{"etat":false,"lien":false}', "application/json")
+            return
+        if etat["ancien"]:
+            self.repondre(200, '{"etat":false}', "application/json")
+            return
+        marche, dab = t["mode"] == 1, t["mode"] == 1 and t["src"] == "D"
+        nom = (dict(STATIONS).get(t["sid"], "") if t["src"] == "D" else t["web"]) if marche else ""
+        texte = (TEXTES.get(t["sid"], "") if t["src"] == "D" else "Un titre · Une artiste") if marche else ""
+        d = {"etat": True, "age": t["age"] if t["age"] >= 0 else int((time.time() - T0) * 1000) % 10000, "mode": t["mode"], "vol": t["vol"], "max": t["max"],
+             "n": len(STATIONS), "sig": "%X" % t["sig"], "sid": "%X" % (t["sid"] if dab else 0),
+             "src": t["src"] if marche else "-", "nom": nom, "texte": texte}
+        if t["telephone"] and t["mode"] < 2:
+            d.update(sid="0", src="T", nom="Pixel 8", texte="Blue in Green · Miles Davis")
+        if liste:
+            if t["liste_du"] == t["sig"]:
+                d["presets"] = [{"k": k, "nom": n} for k, n in t["presets"]]
+                d["stations"] = [{"sid": "%X" % sid, "nom": n} for sid, n in STATIONS]
+            t["liste_du"] = t["sig"]
+        self.repondre(200, json.dumps(d, ensure_ascii=False, separators=(",", ":")), "application/json")
+
+    def servir_tel_ordre(self, ordre):
+        """Comme tele_order() du module, puis telctl.c de la radio"""
+        t, sids = tel, [sid for sid, _ in STATIONS]
+        m = re.fullmatch(r"ON|OFF|NEXT|PREV|STOP|SNOOZE|VOL\+|VOL-|VOL (\d{1,3})|P ([1-8])|SID ([0-9A-Fa-f]{1,4})", ordre)
+        if not m or (m[1] and int(m[1]) > 100):
+            self.repondre(400, "Ordre incompris.")
+            return
+        if etat["muet"]:
+            self.repondre(409, "La radio n'est pas reliée au module.")
+            return
+        t["ordres"].append(ordre)
+        sonne = t["mode"] >= 2
+        if ordre in ("STOP", "SNOOZE"):
+            if t["mode"] == 2 or (t["mode"] == 3 and ordre == "STOP"):
+                t["mode"] = 0 if t["mode"] == 2 else 1
+        elif t["mode"] == 2:
+            pass                                    # un réveil sonne : rien d'autre n'est suivi, pas même le volume
+        elif m[1]:
+            t["vol"] = min(int(m[1]), t["max"])
+        elif ordre in ("VOL+", "VOL-"):
+            t["vol"] = max(0, min(t["vol"] + (2 if ordre == "VOL+" else -2), t["max"]))
+        elif ordre == "ON":
+            t["mode"] = 1 if t["mode"] == 0 else t["mode"]
+        elif ordre == "OFF":
+            t["mode"] = 0 if t["mode"] == 1 else t["mode"]
+        elif ordre in ("NEXT", "PREV"):
+            i = sids.index(t["sid"]) if t["sid"] in sids else -1
+            t.update(sid=sids[(i + (1 if ordre == "NEXT" else -1)) % len(sids)], src="D", mode=1 if not sonne else t["mode"])
+        elif m[2]:
+            k, nom = t["presets"][int(m[2]) - 1]
+            if k == "D":
+                t.update(sid=next(sid for sid, n in STATIONS if n == nom), src="D", mode=1)
+            elif k == "W":
+                t.update(src="W", web=nom, mode=1)
+        elif m[3] and int(m[3], 16) in sids:
+            t.update(sid=int(m[3], 16), src="D", mode=1)
+        self.repondre(200, "")
 
     def servir_etat(self):
         marche = int(time.time() - T0) + 754
@@ -498,6 +589,8 @@ class Poste(BaseHTTPRequestHandler):
                           if k else "Jeton GitHub effacé.")
         elif u.path == "/synchro":
             self.servir_synchro(self.lire(False).decode())
+        elif u.path == "/tel":
+            self.servir_tel_ordre(self.lire(False).decode())
         elif u.path == "/son":
             nom = nettoyer(q.get("nom", [""])[0])
             taille = int(self.headers.get("Content-Length", "0"))

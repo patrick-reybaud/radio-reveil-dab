@@ -22,6 +22,7 @@
 #include "sons.h"
 #include "stm32h7xx_hal.h"
 #include "task.h"
+#include "telctl.h"
 #include "wifictl.h"
 
 #define POLL_MS 100       /* période des échanges au repos */
@@ -435,6 +436,10 @@ static void on_event(const char *msg)
     /* Les demandes de la page au sujet du journal ne s'y écrivent pas : elle le lit par morceaux,
      * et chaque lecture y ajouterait une ligne */
     if (jrnlink_message(msg))
+        return;
+    /* Ni celles de sa télécommande : un mot toutes les deux secondes tant que la page est ouverte.
+     * Les ordres exécutés, eux, s'y écrivent (telctl.c). */
+    if (telctl_event(msg))
         return;
     /* « ERR … » : le modem refuse une demande, ou signale un défaut chez lui */
     log_write(!strncmp(msg, "ERR", 3) ? LOG_WARN : LOG_INFO, "bt", "← %s", msg);

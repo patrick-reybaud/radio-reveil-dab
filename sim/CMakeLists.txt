@@ -45,7 +45,7 @@ add_executable(radio_sim
   main.c radio_sim.c bt_sim.c wifi_sim.c maj_sim.c bug_sim.c replay_sim.c ${APP}/replay/rpcat.c ${APP}/replay/rpfav.c
   ${APP}/replay/wrcat.c ${APP}/replay/wrfav.c clock_sim.c storage_file.c
   ${APP}/audio/sons.c ${APP}/bt/resample.c extflash_sim.c mp3_sim.c sons_sim.c
-  platform_sim.c ${APP}/bt/majauto.c ${APP}/bt/duoctl.c
+  platform_sim.c ${APP}/bt/majauto.c ${APP}/bt/duoctl.c ${APP}/bt/telctl.c
   ${UI_SRC} ${FONT_SRC} ${LOGIC_SRC})
 target_include_directories(radio_sim PRIVATE ${APP_INC} ${CMAKE_CURRENT_SOURCE_DIR}/stubs)
 # Version du micrologiciel : celle de la carte, que majauto.c compare aux versions publiées

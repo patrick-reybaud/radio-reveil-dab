@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "sons.h"
 #include "stations.h"
+#include "telctl.h"
 #include "ui_priv.h"
 
 #define MENU_TIMEOUT_STANDBY_MS 30000   /* retour à l'horloge depuis un menu en veille */
@@ -869,6 +870,7 @@ void ui_tick(void)
     ui_duo_tick();
     ui_bruit_tick();
     ui_fx_tick();
+    telctl_poll();              /* la télécommande de la page : ses ordres valent un geste, ils se font d'ici */
 
     uint32_t inactive = lv_display_get_inactive_time(NULL);
     if (inactive < last_inactive)

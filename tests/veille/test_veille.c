@@ -197,6 +197,8 @@ static int gh_cancels;
 bool majauto_hold(void) { return gh_hold; }
 static bool bug_hold;                 /* un bug est en cours de déclaration (bt/bugctl.c) */
 bool bugctl_hold(void) { return bug_hold; }
+static bool tel_hold;                 /* la page du module est ouverte (bt/telctl.c) */
+bool telctl_hold(void) { return tel_hold; }
 void majauto_cancel(void) { gh_cancels += gh_hold; gh_hold = false; }
 void i2c_bus_check(void) { rcc.APB4ENR |= RCC_APB4ENR_RTCAPBEN | RCC_APB4ENR_I2C4EN; }
 void input_ignore_press(void) { ignore_calls++; }
@@ -229,7 +231,7 @@ static void reset(void)
     lp_wanted = bt_playing = upd_busy = son_rx = button = apb4_cut = false;
     wut_ok = true;
     upd_key[0] = 0;
-    gh_hold = bug_hold = false;
+    gh_hold = bug_hold = tel_hold = false;
     gh_cancels = 0;
     radio = RADIO_OFF;
     alarm_utc = 0;
@@ -360,6 +362,45 @@ int main(int argc, char **argv)
     bug_hold = false;
     loop(40);
     CHECK(stops >= 1 && !modem);
+
+    title("page du module ouverte (télécommande) : le module reste allumé en veille, puis s'éteint une fois la page fermée");
+    reset();
+    tel_hold = true;
+    ask_sleep();
+    loop(100);
+    CHECK(stops == 0 && modem);
+    tel_hold = false;
+    loop(40);
+    CHECK(stops >= 1 && !modem);
+
+    title("page ouverte, réglage « l'écran s'éteint » : l'heure reste affichée tant que le module est gardé, pas d'écran noir qui réagit au toucher");
+    reset();
+    tel_hold = true;
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    loop(100);
+    CHECK(stops == 0 && modem && screen && peeks >= 1);     /* l'éclairage est rendu à l'application (app_peek) */
+    tel_hold = false;
+    loop(40);
+    CHECK(stops >= 1 && !modem && !screen);                 /* page fermée : l'écran s'éteint, le module aussi */
+
+    title("écran déjà éteint, le poste éveillé pour chercher une mise à jour : une page oubliée ouverte ne le retient pas");
+    reset();
+    lp_wanted = true;
+    power_request(PLATFORM_LP_DARK_TOUCH);
+    loop(40);
+    CHECK(!screen && !modem);
+    gh_hold = true;
+    loop(40);
+    CHECK(modem && !screen);
+    tel_hold = true;                                        /* le module est rallumé : la page se manifeste */
+    gh_hold = false;
+    {
+        int n = peeks;
+        loop(60);
+        CHECK(!screen && !modem && peeks == n);             /* la recherche finie, tout se rendort */
+    }
+    tel_hold = false;
 
     title("recherche d'une nouvelle version en veille : le module se rallume, le son non, puis tout se rendort");
     reset();
