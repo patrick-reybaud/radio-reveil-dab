@@ -93,6 +93,16 @@ int16_t bips_hold(uint32_t pos)
     return hold[pos % BIPS_HOLD_PERIOD];        /* tant que les tables ne sont pas faites : zéro */
 }
 
+void bips_flash(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t p = pos + i;
+        bool in = ready && p < BIPS_SWEEP;      /* tables pas encore faites : du silence */
+        local[i] = in ? sweep_up[p] : 0;
+        remote[i] = in ? sweep_down[p] : 0;
+    }
+}
+
 void bips_render(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n, bool ear)
 {
     if (!ready) {               /* tables pas encore faites : du silence, jamais n'importe quoi */

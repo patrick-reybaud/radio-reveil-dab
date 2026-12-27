@@ -226,6 +226,35 @@ int main(int argc, char **argv)
     CHECK(strcmp(board_codec_state(), "en veille") != 0);
     CHECK(elapsed_us < 50000);
 
+    printf("— écoute par les micros (module 0.18.0) : l'entrée seule en service, puis la veille comme avant\n");
+    power_on();
+    board_codec_sleep();
+    elapsed_us = 0;
+    CHECK(board_codec_listen() && protocol_errors == 0 && !strcmp(board_codec_state(), "à l'écoute"));
+    /* logique et référence en marche, esclave, sortie coupée, entrée et polarisation des micros alimentées */
+    CHECK(regs[0x02] == 0x00 && regs[0x00] == 0x12 && regs[0x08] == 0x00 && regs[0x04] == 0xC0 && regs[0x03] == 0x00);
+    /* +24 dB, voie gauche sur l'entrée 1, voie droite sur l'entrée 2, I2S 16 bits, horloge maître à 256 fois la
+     * fréquence, volume 0 dB */
+    CHECK(regs[0x09] == 0x88 && regs[0x0A] == 0x10 && regs[0x0C] == 0x0C && regs[0x0D] == 0x02 && regs[0x10] == 0x00 && regs[0x11] == 0x00);
+    CHECK(regs[0x01] == 0x50 && regs[0x2B] == 0x80);
+    CHECK(released && m_sda && m_scl && phase == IDLE && min_gap_us >= 5);
+    CHECK(elapsed_us < 50000);                          /* moins de 50 ms avant de pouvoir écouter */
+    board_codec_sleep();
+    CHECK(regs[0x02] == 0xFF && regs[0x03] == 0xFF && regs[0x04] == 0xC0 && regs[0x00] == 0x00);
+    CHECK(regs[0x01] == 0x5C);                          /* la polarisation retrouve sa valeur d'avant l'écoute */
+    CHECK(!strcmp(board_codec_state(), "en veille") && released && protocol_errors == 0);
+    /* une seconde écoute : la même chose, et la polarisation d'avant la première revient encore */
+    CHECK(board_codec_listen() && regs[0x0A] == 0x10 && regs[0x03] == 0x00 && regs[0x01] == 0x50);
+    board_codec_sleep();
+    CHECK(regs[0x01] == 0x5C && regs[0x03] == 0xFF);
+    /* pas de codec, ou bus tenu : refusé, sans rien écrire, bus rendu */
+    power_on();
+    addr7 = 0x1A;
+    CHECK(!board_codec_listen() && writes == 0 && released && m_sda && m_scl);
+    power_on();
+    stuck_sda = true;
+    CHECK(!board_codec_listen() && writes == 0 && released && m_scl);
+
     if (fails)
         printf("codec : %d échec(s) sur %d contrôles\n", fails, checks);
     else

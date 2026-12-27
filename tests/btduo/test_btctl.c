@@ -80,6 +80,15 @@ bool audio_out_bips(uint8_t cycles, int16_t l, int16_t r, bool ear) { (void)cycl
 static bool tap_full;
 void audio_out_tap_full(bool full) { tap_full = full; }
 uint8_t audio_out_bips_left(void) { return 0; }
+/* mesure par les micros du module (duoctl.c, radio 0.19.0) : hors de ce banc, dont l'horloge ne tourne pas */
+bool audio_out_flash(uint16_t ms, int16_t l, int16_t r) { (void)ms, (void)l, (void)r; return true; }
+void audio_out_flash_arm(bool on) { (void)on; }
+int16_t audio_out_tap_level(void) { return -150; }
+int16_t audio_out_local_level(void) { return -150; }
+uint32_t audio_out_rate(void) { return 48000; }
+void audio_out_amp_need(uint32_t ms) { (void)ms; }
+bool audio_out_amp_ready(void) { return true; }
+uint8_t settings_volume_floor(const settings_t *s) { (void)s; return 1; }
 size_t blob_load_max(store_key_t key, uint16_t ver, void *data, size_t max) { (void)key, (void)ver, (void)data, (void)max; return 0; }
 bool blob_save(store_key_t key, uint16_t ver, const void *data, size_t len) { (void)key, (void)ver, (void)data, (void)len; return true; }
 uint32_t platform_millis(void) { return 0; }

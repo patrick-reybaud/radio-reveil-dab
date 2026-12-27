@@ -241,6 +241,15 @@ for d in "" "BIPS" "BIPS 31" "BIPS -1" "BIPS 5 5" "MODE 4" "REGLE 100 0 0" "REGL
     sync 400 "incomprise" "enceinte : « $d » refusé" "$d"
 done
 attendu 403 "refusée" "enceinte : sans l'en-tête de la page, refusé" -- $K --data "ETAT" "$X/synchro"
+# ---- Dernière écoute des micros du module (micro.c), à télécharger par la page
+attendu 403 "refusée" "écoute du poste : sans l'en-tête de la page, refusée" -- $K "$X/micro.wav"
+attendu 404 "Pas d'écoute" "écoute du poste : aucune encore, dit en clair" -- $K -H "$T" "$X/micro.wav"
+attendu 200 "RIFF" "écoute du poste : le fichier est donné" -- $K -H "$T" "$X/micro.wav"
+python3 - "$B/reponse" <<'PY' && echo "BON    écoute du poste : 3000 octets, chacun à sa place" || { echo "ÉCHEC  écoute du poste : contenu du fichier"; fails=$((fails + 1)); }
+import sys
+d = open(sys.argv[1], 'rb').read()
+sys.exit(0 if len(d) == 3000 and d[:4] == b'RIFF' and all(d[i] == (i * 7) & 255 for i in range(4, 3000)) else 1)
+PY
 curl -s -m 20 -H "$H" -H "$T" --data "enceinte-absente" "$A/rpkey" > /dev/null
 sync 409 "Aucune enceinte" "enceinte détachée : pas de bips" "BIPS 5"
 sync 200 '"phase":0' "enceinte détachée : l'état le dit" "ETAT"

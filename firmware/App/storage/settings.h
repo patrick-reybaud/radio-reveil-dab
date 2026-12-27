@@ -64,7 +64,9 @@ typedef struct {
     /* --- ajouts de la version 0.17 : le haut-parleur du poste pendant qu'une enceinte joue (duo.h) --- */
     uint8_t spk_duo;                    /* duo_mode_t : 0 = le poste se tait (d'origine) */
     uint8_t spk_delay;                  /* retard du poste : 0 = d'origine, sinon (n - 1) pas de 5 ms (duo_delay_ms) */
-    uint8_t reserved[1];                /* futur réglage sans nouvelle migration */
+    /* --- ajout de la version 0.19, pris sur la réserve : mesure du retard par les micros du module (duoctl.h) --- */
+    uint8_t spk_mic;                    /* bit 7 : 1 = ne pas la refaire à chaque connexion de l'enceinte ; bits 0 à 6 :
+                                         * niveau du bip éclair du poste, 0 = d'origine (duoctl.c) */
 } settings_t;
 
 /* Taille de la version 1 du bloc : les champs v1 ne doivent jamais bouger */

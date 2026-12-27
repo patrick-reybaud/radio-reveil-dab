@@ -26,6 +26,7 @@
 #include "link.h"
 #include "majnet.h"
 #include "memoire.h"
+#include "micro.h"
 #include "mbedtls/sha256.h"
 #include "net.h"
 #include "freertos/semphr.h"
@@ -785,6 +786,27 @@ static esp_err_t journal_module_get(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
+/* « GET /micro.wav » : ce que les micros du module ont entendu à la dernière écoute des bips de
+ * synchronisation (micro.h), pour comprendre une mesure manquée. Deux voies : les deux micros. */
+static esp_err_t micro_get(httpd_req_t *req)
+{
+    char buf[1024];
+    web_used();
+    if (!from_our_page(req))
+        return plain(req, "403 Forbidden", NOT_OURS);
+    if (!micro_wav_size())
+        return plain(req, "404 Not Found", "Pas d'écoute à donner : le poste n'a pas encore mesuré d'enceinte avec ses micros depuis son allumage, ou une écoute est en cours.");
+    httpd_resp_set_type(req, "audio/wav");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    size_t pos = 0, n;
+    while ((n = micro_wav_read(pos, (uint8_t *)buf, sizeof buf)) > 0) {
+        if (httpd_resp_send_chunk(req, buf, (ssize_t)n) != ESP_OK)
+            return ESP_FAIL;
+        pos += n;
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
 /* « POST /synchro » : une demande pour le poste et son enceinte (synchro.h), en un mot et ses
  * nombres ; rend l'état qui en résulte. */
 static esp_err_t synchro_post(httpd_req_t *req)
@@ -858,7 +880,7 @@ static bool server_start(void)
     cfg.recv_wait_timeout = 10;
     cfg.send_wait_timeout = 10;
     cfg.lru_purge_enable = true;
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 18;
     https_prepare(&cfg);
     if (!sons_sem)
         sons_sem = xSemaphoreCreateBinary();
@@ -889,6 +911,7 @@ static bool server_start(void)
         {.uri = "/journal", .method = HTTP_GET, .handler = journal_get},
         {.uri = "/journal/module", .method = HTTP_GET, .handler = journal_module_get},
         {.uri = "/synchro", .method = HTTP_POST, .handler = synchro_post},
+        {.uri = "/micro.wav", .method = HTTP_GET, .handler = micro_get},
         {.uri = "/tel", .method = HTTP_GET, .handler = tel_get},
         {.uri = "/tel", .method = HTTP_POST, .handler = tel_post},
     };

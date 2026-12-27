@@ -12,6 +12,7 @@
 #include "audio_out.h"
 #include "btctl.h"
 #include "duoctl.h"
+#include "sim.h"
 
 #include <SDL.h>
 
@@ -61,6 +62,9 @@ static void ensure_init(void)
     }
 }
 
+static uint32_t mic_t0, mic_dur;
+static int mic_step;
+
 static void advance(void)
 {
     ensure_init();
@@ -79,8 +83,29 @@ static void advance(void)
         st.speaker = BTCTL_SPK_ON;
         st.seq++;
     }
+    /* le module, pour la mesure par ses micros : « prêt » 350 ms après la demande, puis sa mesure à la fin de
+     * l'écoute (une enceinte à 337 ms, à une milliseconde près d'une fois à l'autre) */
+    if (mic_step == 1 && now - mic_t0 >= 350) {
+        mic_step = 2;
+        duoctl_event("MIC PRET");
+    } else if (mic_step == 2 && now - mic_t0 >= 350 + mic_dur) {
+        char m[48];
+        mic_step = 0;
+        snprintf(m, sizeof m, "MIC OK %u -295 -420 810 720 -700 0", 3365u + (now & 7u));
+        duoctl_event(m);
+    }
     /* comme btctl_tick() sur la carte : le profil de l'enceinte, et ce qui joue (duoctl.c) */
     duoctl_tick(st.speaker == BTCTL_SPK_ON, st.speaker_addr, false, true);
+}
+
+void bt_sim_mic(const char *cmd)
+{
+    unsigned dur;
+    if (sscanf(cmd, "MIC ECOUTE %u", &dur) == 1) {
+        mic_step = 1;
+        mic_dur = dur;
+        mic_t0 = SDL_GetTicks();
+    }
 }
 
 /* Sortie audio : le simulateur n'en a pas pour cela ; les bips « jouent » le temps qu'ils dureraient */
@@ -96,6 +121,19 @@ bool audio_out_bips(uint8_t cycles, int16_t local_tenths, int16_t remote_tenths,
     bips_n = cycles;
     return true;
 }
+/* bip éclair : rien à jouer ici, la mesure vient du faux module (bt_sim_mic) */
+bool audio_out_flash(uint16_t listen_ms, int16_t local_tenths, int16_t remote_tenths)
+{
+    (void)listen_ms, (void)local_tenths, (void)remote_tenths;
+    return true;
+}
+void audio_out_flash_arm(bool on) { (void)on; }
+int16_t audio_out_tap_level(void) { return -150; }
+int16_t audio_out_local_level(void) { return -150; }
+uint32_t audio_out_rate(void) { return 48000; }
+void audio_out_amp_need(uint32_t ms) { (void)ms; }
+bool audio_out_amp_ready(void) { return true; }
+
 uint8_t audio_out_bips_left(void)
 {
     uint32_t done = (SDL_GetTicks() - bips_t0) / 4000u;

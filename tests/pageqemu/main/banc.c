@@ -407,6 +407,17 @@ bool bt_is_on(void) { return true; }
 int bt_speaker_volume(void) { return 127; }
 uint32_t replay_net_hold_left(void) { return 14u * 60000u; }
 const char *board_codec_state(void) { return ""; }
+/* Écoute des micros du module (update.c, « GET /micro.wav ») : aucune à la première demande, puis un
+ * faux enregistrement de 3000 octets, en-tête compris, dont chaque octet dit sa place */
+static int wav_asked;
+size_t micro_wav_size(void) { return wav_asked++ ? 3000 : 0; }
+size_t micro_wav_read(size_t pos, uint8_t *out, size_t max)
+{
+    size_t n = pos >= 3000 ? 0 : 3000 - pos < max ? 3000 - pos : max;
+    for (size_t i = 0; i < n; i++)
+        out[i] = pos + i < 4 ? (uint8_t)"RIFF"[pos + i] : (uint8_t)((pos + i) * 7u);
+    return n;
+}
 const char *net_ip(void) { return ip; }
 const char *net_ssid(void) { return "QEMU"; }
 bool net_has_creds(void) { return true; }

@@ -44,7 +44,6 @@ static void sanitize(void)
             p->vol_remote = SPKPROF_VOL_MAX;
         if (p->delay > 201)     /* au-delà de 1000 ms (duo.h) */
             p->delay = 0;
-        p->measured = p->measured != 0;
     }
 }
 
@@ -96,7 +95,7 @@ const spkprof_t *spkprof_find(const uint8_t addr[6], bool use)
     return p;
 }
 
-void spkprof_put(const uint8_t addr[6], uint8_t delay, uint8_t vol_local, uint8_t vol_remote, bool measured)
+void spkprof_put(const uint8_t addr[6], uint8_t delay, uint8_t vol_local, uint8_t vol_remote, bool measured, uint8_t bip)
 {
     spkprof_t *p = find(addr);
     if (!p) {
@@ -115,7 +114,7 @@ void spkprof_put(const uint8_t addr[6], uint8_t delay, uint8_t vol_local, uint8_
     p->delay = delay;
     p->vol_local = vol_local > SPKPROF_VOL_MAX ? SPKPROF_VOL_MAX : vol_local;
     p->vol_remote = vol_remote > SPKPROF_VOL_MAX ? SPKPROF_VOL_MAX : vol_remote;
-    p->measured = measured;
+    p->measured = (uint8_t)((bip > SPKPROF_BIP_MAX ? SPKPROF_BIP_MAX : bip) << 1 | (measured ? 1u : 0u));
     if (!p->stamp || p->stamp != (uint16_t)(tab.next - 1))
         p->stamp = stamp();
     if (memcmp(&was, p, sizeof was))

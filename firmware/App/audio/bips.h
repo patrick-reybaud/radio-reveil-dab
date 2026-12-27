@@ -55,6 +55,10 @@ void bips_init(void);
 /* `n` échantillons de chaque voie à partir de la position `pos` (comptée depuis le début des bips :
  * le cycle recommence tous les BIPS_CYCLE). `ear` : cycle d'essai à l'oreille, sinon cycle de mesure. */
 void bips_render(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n, bool ear);
+/* Bip éclair, pour la mesure par les micros du module (bt/duoctl.h) : un seul balayage, au même échantillon
+ * dans les deux voies, montant dans le poste et descendant dans l'enceinte, puis rien. `pos` est compté
+ * depuis son début. */
+void bips_flash(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n);
 /* Son grave de l'enceinte, à l'instant `pos` (un multiple de la seconde y vaut zéro) */
 int16_t bips_hold(uint32_t pos);
 

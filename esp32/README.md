@@ -70,9 +70,13 @@ main/bug.c     déclarer un bug : le titre vient de la radio, le module en fait 
 main/bugcat.c  sa logique : assemblage du titre, texte du ticket (JSON), choix et masquage des lignes du
                journal (code portable, essayé sur Mac : make -C ../tests/bug)
 main/trial.c   mise à l'essai d'une version reçue (logique seule, essayée sur Mac : make -C ../tests/modem)
-main/board.c   organes de la carte que le modem n'utilise pas : son codec audio (ES8388) est mis en veille
-               au démarrage, par quatre écritures sur son bus I2C interne (IO33, IO32) ; depuis la version 0.6.0
-               (essayé sur Mac face à un codec simulé : make -C ../tests/codec)
+main/board.c   codec audio de la carte (ES8388), par son bus I2C interne (IO33, IO32) : mis en veille au
+               démarrage depuis la version 0.6.0 ; depuis la 0.18.0, son entrée est réveillée le temps
+               d'une écoute par les micros (essayé sur Mac face à un codec simulé : make -C ../tests/codec)
+main/micro.c   écoute des bips de synchronisation d'une enceinte par les micros de la carte : I2S à 16 kHz
+               (IO0, IO27, IO25, IO35), messages « MIC », dernière écoute gardée pour la page
+main/ecoute.c  ce que cette écoute contient : arrivée du bip du poste, puis de celui de l'enceinte
+               (essayé sur Mac avec les vrais bips de la radio : make -C ../tests/micro)
 main/page.html page web du mode mise à jour
 partitions.csv deux zones d'application, pour revenir à l'ancienne version si la nouvelle ne démarre pas
 ```

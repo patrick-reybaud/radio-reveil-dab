@@ -26,6 +26,28 @@
  *                                           pas d'enceinte ; demande illisible ou hors bornes ; un réveil ou un
  *                                           minuteur sonne ; poste en veille (son ampli est coupé) ; la station écoutée n'est pas à 48 kHz (les bips n'auraient pas leur durée)
  *
+ * Depuis la radio 0.19.0, le retard se mesure aussi sans téléphone, par les micros de la carte du module
+ * (esp32/main/micro.h, module 0.18.0), et cette mesure se refait à chaque connexion de l'enceinte : son
+ * retard change d'une connexion à l'autre. La radio demande une écoute, puis joue un « bip éclair »
+ * (audio_out_flash) : le programme se tait un tiers de seconde (une seconde la première fois), un balayage de
+ * 80 ms part au même échantillon dans le poste et dans l'enceinte, et le module dit de combien celui de
+ * l'enceinte est arrivé après l'autre. C'est le retard du poste.
+ *
+ *   vers le module :  MIC ECOUTE <durée> <min> <max>   écoute de cette durée ; le bip de l'enceinte est
+ *                                                      attendu de min à max après celui du poste (ms)
+ *                     MIC ANNULE                       le bip n'a pas été joué, ou a été coupé : rien à en tirer
+ *   du module :       MIC PRET                         il enregistre : le bip éclair part
+ *                     MIC OK <retard> <poste> <enceinte> <net poste> <net enceinte> <fond>
+ *                     MIC ERR <mot> <poste> <net poste> <net enceinte> <crête>      (micro.h)
+ *
+ * L'écoute est courte, autour du retard connu, quand l'enceinte a déjà été mesurée ; longue (100 à 1000 ms)
+ * la première fois, et au second essai quand le premier n'a rien trouvé. Le niveau des deux bips se règle
+ * seul, d'une mesure à la suivante : celui du poste pour arriver à -30 dB au micro (ils sont dans la même
+ * caisse), celui de l'enceinte pour être juste assez net ; aucun des deux jamais plus de 6 dB au-dessus du
+ * gain où son côté joue le programme. Ces niveaux sont gardés : celui de l'enceinte dans son profil, celui du poste dans les réglages.
+ * Les volumes ne se règlent pas ainsi : des micros enfermés dans le poste n'entendent pas ce qu'on entend
+ * dans la pièce.
+ *
  * Partagé avec le simulateur ; sans matériel : make -C tests/duo. */
 #ifndef DUOCTL_H
 #define DUOCTL_H
@@ -42,6 +64,38 @@
  * enceinte (KALLSUP, poste du 27/12/2026) ne s'entendait presque pas à côté de lui. */
 #define DUOCTL_LOCAL_DEFAULT 120
 
+/* Mesure par les micros du module */
+#define DUOCTL_MIC_MODULE_MIN "0.18.0"
+#define DUOCTL_MIC_SETTLE_MS 3000u      /* après la connexion : le temps que l'avance du module et celle de l'enceinte se posent */
+#define DUOCTL_MIC_TRIES 2              /* à la connexion : un essai, et un second, écoute longue, s'il n'a rien trouvé */
+#define DUOCTL_MIC_TRIES_ASKED 5        /* demandée à l'écran : jusqu'à deux mesures d'accord */
+#define DUOCTL_MIC_AGREE_MS 3           /* « d'accord » : à 3 ms près */
+#define DUOCTL_MIC_LOCAL (-300)         /* niveau d'origine du bip du poste, dixièmes de dB */
+#define DUOCTL_MIC_REMOTE (-200)        /* et de celui d'une enceinte jamais mesurée */
+
+typedef enum {
+    DUOCTL_MIC_NONE = 0,        /* rien à dire */
+    DUOCTL_MIC_RUNNING,         /* en cours */
+    DUOCTL_MIC_OK,              /* retard mesuré, et appliqué */
+    DUOCTL_MIC_FAILED,          /* manqué : voir la raison */
+} duoctl_mic_t;
+
+typedef enum {
+    DUOCTL_WHY_NONE = 0,
+    DUOCTL_WHY_SPEAKER,         /* pas d'enceinte en marche */
+    DUOCTL_WHY_STANDBY,         /* poste en veille */
+    DUOCTL_WHY_RINGING,         /* un réveil ou un minuteur sonne */
+    DUOCTL_WHY_SOUND,           /* rien ne joue encore, volume à zéro, ou station qui n'est pas à 48 kHz */
+    DUOCTL_WHY_BIPS,            /* des bips de mesure ou d'essai jouent déjà */
+    DUOCTL_WHY_MODULE,          /* le module ne répond pas, ou sa version est antérieure à 0.18.0 */
+    DUOCTL_WHY_CODEC,           /* ses micros ne se mettent pas en marche */
+    DUOCTL_WHY_LOCAL,           /* ils n'ont pas entendu le bip du poste */
+    DUOCTL_WHY_REMOTE,          /* ni celui de l'enceinte */
+    DUOCTL_WHY_LOUD,            /* celui de l'enceinte était trop fort pour eux */
+    DUOCTL_WHY_BUSY,            /* le module manque de mémoire en ce moment (Wi-Fi, replay, page) */
+    DUOCTL_WHY_UNSTABLE,        /* deux mesures de suite ne sont jamais tombées d'accord */
+} duoctl_why_t;
+
 typedef struct {
     bool speaker;               /* une enceinte joue le son du poste */
     bool awake;                 /* le poste est en marche : la mesure est possible */
@@ -53,6 +107,12 @@ typedef struct {
     bool measured;              /* retard et volumes viennent d'une mesure au micro */
     uint8_t bips;               /* cycles de bips encore à jouer */
     bool ear;                   /* ce sont des bips d'essai à l'oreille */
+    uint8_t mic;                /* duoctl_mic_t : la mesure par les micros du module, depuis la connexion */
+    uint8_t mic_why;            /* duoctl_why_t, si elle a manqué */
+    uint8_t mic_try;            /* essai en cours, à partir de 1 */
+    bool mic_asked;             /* elle a été demandée à l'écran */
+    bool mic_auto;              /* réglage : la refaire à chaque connexion de l'enceinte */
+    uint16_t mic_ms;            /* le retard qu'elle a trouvé */
     uint32_t seq;               /* change à chaque changement */
 } duoctl_status_t;
 
@@ -69,6 +129,13 @@ void duoctl_set_volumes(uint8_t local, uint8_t remote);
 /* Bips d'essai à l'oreille, deux minutes au plus : le retard et les volumes changés pendant qu'ils jouent
  * s'entendent aussitôt. false : refusés (pas d'enceinte, poste en veille, réveil qui sonne, son autre que 48 kHz) */
 bool duoctl_ear(bool on);
+/* Mesure par les micros du module, demandée à l'écran : refaite jusqu'à ce que deux mesures de suite tombent
+ * d'accord. Rend DUOCTL_WHY_NONE si elle est lancée (la suite se lit dans duoctl_get), sinon ce qui l'empêche.
+ * Le poste doit jouer avec l'enceinte : à l'appelant de quitter d'abord « le poste se tait ». */
+duoctl_why_t duoctl_mic_start(void);
+void duoctl_mic_cancel(void);
+/* Réglage : la refaire d'office à chaque connexion de l'enceinte (d'origine : oui) */
+void duoctl_mic_auto(bool on);
 /* et les profils modifiés sont écrits de là, à l'écart du son (deux secondes après le dernier geste) */
 void duoctl_poll(void);
 

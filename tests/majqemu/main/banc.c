@@ -97,6 +97,9 @@ bool bt_is_on(void) { return false; }
 int bt_speaker_volume(void) { return -1; }      /* (synchro.c, module 0.17.1) pas d'enceinte dans ce banc */
 uint32_t replay_net_hold_left(void) { return 0; }
 const char *board_codec_state(void) { return ""; }
+/* (update.c, module 0.18.0) pas de micros dans ce banc : aucune écoute à donner */
+size_t micro_wav_size(void) { return 0; }
+size_t micro_wav_read(size_t pos, uint8_t *out, size_t max) { (void)pos, (void)out, (void)max; return 0; }
 const char *net_ip(void) { return ip; }
 const char *net_ssid(void) { return "QEMU"; }
 bool net_has_creds(void) { return true; }

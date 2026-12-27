@@ -72,7 +72,7 @@ int main(void)
     CHECK(spkprof_count() == 0 && !spkprof_find(a, false) && !spkprof_dirty());
 
     /* --- Un profil : gardé, relu après un redémarrage */
-    spkprof_put(a, 71, 35, 0, true);
+    spkprof_put(a, 71, 35, 0, true, 0);
     CHECK(spkprof_dirty() && spkprof_count() == 1);
     flush();
     CHECK(writes == 1 && !spkprof_dirty());
@@ -82,12 +82,12 @@ int main(void)
         CHECK(p && p->delay == 71 && p->vol_local == 35 && p->vol_remote == 0 && p->measured == 1);
     }
     /* le même, redonné tel quel : rien à écrire */
-    spkprof_put(a, 71, 35, 0, true);
+    spkprof_put(a, 71, 35, 0, true, 0);
     CHECK(!spkprof_dirty());
     /* reliée de nouveau, elle était déjà la plus récente : rien à écrire non plus */
     CHECK(spkprof_find(a, true) && !spkprof_dirty());
     /* modifié à la main : écrit, et plus « mesuré » */
-    spkprof_put(a, 80, 35, 12, false);
+    spkprof_put(a, 80, 35, 12, false, 0);
     CHECK(spkprof_dirty());
     flush();
     spkprof_init();
@@ -96,7 +96,7 @@ int main(void)
         CHECK(p && p->delay == 80 && p->vol_remote == 12 && p->measured == 0);
     }
     /* volumes hors bornes : ramenés à -25 dB */
-    spkprof_put(a, 80, 255, 251, false);
+    spkprof_put(a, 80, 255, 251, false, 0);
     CHECK(spkprof_find(a, false)->vol_local == SPKPROF_VOL_MAX && spkprof_find(a, false)->vol_remote == SPKPROF_VOL_MAX);
 
     /* --- Huit enceintes, puis une neuvième : celle qui a servi il y a le plus longtemps laisse la place */
@@ -104,7 +104,7 @@ int main(void)
     spkprof_init();
     for (int n = 1; n <= 8; n++) {
         addr_n(n, a);
-        spkprof_put(a, (uint8_t)(10 * n), (uint8_t)n, 0, false);
+        spkprof_put(a, (uint8_t)(10 * n), (uint8_t)n, 0, false, 0);
     }
     CHECK(spkprof_count() == 8);
     addr_n(1, a);
@@ -112,7 +112,7 @@ int main(void)
     flush();
     spkprof_init();                         /* l'ordre d'usage survit au redémarrage */
     addr_n(9, a);
-    spkprof_put(a, 90, 9, 9, true);
+    spkprof_put(a, 90, 9, 9, true, 0);
     CHECK(spkprof_count() == 8);
     addr_n(2, a);
     CHECK(!spkprof_find(a, false));
@@ -129,7 +129,7 @@ int main(void)
     spkprof_init();
     for (int n = 1; n <= 8; n++) {
         addr_n(n, a);
-        spkprof_put(a, 1, 0, 0, false);
+        spkprof_put(a, 1, 0, 0, false, 0);
     }
     for (long k = 0; k < 200000; k++) {     /* deux enceintes servent tour à tour */
         addr_n(1 + (int)(k % 2) * 4, a);    /* la 1 et la 5 */
@@ -137,7 +137,7 @@ int main(void)
     }
     for (int n = 9; n <= 14; n++) {         /* six nouvelles : elles chassent les 2, 3, 4, 6, 7, 8 */
         addr_n(n, a);
-        spkprof_put(a, 2, 0, 0, false);
+        spkprof_put(a, 2, 0, 0, false, 0);
     }
     addr_n(1, a);
     CHECK(spkprof_find(a, false) != NULL);
@@ -160,8 +160,29 @@ int main(void)
     spkprof_init();
     CHECK(spkprof_count() == 0);
     addr_n(3, a);
-    spkprof_put(a, 5, 5, 5, false);
+    spkprof_put(a, 5, 5, 5, false, 0);
     CHECK(spkprof_count() == 1 && spkprof_find(a, false)->delay == 5);
+
+    /* --- Niveau du bip éclair (radio 0.19.0), gardé dans l'octet « mesuré » : l'un ne touche pas à l'autre, il
+     * revient après une relecture, et un profil d'avant (0 ou 1) se lit « jamais réglé » */
+    spkprof_put(a, 5, 5, 5, true, 61);
+    CHECK(SPKPROF_MEASURED(spkprof_find(a, false)) && SPKPROF_BIP(spkprof_find(a, false)) == 61);
+    spkprof_put(a, 5, 5, 5, false, 61);
+    CHECK(!SPKPROF_MEASURED(spkprof_find(a, false)) && SPKPROF_BIP(spkprof_find(a, false)) == 61);
+    spkprof_put(a, 5, 5, 5, true, 200);     /* borné */
+    CHECK(SPKPROF_MEASURED(spkprof_find(a, false)) && SPKPROF_BIP(spkprof_find(a, false)) == SPKPROF_BIP_MAX);
+    spkprof_put(a, 5, 5, 5, true, 61);
+    {
+        uint8_t blob[SPKPROF_BLOB_MAX];
+        size_t n = spkprof_blob(blob, sizeof blob);
+        spkprof_write(blob, n);
+        spkprof_init();
+        const spkprof_t *p = spkprof_find(a, false);
+        CHECK(p && SPKPROF_MEASURED(p) && SPKPROF_BIP(p) == 61 && p->delay == 5);
+    }
+    addr_n(4, a);
+    spkprof_put(a, 9, 0, 0, true, 0);
+    CHECK(spkprof_find(a, false)->measured == 1 && SPKPROF_BIP(spkprof_find(a, false)) == 0);
 
     printf("profils des enceintes : %d contrôles, %d échec(s)\n", checks, fails);
     return fails != 0;

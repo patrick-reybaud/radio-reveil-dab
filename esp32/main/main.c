@@ -28,6 +28,7 @@
 #include "link.h"
 #include "majnet.h"
 #include "memoire.h"
+#include "micro.h"
 #include "net.h"
 #include "nvs_flash.h"
 #include "replay.h"
@@ -96,7 +97,7 @@ void app_main(void)
 {
     traces_init();              /* avant la première trace : elles vont toutes au journal du poste */
     ESP_LOGI(TAG, "modem Bluetooth du radio-réveil, version %s", esp_app_get_description()->version);
-    board_codec_sleep();        /* le codec audio de la carte ne sert pas : éteint tout de suite */
+    board_codec_sleep();        /* le codec audio de la carte ne sert que le temps d'une écoute (micro.h) : éteint tout de suite */
     bool nvs = nvs_start();
     if (!nvs)
         net_no_nvs();
@@ -137,7 +138,7 @@ void app_main(void)
         if (!strcmp(cmd, "HELLO"))
             link_hello();
         else if (update_command(cmd) || update_sons_command(cmd) || majnet_command(cmd) || replay_command(cmd) ||
-                 wifi_command(cmd) || bug_command(cmd) || synchro_command(cmd))
+                 wifi_command(cmd) || bug_command(cmd) || synchro_command(cmd) || micro_command(cmd))
             ;
         else if (!bt_allowed && !strcmp(cmd, "BT ON"))
             link_event(nvs ? "ERR BT arrets repetes" : "ERR NVS");

@@ -59,6 +59,8 @@ bool blob_save(store_key_t key, uint16_t ver, const void *data, size_t len)
 static char sent[16][64];
 static int n_sent;
 static bool link_full;
+static char mic_msg[64];        /* dernière demande d'écoute aux micros du module */
+static int n_mic;
 bool btlink_send(const char *text)
 {
     CHECK(!stub_critical);
@@ -66,6 +68,10 @@ bool btlink_send(const char *text)
         return false;
     snprintf(sent[n_sent % 16], sizeof sent[0], "%s", text);
     n_sent++;
+    if (!strncmp(text, "MIC ", 4)) {
+        snprintf(mic_msg, sizeof mic_msg, "%s", text);
+        n_mic++;
+    }
     return true;
 }
 static const char *last(void) { return n_sent ? sent[(n_sent - 1) % 16] : ""; }
@@ -91,6 +97,30 @@ bool audio_out_bips(uint8_t cycles, int16_t l, int16_t r, bool ear)
     return true;
 }
 uint8_t audio_out_bips_left(void) { return (uint8_t)out.bips_left; }
+/* bip éclair, pour la mesure par les micros du module */
+static struct { int calls, listen, l, r, cancels, need, tap, loc, rate; bool arm, refuse, ready; } fl = {.ready = true, .tap = -100, .loc = -100, .rate = 48000};
+bool audio_out_flash(uint16_t listen_ms, int16_t l, int16_t r)
+{
+    CHECK(!stub_critical);
+    if (!listen_ms) {
+        fl.cancels++;
+        return true;
+    }
+    if (fl.refuse)
+        return false;
+    fl.calls++;
+    fl.listen = listen_ms;
+    fl.l = l;
+    fl.r = r;
+    return true;
+}
+void audio_out_flash_arm(bool on) { fl.arm = on; }
+int16_t audio_out_tap_level(void) { return (int16_t)fl.tap; }
+int16_t audio_out_local_level(void) { return (int16_t)fl.loc; }
+uint32_t audio_out_rate(void) { return (uint32_t)fl.rate; }
+void audio_out_amp_need(uint32_t ms) { (void)ms; fl.need++; }
+bool audio_out_amp_ready(void) { return fl.ready; }
+uint8_t settings_volume_floor(const settings_t *st) { (void)st; return 1; }
 
 static const char *A = "47:48:1A:BB:91:D2", *B = "4c:87:5d:1a:22:31";
 static duoctl_status_t s;
@@ -106,10 +136,28 @@ static void tick(bool on, const char *addr, bool ringing)
     duoctl_get(&s);
 }
 
+/* `ms` de la tâche de liaison */
+static void run(unsigned ms, bool on, const char *addr, bool ringing)
+{
+    for (unsigned i = 0; i < ms / 10; i++) {
+        now_ms += 10;
+        duoctl_tick(on, addr, ringing, awake);
+    }
+    duoctl_get(&s);
+}
+
+/* l'enceinte s'en va et revient ; trois secondes après, la mesure d'office est demandée */
+static void again(const char *addr)
+{
+    run(50, false, addr, false);
+    run(DUOCTL_MIC_SETTLE_MS + 100, true, addr, false);
+}
+
 int main(void)
 {
     set.volume = 53;            /* comme au poste, le jour où la mesure n'a pas abouti */
     set.volume_max = 90;
+    set.spk_mic = 0x80;         /* d'abord sans la mesure par les micros du module, essayée à la fin */
     duoctl_init();
     /* --- Sans enceinte : le poste joue seul, et la radio ne dit rien au module qui n'a rien demandé */
     tick(false, "", false);
@@ -387,6 +435,373 @@ int main(void)
         spkprof_addr(B, a);
         p = spkprof_find(a, false);
         CHECK(p && duo_delay_ms(p->delay) == 410 && p->vol_remote == 80 && p->measured == 1);
+    }
+
+    /* ================= Mesure par les micros du module (radio 0.19.0), refaite à chaque connexion */
+    {
+        static const char *C = "AA:BB:CC:00:11:22";
+        uint8_t a[6];
+        int base;
+        spkprof_addr(C, a);
+        tick(false, "", false);
+        set.spk_duo = DUO_BOTH;
+        set.spk_mic = 0;
+        /* --- Une enceinte jamais vue se relie : rien pendant trois secondes, puis l'ampli du poste, l'enceinte
+         * tenue éveillée, et la demande d'une écoute longue */
+        run(2900, true, C, false);
+        CHECK(n_mic == 0 && s.mic == DUOCTL_MIC_NONE && !fl.arm && s.mic_auto);
+        fl.ready = false;
+        run(200, true, C, false);
+        CHECK(n_mic == 0 && fl.need == 1 && fl.arm && s.mic == DUOCTL_MIC_RUNNING && s.mic_try == 1 && !s.mic_asked);
+        fl.ready = true;
+        run(20, true, C, false);
+        CHECK(n_mic == 1 && !strcmp(mic_msg, "MIC ECOUTE 1440 100 1000") && fl.calls == 0);
+        /* le module enregistre : le bip part, aux niveaux d'origine. Le programme reprend 840 ms après : le bip de
+         * l'enceinte peut arriver jusqu'à 1000 ms, le poste ne rejoue qu'après ses 300 ms de retard */
+        CHECK(duoctl_event("MIC PRET"));
+        CHECK(fl.calls == 1 && fl.listen == 840 && fl.l == DUOCTL_MIC_LOCAL && fl.r == DUOCTL_MIC_REMOTE);
+        run(500, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_RUNNING && s.delay_ms == 300 && fl.arm);     /* (300 : le retard général, réglé plus haut) */
+        /* sa mesure : appliquée à la milliseconde, sans toucher au programme (il reprend de lui-même) */
+        CHECK(duoctl_event("MIC OK 3412 -280 -450 820 700 -700"));
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK && s.mic_ms == 341 && s.delay_ms == 341 && out.delay == 341 && !fl.arm && fl.cancels == 0);
+        /* gardés : le retard par pas de 5 ms, le niveau du bip de l'enceinte (-20 dB : 40 pas), sans la dire
+         * « mesurée au téléphone » ; celui du poste, entendu 2 dB trop fort, baissé de 1 dB (-31 dB : 62 pas) */
+        CHECK(set.spk_mic == 62);
+        now_ms += 3000;
+        duoctl_poll();
+        {
+            const spkprof_t *p = spkprof_find(a, false);
+            CHECK(p && duo_delay_ms(p->delay) == 340 && SPKPROF_BIP(p) == 40 && !SPKPROF_MEASURED(p) && p->vol_local == DUOCTL_LOCAL_DEFAULT);
+        }
+        run(10000, true, C, false);
+        CHECK(n_mic == 1 && s.mic == DUOCTL_MIC_OK);    /* une fois par connexion */
+
+        /* --- Elle se relie : écoute courte, autour du retard gardé (340 ms : de 220 à 520) */
+        again(C);
+        CHECK(n_mic == 2 && !strcmp(mic_msg, "MIC ECOUTE 960 220 520") && s.delay_ms == 340);
+        CHECK(duoctl_event("MIC PRET"));
+        CHECK(fl.calls == 2 && fl.listen == 320 && fl.l == -310 && fl.r == -200);     /* un tiers de seconde de coupure */
+        /* pas entendue là : second essai après une pause, écoute longue, son bip 6 dB plus fort */
+        CHECK(duoctl_event("MIC ERR ENCEINTE -300 800 150 -200"));
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_RUNNING && n_mic == 2 && fl.cancels == 0);     /* (l'écoute est finie : le programme a repris seul) */
+        run(1600, true, C, false);
+        CHECK(n_mic == 3 && !strcmp(mic_msg, "MIC ECOUTE 1440 100 1000") && s.mic_try == 2);
+        CHECK(duoctl_event("MIC PRET"));
+        CHECK(fl.calls == 3 && fl.r == -140);
+        CHECK(duoctl_event("MIC OK 6100 -300 -400 800 600 -700"));
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK && s.delay_ms == 610 && out.delay == 610);
+
+        /* --- Deux essais manqués : on en reste là, le retard gardé ne bouge pas, plus rien n'est demandé */
+        again(C);
+        CHECK(n_mic == 4);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC ERR ENCEINTE -300 800 150 -200");
+        run(1600, true, C, false);
+        CHECK(n_mic == 5);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC ERR ENCEINTE -300 800 150 -200");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_REMOTE && s.delay_ms == 610 && !fl.arm);
+        run(10000, true, C, false);
+        CHECK(n_mic == 5);
+
+        /* --- Écoute à bas volume (programme à -40 dB vers l'enceinte) : son bip ne le dépasse pas de plus de
+         * 6 dB, et s'il ne s'entend pas, on n'insiste pas */
+        fl.tap = -400;
+        again(C);
+        duoctl_event("MIC PRET");
+        CHECK(n_mic == 6 && fl.r == -340);
+        duoctl_event("MIC ERR ENCEINTE -300 800 150 -200");
+        run(3000, true, C, false);
+        CHECK(n_mic == 6 && s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_REMOTE);
+        fl.tap = -100;
+
+        /* --- Bip du poste pas entendu : il est monté de 6 dB. Trop fort pour les micros : le retard trouvé sert
+         * quand même, et il est baissé de 12 dB pour la fois suivante. */
+        again(C);
+        duoctl_event("MIC PRET");
+        CHECK(n_mic == 7 && fl.l == -310);
+        duoctl_event("MIC ERR POSTE -900 120 0 0");
+        run(1600, true, C, false);
+        duoctl_event("MIC PRET");
+        CHECK(n_mic == 8 && fl.l == -250);
+        duoctl_event("MIC OK 6080 -10 -400 900 800 -700 1");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK && s.delay_ms == 608);
+        again(C);
+        duoctl_event("MIC PRET");
+        CHECK(n_mic == 9 && fl.l == -370);
+        duoctl_event("MIC OK 6100 -300 -400 800 600 -700 0");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK);
+
+        /* --- Les micros ne donnent rien : un bip plus fort n'y ferait rien, il ne bouge pas */
+        again(C);
+        duoctl_event("MIC PRET");
+        int lvl = fl.l;
+        duoctl_event("MIC ERR MUET -1200 0 0 0");
+        run(1600, true, C, false);
+        duoctl_event("MIC PRET");
+        CHECK(fl.l == lvl);
+        duoctl_event("MIC OK 6100 -300 -400 800 600 -700 0");
+        run(30, true, C, false);
+
+        /* --- Écoute à bas volume au poste : son bip ne dépasse pas non plus de 6 dB le gain du programme, et
+         * pas entendu, il n'est pas monté pour autant */
+        fl.loc = -450;
+        again(C);
+        duoctl_event("MIC PRET");
+        CHECK(fl.l == -390);
+        duoctl_event("MIC ERR POSTE -900 120 0 0");
+        run(1600, true, C, false);
+        duoctl_event("MIC PRET");
+        CHECK(fl.l == -390);
+        duoctl_event("MIC OK 6100 -350 -400 800 600 -700 0");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK);
+        fl.loc = -100;
+
+        /* --- Bip de l'enceinte trop fort, pas reconnu : baissé de 12 dB, et c'est dit si cela dure */
+        again(C);
+        duoctl_event("MIC PRET");
+        int rem = fl.r;
+        duoctl_event("MIC ERR ENCEINTE -300 800 0 2");
+        run(1600, true, C, false);
+        duoctl_event("MIC PRET");
+        CHECK(fl.r == rem - 120);
+        duoctl_event("MIC ERR ENCEINTE -300 800 0 2");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_LOUD);
+        again(C);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC OK 6100 -300 -400 800 600 -700 0");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK);
+
+        /* --- Du son perdu par le module pendant l'écoute : un autre essai */
+        again(C);
+        base = n_mic;
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC ERR TROU 0 0 0 0");
+        run(1600, true, C, false);
+        CHECK(n_mic == base + 1 && s.mic == DUOCTL_MIC_RUNNING && s.mic_try == 2);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC OK 6100 -300 -400 800 600 -700 0");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK);
+
+        /* --- Demandée à l'écran : tout de suite, écoute longue ; la première mesure sert déjà, la seconde,
+         * autour d'elle, doit tomber d'accord ; le retard gardé est leur moyenne */
+        base = n_mic;
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_NONE);
+        run(30, true, C, false);
+        CHECK(n_mic == base + 1 && !strcmp(mic_msg, "MIC ECOUTE 1440 100 1000") && s.mic == DUOCTL_MIC_RUNNING && s.mic_asked);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC OK 3400 -300 -400 800 700 -700");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_RUNNING && s.delay_ms == 340 && out.delay == 340);
+        run(1600, true, C, false);
+        CHECK(n_mic == base + 2 && !strcmp(mic_msg, "MIC ECOUTE 960 220 520") && s.mic_try == 2);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC OK 3425 -300 -400 800 700 -700");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK && s.mic_ms == 342 && s.delay_ms == 342 && !s.mic_asked);
+        CHECK(strcmp(mic_msg, "MIC ANNULE") != 0);     /* il a répondu : rien à lui annuler */
+        /* jamais d'accord : cinq essais, puis c'est dit */
+        base = n_mic;
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_NONE);
+        for (int k = 0; k < DUOCTL_MIC_TRIES_ASKED; k++) {
+            char m[48];
+            run(k ? 1600 : 30, true, C, false);
+            CHECK(n_mic == base + k + 1 && s.mic == DUOCTL_MIC_RUNNING);
+            duoctl_event("MIC PRET");
+            snprintf(m, sizeof m, "MIC OK %d -300 -400 800 700 -700", 3000 + 300 * k);
+            duoctl_event(m);
+        }
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_UNSTABLE && n_mic == base + DUOCTL_MIC_TRIES_ASKED);
+        CHECK(s.delay_ms == 342 && out.delay == 342);       /* aucune n'a été confirmée : le retard d'avant revient */
+
+        /* --- Enceinte reliée pendant que la station s'accroche : le fondu d'allumage tient le volume à zéro, les
+         * bips seraient muets. La mesure attend le son, et vient trois secondes après son retour. */
+        fl.tap = fl.loc = -900;
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_SOUND);
+        again(C);
+        base = n_mic;
+        run(8000, true, C, false);
+        CHECK(n_mic == base && s.mic == DUOCTL_MIC_NONE);
+        fl.tap = fl.loc = -100;
+        run(2900, true, C, false);
+        CHECK(n_mic == base);
+        run(300, true, C, false);
+        CHECK(n_mic == base + 1);
+        duoctl_event("MIC PRET");
+        CHECK(fl.l > -840 && fl.r > -840);
+        duoctl_event("MIC OK 3420 -300 -400 800 700 -700 0");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK);
+        /* le son coupé pendant la mesure (pause, sourdine) : elle s'arrête, le programme revient */
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_NONE);
+        run(30, true, C, false);
+        duoctl_event("MIC PRET");
+        int cuts = fl.cancels;
+        fl.loc = -900;
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_SOUND && fl.cancels == cuts + 1);
+        fl.loc = -100;
+
+        /* --- Module à court de mémoire interne : il refuse, c'est dit tel quel, sans insister */
+        again(C);
+        base = n_mic;
+        duoctl_event("MIC ERR MEMOIRE 0 0 0 0");
+        run(3000, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_BUSY && n_mic == base);
+        again(C);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC OK 3420 -300 -400 800 700 -700 0");
+        run(30, true, C, false);
+
+        /* --- Station qui n'est pas à 48 kHz : la mesure attend, et vient quand on en change */
+        fl.rate = 32000;
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_SOUND);
+        again(C);
+        base = n_mic;
+        run(5000, true, C, false);
+        CHECK(n_mic == base && s.mic == DUOCTL_MIC_NONE);
+        fl.rate = 48000;
+        run(DUOCTL_MIC_SETTLE_MS + 100, true, C, false);
+        CHECK(n_mic == base + 1);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC OK 3420 -300 -400 800 700 -700 0");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK && s.delay_ms == 342);
+
+        /* --- Refusée à l'écran quand le poste ne peut pas, avec la raison */
+        awake = false;
+        tick(true, C, false);
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_STANDBY);
+        awake = true;
+        tick(true, C, true);
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_RINGING);
+        tick(true, C, false);
+        set.volume = 0;
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_SOUND);
+        set.volume = 53;
+        set.spk_duo = DUO_OFF;
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_SOUND);
+        set.spk_duo = DUO_BOTH;
+        tick(false, C, false);
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_SPEAKER);
+        run(4000, true, C, false);      /* (la mesure d'office de cette connexion) */
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC OK 3400 -300 -400 800 700 -700");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK);
+
+        /* --- Abandon à l'écran pendant le bip : le programme reprend aussitôt */
+        int cancels = fl.cancels;
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_NONE);
+        run(30, true, C, false);
+        duoctl_event("MIC PRET");
+        base = n_mic;
+        duoctl_mic_cancel();
+        run(30, true, C, false);
+        CHECK(fl.cancels == cancels + 1 && s.mic == DUOCTL_MIC_NONE && !fl.arm);
+        /* le module, qui écoute encore, est prévenu : il n'en tirera rien */
+        CHECK(n_mic == base + 1 && !strcmp(mic_msg, "MIC ANNULE"));
+        /* la réponse du module, arrivée après : sans effet */
+        duoctl_event("MIC OK 9000 -300 -400 800 700 -700");
+        run(30, true, C, false);
+        CHECK(s.delay_ms == 340 && s.mic == DUOCTL_MIC_NONE);
+        /* l'enceinte s'en va pendant le bip */
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_NONE);
+        run(30, true, C, false);
+        duoctl_event("MIC PRET");
+        run(30, false, C, false);
+        CHECK(fl.cancels == cancels + 2 && s.mic == DUOCTL_MIC_NONE && !fl.arm);
+        /* un réveil sonne pendant le bip : il passe devant */
+        again(C);
+        duoctl_event("MIC PRET");
+        run(30, true, C, true);
+        CHECK(fl.cancels == cancels + 3 && s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_RINGING);
+        run(30, true, C, false);
+
+        /* --- Station qui n'est pas à 48 kHz : la sortie audio refuse le bip */
+        again(C);
+        fl.refuse = true;
+        duoctl_event("MIC PRET");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_SOUND);
+        fl.refuse = false;
+
+        /* --- Module qui ne dit rien ; module qui ne rend pas sa mesure ; module qui n'a pas de codec */
+        again(C);
+        base = n_mic;
+        run(2100, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_MODULE && n_mic == base + 1 && !strcmp(mic_msg, "MIC ANNULE"));
+        base = n_mic;
+        again(C);
+        cancels = fl.cancels;
+        duoctl_event("MIC PRET");
+        run(960 + 4100, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_MODULE && fl.cancels == cancels + 1 && !strcmp(mic_msg, "MIC ANNULE"));
+        again(C);
+        base = n_mic;
+        duoctl_event("MIC ERR CODEC 0 0 0 0");
+        run(3000, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_CODEC && n_mic == base);
+
+        /* --- Module d'avant la version 0.18.0 : il ne connaît pas la demande ; on ne la lui refait pas, jusqu'à
+         * ce que la liaison reparte (il a pu être mis à jour) */
+        again(C);
+        base = n_mic;
+        CHECK(!duoctl_event("ERR commande inconnue"));
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_MODULE);
+        again(C);
+        CHECK(n_mic == base && duoctl_mic_start() == DUOCTL_WHY_MODULE);
+        duoctl_link(true);
+        again(C);
+        CHECK(n_mic == base + 1);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC OK 3400 -300 -400 800 700 -700");
+        run(30, true, C, false);
+
+        /* --- Poste en veille quand elle se relie, ou volume à zéro : la mesure attend, puis vient 3 s après */
+        awake = false;
+        again(C);
+        base = n_mic;
+        run(5000, true, C, false);
+        CHECK(n_mic == base && s.mic == DUOCTL_MIC_NONE);
+        awake = true;
+        run(2900, true, C, false);
+        CHECK(n_mic == base);
+        run(200, true, C, false);
+        CHECK(n_mic == base + 1);
+        duoctl_event("MIC PRET");
+        duoctl_event("MIC OK 3400 -300 -400 800 700 -700");
+        run(30, true, C, false);
+        CHECK(s.mic == DUOCTL_MIC_OK);
+
+        /* --- Réglage « à chaque connexion » retiré : plus rien d'office, le niveau gardé reste, l'écran peut encore */
+        uint8_t kept_level = set.spk_mic & 0x7F;
+        duoctl_mic_auto(false);
+        CHECK(set.spk_mic == (0x80 | kept_level));
+        again(C);
+        base = n_mic;
+        run(5000, true, C, false);
+        CHECK(n_mic == base && !s.mic_auto);
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_NONE);
+        run(30, true, C, false);
+        CHECK(n_mic == base + 1);
+        duoctl_mic_cancel();
+        run(30, true, C, false);
+        duoctl_mic_auto(true);
+        CHECK(set.spk_mic == kept_level);
     }
 
     printf("profil de l'enceinte et page de mesure : %d contrôles, %d échec(s)\n", checks, fails);

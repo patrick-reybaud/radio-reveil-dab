@@ -185,6 +185,11 @@ nav svg{display:none}#s-journal{display:block;height:auto;min-height:0}.cadre{di
    <div class="rang"><button class="b2" id="e-wav">Garder l'enregistrement</button></div></div>
   <p class="note" id="e-secu" hidden>Le navigateur ne prête le micro qu'à une page sécurisée. Ce bouton ouvre cette même page en HTTPS. La première fois, un avertissement s'affiche, parce que le certificat est fait par le poste et non par une autorité : touchez «&nbsp;Paramètres avancés&nbsp;», puis «&nbsp;Continuer vers <span id="e-hote"></span>&nbsp;».</p>
   <p class="note">L'enregistrement ne quitte pas le téléphone, et s'efface avec la page.</p></div>
+ <div class="carte"><h2>Par les micros du poste</h2>
+  <p>Sans téléphone : le poste écoute lui-même, par les micros de sa carte, un bip très court joué par l'enceinte, et règle son retard. Il le refait à chaque connexion de l'enceinte. Cela se lance et se règle sur l'écran du poste : Réglages, Bluetooth, «&nbsp;Haut-parleur du poste&nbsp;», «&nbsp;Réglage automatique&nbsp;».</p>
+  <p class="note">Les volumes ne se règlent pas ainsi : des micros enfermés dans le poste n'entendent pas ce que vous entendez.</p>
+  <div class="rang"><button class="b2" id="e-mic">Garder la dernière écoute du poste</button></div>
+  <p id="e-micmsg" class="msg" role="status" aria-live="polite"></p></div>
  <div class="carte"><h2>Qui joue quoi</h2>
   <div class="choix" id="e-modes"></div><p class="note" id="e-aide"></p></div>
  <div class="carte"><h2>Régler à la main</h2>
@@ -878,6 +883,11 @@ $('e-wav').onclick=()=>{if(!E.son)return;const k=Math.max(1,Math.floor(E.son.fe/
  t(0,'RIFF');v.setUint32(4,36+2*n,true);t(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,fe,true);v.setUint32(28,2*fe,true);v.setUint16(32,2,true);v.setUint16(34,16,true);t(36,'data');v.setUint32(40,2*n,true);
  for(let i=0;i<n;i++)v.setInt16(44+2*i,Math.max(-1,Math.min(1,x[i]))*32767,true);
  const l=creer('a','');l.href=URL.createObjectURL(new Blob([v],{type:'audio/wav'}));l.download='mesure-enceinte.wav';l.click();setTimeout(()=>URL.revokeObjectURL(l.href),60000)};
+// Ce que les micros du poste ont entendu à leur dernière écoute (deux voies, 16 kHz)
+$('e-mic').onclick=async()=>{const dire=t=>{$('e-micmsg').textContent=t};dire('');
+ try{const r=await appel('/micro.wav',{headers:H},'octets',20000);if(!r.ok){dire(new TextDecoder().decode(r.corps));return}
+  const l=creer('a','');l.href=URL.createObjectURL(new Blob([r.corps],{type:'audio/wav'}));l.download='ecoute-du-poste.wav';l.click();setTimeout(()=>URL.revokeObjectURL(l.href),60000)}
+ catch(e){dire('Le poste ne répond pas.')}};
 $('e-go').onclick=regler;$('e-stop').onclick=()=>E.stop&&E.stop();
 $('e-hote').textContent=location.hostname;$('bug-lien').href=SECURE+'#bugs';$('bug-secu').hidden=window.isSecureContext;
 

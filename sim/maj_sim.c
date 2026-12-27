@@ -20,6 +20,7 @@
 #include "btlink.h"
 #include "fwupdate.h"
 #include "majauto.h"
+#include "sim.h"
 
 static bool on;
 static uint32_t t0;
@@ -63,6 +64,8 @@ bool btlink_send(const char *c)
         job_set(M_MODULE);
     else if (!strncmp(c, "MAJ GET R", 9))
         job_set(M_RADIO);
+    else if (!strncmp(c, "MIC ", 4))
+        bt_sim_mic(c);          /* mesure par les micros du module (bt_sim.c) */
     return true;
 }
 
