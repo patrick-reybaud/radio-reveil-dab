@@ -104,6 +104,18 @@ int main(void)
     audio_out_duo(DUO_BOTH, 300);           /* ni du retard du poste */
     blocks(40);
 
+    /* --- Poste et enceinte ensemble : la même courbe de volume des deux côtés, donc l'équilibre réglé à un
+     * volume vaut à tous. (Seule, l'enceinte garde sa pente douce : premier essai de ce fichier.) */
+    CHECK(tg > 2 * g);
+    for (int v = 100; v >= 30; v -= 10) {
+        audio_out_volume((uint8_t)v);
+        blocks(40);
+        CHECK(spk_out[0] != 0 && abs(spk_out[0] - tap_out[0]) <= 1);
+    }
+    audio_out_volume(70);
+    blocks(40);
+    tg = g;
+
     /* --- Bips : une seconde de silence (l'ampli démarre), puis les cycles, puis le programme revient */
     CHECK(audio_out_bips(2) && audio_out_bips_left() == 2);
     block();                                /* le programme s'efface en un bloc */

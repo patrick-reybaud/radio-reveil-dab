@@ -296,6 +296,7 @@ void sons_rx_data(uint32_t o, const uint8_t *d, uint32_t n) {}
 void sons_poll(void) {}
 /* journal par la liaison (bt/jrnlink.c) : la page ne le lit pas pendant ces essais */
 bool jrnlink_message(const char *m) { return false; }
+bool telctl_event(const char *m) { return false; }
 void jrnlink_link(bool up) {}
 void jrnlink_poll(void) {}
 void jrnlink_rx(const uint8_t *zone) {}

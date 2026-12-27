@@ -175,7 +175,9 @@ static void fill(int16_t *dst)
     /* rampe de gain sur la moitié de tampon (pas de clic) */
     int32_t step = (gt - g) / DMA_FRAMES;
     void (*fn)(const int16_t *, uint32_t) = tap_fn;
-    int32_t tg = tap_gain_cur, tgt = tap_gain_target;
+    /* Seule, l'enceinte suit une pente douce ; avec le poste, la même que lui : l'équilibre des deux, réglé
+     * ou mesuré à un volume, vaut alors à tous */
+    int32_t tg = tap_gain_cur, tgt = duo_mode != DUO_OFF ? gain_target : tap_gain_target;
     if (ov_n)
         tgt >>= 2;
     tgt = bips ? 0 : (tgt * duo_att_remote) >> 15;
@@ -224,8 +226,8 @@ static void fill(int16_t *dst)
 
     if (fn) {
         duo_remote(&duo, tap_buf, DMA_FRAMES);     /* en stéréo, l'enceinte ne joue que sa voie */
-        if (beep) {             /* ses bips, au volume d'écoute de l'enceinte, sans volume par côté */
-            int32_t bg = tap_gain_target;
+        if (beep) {             /* ses bips, au même volume que ceux du poste, sans volume par côté */
+            int32_t bg = gain_target;
             for (uint32_t i = 0; i < DMA_FRAMES; i++) {
                 int32_t b = (bips_remote[i] * bg) >> 15;
                 int32_t l = tap_buf[2 * i] + b, r = tap_buf[2 * i + 1] + b;
@@ -568,7 +570,7 @@ void audio_out_flush(void)
 void audio_out_volume(uint8_t volume)
 {
     gain_target = volume_gain(volume);
-    /* enceinte Bluetooth : -25 dB à 0 dB au lieu de -50 dB à 0 dB */
+    /* enceinte Bluetooth, quand elle joue seule : -25 dB à 0 dB au lieu de -50 dB à 0 dB */
     if (volume > 100)
         volume = 100;
     if (volume != eq_volume) {

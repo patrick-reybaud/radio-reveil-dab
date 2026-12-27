@@ -16,8 +16,9 @@
  * Réponses de la radio (commandes), à chaque message et à chaque changement :
  *   SYNC ETAT <phase> <mode> <retard> <poste> <enceinte> <mesuré>
  *                                           phase 0 : pas d'enceinte en marche, 1 : prête, 2 : bips en cours
- *   SYNC ERR ENCEINTE | ARG | REVEIL | SON  pas d'enceinte ; demande illisible ou hors bornes ; un réveil sonne ;
- *                                           la station écoutée n'est pas à 48 kHz (les bips n'auraient pas leur durée)
+ *   SYNC ERR ENCEINTE | ARG | REVEIL | VEILLE | SON
+ *                                           pas d'enceinte ; demande illisible ou hors bornes ; un réveil ou un
+ *                                           minuteur sonne ; poste en veille (son ampli est coupé) ; la station écoutée n'est pas à 48 kHz (les bips n'auraient pas leur durée)
  *
  * Partagé avec le simulateur ; sans matériel : make -C tests/duo. */
 #ifndef DUOCTL_H
@@ -31,6 +32,7 @@
 
 typedef struct {
     bool speaker;               /* une enceinte joue le son du poste */
+    bool awake;                 /* le poste est en marche : la mesure est possible */
     bool profile;               /* les réglages sont ceux d'une enceinte connue (reliée, ou gardée et absente) */
     uint8_t mode;               /* duo_mode_t (réglage général) */
     uint16_t delay_ms;          /* retard du haut-parleur du poste */
@@ -58,7 +60,8 @@ void duoctl_poll(void);
 void duoctl_link(bool up);
 bool duoctl_event(const char *msg);     /* true : c'était un message SYNC */
 /* À chaque tour : `speaker_on` l'enceinte joue, `addr` son adresse telle que le module la donne (vide ou
- * NULL si aucune n'est gardée), `ringing` un réveil sonne */
-void duoctl_tick(bool speaker_on, const char *addr, bool ringing);
+ * NULL si aucune n'est gardée), `ringing` un réveil ou un minuteur sonne, `awake` le poste est en marche (en
+ * veille son ampli est coupé : pas de mesure) */
+void duoctl_tick(bool speaker_on, const char *addr, bool ringing, bool awake);
 
 #endif

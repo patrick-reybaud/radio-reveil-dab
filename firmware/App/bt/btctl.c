@@ -267,6 +267,7 @@ bool btctl_speaker_on(void)
 void btctl_tick(void)
 {
     /* Qui joue quoi quand l'enceinte est en marche, son profil, les bips de mesure : duoctl.c */
-    duoctl_tick(btctl_speaker_on(), st.speaker_addr, app_mode() == APP_RINGING);
+    duoctl_tick(btctl_speaker_on(), st.speaker_addr, app_mode() == APP_RINGING || app_timer_ringing(),
+                app_mode() == APP_RADIO || st.phone_playing);
     btspk_enable(btctl_speaker_on());
 }

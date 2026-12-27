@@ -225,6 +225,7 @@ sync 200 '"phase":1' "enceinte : bips arrêtés" "BIPS 0"
 sync 200 '"retard":265,"poste":0,"enceinte":-10,"mesure":true' "enceinte : réglage mesuré" "REGLE 263 0 -10 1"
 sync 200 '"retard":270,"poste":-200,"enceinte":0,"mesure":false' "enceinte : réglage à la main" "REGLE 270 -200 0 0"
 sync 200 '"mode":3' "enceinte : mode" "MODE 3"
+sync 409 "en veille" "enceinte : poste en veille, refusé avec la raison" "BIPS 28"
 sync 409 "pas à 48 kHz" "enceinte : refus de la radio, avec sa cause" "BIPS 29"
 sync 200 '"mode":3' "enceinte : un refus ne gêne pas la demande suivante" "ETAT"
 for d in "" "BIPS" "BIPS 31" "BIPS -1" "BIPS 5 5" "MODE 4" "REGLE 100 0 0" "REGLE 1001 0 0 1" "REGLE 100 5 0 1" "REGLE 100 0 -201 1" "REGLE 100 0 0 2" \

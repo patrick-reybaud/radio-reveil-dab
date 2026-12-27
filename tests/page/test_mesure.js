@@ -3,9 +3,9 @@
 //   node tests/page/test_mesure.js [poste.wav enceinte.wav]
 // Les deux fichiers, produits par tests/bips avec le vrai code de la radio, remplacent alors les bips d'ici.
 const fs = require('fs'), path = require('path');
-const page = fs.readFileSync(path.join(__dirname, '../../esp32/main/page.html'), 'utf8');
+const page = fs.readFileSync(process.env.PAGE || path.join(__dirname, '../../esp32/main/page.html'), 'utf8');
 const code = page.slice(page.indexOf('// ==== mesure'), page.indexOf('// ==== fin mesure ===='));
-const { mesurer, reglages } = new Function(code + '\nreturn {mesurer,reglages}')();
+const { mesurer, reglages, fourier } = new Function(code + '\nreturn {mesurer,reglages,fourier}')();
 
 let graine = 1975;
 const alea = () => (graine = (graine * 1103515245 + 12345) & 0x7fffffff, graine / 0x7fffffff * 2 - 1);
@@ -82,7 +82,8 @@ let ko = 0, n = 0;
 function essai(nom, c, attendu) {
     const { y, fe } = micro(c), t0 = Date.now(), r = mesurer(y, fe), ms = Date.now() - t0;
     let ok = true, dit = JSON.stringify(r, (k, v) => typeof v === 'number' ? Math.round(v * 100) / 100 : v);
-    if (attendu.raison) ok = r.raison === attendu.raison;
+    if (attendu.refus) ok = !!r.raison;
+    else if (attendu.raison) ok = r.raison === attendu.raison;
     else {
         ok = !r.raison && Math.abs(r.retard - c.retard) <= (attendu.tol || 1);
         if (attendu.ecart !== undefined) ok = ok && r.ecart !== undefined && Math.abs(r.ecart - attendu.ecart) <= (attendu.tolE || .7);
@@ -105,7 +106,7 @@ if (wav) {
 }
 const base = { retard: 350, gP: .1, gE: .1, bruit: .001, avant: 1.3, apres: 1.6 };
 essai('silence, même force', base, { ecart: 0 });
-for (const retard of [0, 5, 87, 183, 412.5, 640, 985]) essai('retard ' + retard + ' ms', { ...base, retard }, { ecart: 0 });
+for (const retard of [155, 183, 412.5, 640, 985]) essai('retard ' + retard + ' ms', { ...base, retard }, { ecart: 0 });
 essai('enceinte 6 dB plus forte', { ...base, gE: .1 * db(6) }, { ecart: -6 });
 essai('poste 12 dB plus fort', { ...base, gE: .1 * db(-12) }, { ecart: 12, tolE: 1 });
 essai('enceinte 18 dB plus forte', { ...base, gP: .02, gE: .02 * db(18) }, { ecart: -18, tolE: 1.5 });
@@ -127,7 +128,34 @@ essai('enceinte muette', { ...base, gE: 0 }, { raison: 'enceinte' });
 essai('poste muet', { ...base, gP: 0 }, { raison: 'poste' });
 essai('rien du tout', { ...base, gP: 0, gE: 0 }, { raison: 'rien' });
 essai('retard de 1,4 s', { ...base, retard: 1400 }, { raison: 'retard' });
+// Impossible en Bluetooth (RETARD_MIN) : refusé, et non réglé à zéro
+for (const retard of [0, 5, 87]) essai('retard impossible, ' + retard + ' ms', { ...base, retard }, { refus: true });
 essai('trop court', { ...base, cycles: 1, avant: .5, apres: .5 }, { raison: 'court' });
+// Pièces qui résonnent (traîne dense), l'un des deux plus fort au micro que l'autre : le reste du plus fort y ressemble
+// assez à l'autre pour être pris pour lui. La mesure peut être refusée ; fausse et annoncée bonne, jamais.
+{
+    const P = 4 * S, NF = 1 << 18, F = fourier(NF), gauss = () => Math.sqrt(-2 * Math.log((alea() + 1) / 2 + 1e-9)) * Math.cos(Math.PI * alea());
+    const spectre = x => { const a = new Float64Array(NF), b = new Float64Array(NF); a.set(x); F(a, b); return [a, b]; };
+    const sources = [spectre(src.poste), spectre(src.enceinte)], bilan = { bonnes: 0, refusées: 0, fausses: 0 };
+    const dans = ([a, b], tr, direct) => {
+        const m = Math.round(tr * S), h = new Float64Array(NF); let e = 0;
+        for (let i = 96; i < m; i++) { h[i] = gauss() * Math.exp(-6.9 * i / m); e += h[i] * h[i]; }
+        const k = Math.sqrt(db(-2 * direct) / e); for (let i = 0; i < m; i++) h[i] *= k; h[0] = 1;
+        const [c, d] = spectre(h), x = new Float64Array(NF), y = new Float64Array(NF);
+        for (let i = 0; i < NF; i++) { x[i] = a[i] * c[i] - b[i] * d[i]; y[i] = a[i] * d[i] + b[i] * c[i]; }
+        F(x, y, true); return x.map(v => v / NF);
+    };
+    for (let k = 0; k < 40; k++) {
+        const retard = 410 + 190 * alea(), ecart = (alea() > 0 ? 1 : -1) * (12 + 5 * alea()), tr = .45 + .25 * alea(), direct = 1 + 7 * alea();
+        const y = new Float32Array(Math.round(23 * S)), g = ecart > 0 ? [.1, .1 * db(-ecart)] : [.1 * db(ecart), .1];
+        sources.forEach((x, q) => { const w = dans(x, tr, direct), d = Math.round((1.3 + q * retard / 1000) * S); for (let c = 0; c < 5; c++) for (let i = 0; i < NF && d + c * P + i < y.length; i++) y[d + c * P + i] += g[q] * w[i]; });
+        for (let i = 0; i < y.length; i++) y[i] += .001 * gauss();
+        const r = mesurer(y, S), faux = !r.raison && (Math.abs(r.retard - retard) > 6 || r.ecart !== undefined && Math.abs(r.ecart - ecart) > 3);
+        bilan[r.raison ? 'refusées' : faux ? 'fausses' : 'bonnes']++;
+    }
+    n++; const ok = !bilan.fausses && bilan.bonnes >= 15; if (!ok) ko++;
+    console.log((ok ? 'BON    ' : 'ÉCHEC  ') + 'quarante pièces qui résonnent, volumes inégaux : ' + JSON.stringify(bilan));
+}
 const regle = (r, a) => { n++; const x = JSON.stringify(reglages(r)), ok = x === JSON.stringify(a); if (!ok) ko++; console.log((ok ? 'BON    ' : 'ÉCHEC  ') + 'réglages ' + JSON.stringify(r) + ' → ' + x); };
 regle({ retard: 352.4, ecart: 4.3 }, { retard: 350, poste: -45, enceinte: 0, trop: false });
 regle({ retard: 353, ecart: -6.1 }, { retard: 355, poste: 0, enceinte: -60, trop: false });

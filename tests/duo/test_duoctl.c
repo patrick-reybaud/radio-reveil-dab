@@ -90,11 +90,12 @@ static const char *A = "47:48:1A:BB:91:D2", *B = "4c:87:5d:1a:22:31";
 static duoctl_status_t s;
 
 /* quelques tours de la tâche de liaison */
+static bool awake = true;
 static void tick(bool on, const char *addr, bool ringing)
 {
     for (int i = 0; i < 3; i++) {
         now_ms += 10;
-        duoctl_tick(on, addr, ringing);
+        duoctl_tick(on, addr, ringing, awake);
     }
     duoctl_get(&s);
 }
@@ -210,6 +211,22 @@ int main(void)
     CHECK(!strcmp(sent[0], "SYNC ERR REVEIL") && out.bips_asked == 0);
     tick(true, A, false);
     CHECK(out.local == 62);
+    /* poste en veille : son ampli est coupé, il ne jouerait pas ses bips ; refusés, et arrêtés s'ils étaient en cours */
+    awake = false;
+    tick(true, A, false);
+    n_sent = 0;
+    duoctl_event("SYNC BIPS 2");
+    CHECK(!strcmp(sent[0], "SYNC ERR VEILLE") && out.bips_asked == 0);
+    awake = true;
+    tick(true, A, false);
+    duoctl_event("SYNC BIPS 4");
+    tick(true, A, false);
+    CHECK(s.bips == 4);
+    awake = false;
+    tick(true, A, false);
+    CHECK(out.bips_asked == 0 && s.bips == 0);
+    awake = true;
+    tick(true, A, false);
     /* la station écoutée n'est pas à 48 kHz : la sortie audio refuse */
     out.refuse = true;
     n_sent = 0;

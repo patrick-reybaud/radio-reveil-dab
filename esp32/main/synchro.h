@@ -6,7 +6,7 @@
  *
  *   vers la radio :  SYNC ?   SYNC BIPS <cycles>   SYNC REGLE <retard> <poste> <enceinte> <mesuré>   SYNC MODE <0 à 3>
  *   de la radio :    SYNC ETAT <phase> <mode> <retard> <poste> <enceinte> <mesuré>
- *                    SYNC ERR ENCEINTE | ARG | REVEIL | SON
+ *                    SYNC ERR ENCEINTE | ARG | REVEIL | VEILLE | SON
  *
  * Retard en millisecondes ; volumes en dixièmes de décibel, de −200 à 0 ; mesuré : 1 si ces valeurs
  * viennent du micro, 0 d'un réglage à la main. Phase : 0 pas d'enceinte,

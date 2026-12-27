@@ -170,6 +170,8 @@ static void duo_message(const char *a)
     if (sscanf(a, "BIPS %d", &n) == 1) {
         if (n && !duo.phase) {
             answer("SYNC ERR ENCEINTE");
+        } else if (n == 28) {
+            answer("SYNC ERR VEILLE");      /* poste en veille : de même */
         } else if (n == 29) {
             answer("SYNC ERR SON");         /* la radio n'est pas à 48 kHz : demandé par l'essai */
         } else {

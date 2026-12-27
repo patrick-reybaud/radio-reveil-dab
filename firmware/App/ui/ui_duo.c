@@ -157,6 +157,8 @@ static void phone_refresh(void)
     ui_visit_refresh(&visit);
     if (!s.speaker)
         snprintf(buf, sizeof buf, "Aucune enceinte n'est reliée : reliez-la d'abord, Réglages, Bluetooth.");
+    else if (!s.awake)
+        snprintf(buf, sizeof buf, "Le poste est en veille : allumez-le pour faire la mesure.");
     else if (s.bips)
         snprintf(buf, sizeof buf, "Mesure en cours : gardez le silence, sans déplacer le téléphone.");
     else if (s.measured) {

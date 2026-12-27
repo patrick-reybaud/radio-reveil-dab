@@ -80,7 +80,7 @@ static void advance(void)
         st.seq++;
     }
     /* comme btctl_tick() sur la carte : le profil de l'enceinte, et ce qui joue (duoctl.c) */
-    duoctl_tick(st.speaker == BTCTL_SPK_ON, st.speaker_addr, false);
+    duoctl_tick(st.speaker == BTCTL_SPK_ON, st.speaker_addr, false, true);
 }
 
 /* Sortie audio : le simulateur n'en a pas pour cela ; les bips « jouent » le temps qu'ils dureraient */

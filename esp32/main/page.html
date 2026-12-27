@@ -681,7 +681,9 @@ async function periode(){const j=et&&et.journal;if(!j||J.perBloc===j.premier)ret
 // La radio joue un cycle de 4 s : à 0 s, ensemble, un balayage montant (1 à 5 kHz, 80 ms) dans le poste et le même descendant
 // dans l'enceinte ; de 1,2 à 1,7 s un bruit dans le poste seul ; de 2,2 à 2,7 s le même dans l'enceinte seule. L'écart
 // entre l'arrivée des deux balayages au micro est le retard, l'écart entre les deux bruits celui des volumes.
-const CYCLE=4,BALAYE=.08,RETARD_MAX=1000;
+// Aucune enceinte Bluetooth ne joue moins de 150 ms après le poste : la radio et le module gardent à eux seuls près de
+// 200 ms d'avance. Un écart plus court est le reste du plus fort des deux, pris pour l'autre dans une pièce qui résonne.
+const CYCLE=4,BALAYE=.08,RETARD_MIN=150,RETARD_MAX=1000;
 function fourier(n){const c=new Float64Array(n/2),s=new Float64Array(n/2),r=new Uint32Array(n);
  for(let i=0;i<n/2;i++){c[i]=Math.cos(2*Math.PI*i/n);s[i]=Math.sin(2*Math.PI*i/n)}
  for(let i=1,b=n>>1;i<n;i++)r[i]=r[i>>1]>>1|(i&1?b:0);
@@ -700,9 +702,9 @@ function reperer(son,fe,f0,f1){const m=Math.round(BALAYE*fe);let n=4096;while(n<
 const mediane=l=>{const t=[...l].sort((a,b)=>a-b),n=t.length;return n?n&1?t[n>>1]:(t[n/2-1]+t[n/2])/2:NaN};
 // Instant du balayage dans le cycle : médiane, d'un cycle à l'autre, de la ressemblance. Un bruit de la pièce, qui ne
 // revient pas au même instant, n'y compte pas. `net` : de combien le balayage sort du reste.
-function dansLeCycle(e,P){const nc=Math.floor(e.length/P),z=new Float32Array(P),t=new Float64Array(nc);
+function dansLeCycle(e,P,de=0,a=P){const nc=Math.floor(e.length/P),z=new Float32Array(P),t=new Float64Array(nc);
  for(let i=0;i<P;i++){for(let c=0;c<nc;c++)t[c]=e[c*P+i];z[i]=mediane(t)}
- let p=0;for(let i=1;i<P;i++)if(z[i]>z[p])p=i;
+ let p=(de+P)%P;for(let i=de;i<a;i++){const k=(i+P)%P;if(z[k]>z[p])p=k}
  // Un balayage reconnu fait un sommet étroit. Celui de l'autre haut-parleur laisse ici une bosse large de 160 ms : ce n'en est pas un.
  const med=(l,pas)=>{const t=[];for(let i=-l;i<=l;i+=pas)t.push(z[(p+i+P)%P]);return mediane(t)||1e-12};
  return{p,net:Math.min(z[p]/med(P>>1,37),2*z[p]/med(Math.round(P/80),7))}}
@@ -718,11 +720,17 @@ function passeBande(son,fe){let x=son;for(const[f,haut]of[[500,1],[500,1],[4000,
 // Rend {retard (ms), jeu (ms), ecart (dB : positif quand le poste est le plus fort), cycles}, ou {raison} si la mesure ne vaut rien
 function mesurer(son,fe){const P=Math.round(CYCLE*fe),ms=fe/1000;
  if(son.length<3*P)return{raison:'court'};
- const eP=reperer(son,fe,1000,5000),eE=reperer(son,fe,5000,1000),rP=dansLeCycle(eP,P),rE=dansLeCycle(eE,P);
+ const eP=reperer(son,fe,1000,5000),eE=reperer(son,fe,5000,1000);let rP=dansLeCycle(eP,P),rE=dansLeCycle(eE,P);
  if(rP.net<8&&rE.net<8)return{raison:'rien',netP:rP.net,netE:rE.net};
  if(rP.net<8)return{raison:'poste',netP:rP.net,netE:rE.net};
  if(rE.net<8)return{raison:'enceinte',netP:rP.net,netE:rE.net};
- let d=(rE.p-rP.p)/ms;while(d<-50)d+=CYCLE*1000;while(d>CYCLE*1000-50)d-=CYCLE*1000;
+ const ecart=()=>{let d=(rE.p-rP.p)/ms;while(d<-50)d+=CYCLE*1000;while(d>CYCLE*1000-50)d-=CYCLE*1000;return d};
+ let d=ecart();
+ // écart impossible : le plus net des deux est le bon, l'autre est cherché là où il peut être
+ if(d<RETARD_MIN){const g=Math.round(RETARD_MIN*ms),h=Math.round((RETARD_MAX+50)*ms);
+  if(rP.net>=rE.net){rE=dansLeCycle(eE,P,rP.p+g,rP.p+h);if(rE.net<8)return{raison:'enceinte',netP:rP.net,netE:rE.net}}
+  else{rP=dansLeCycle(eP,P,rE.p-h,rE.p-g);if(rP.net<8)return{raison:'poste',netP:rP.net,netE:rE.net}}
+  d=ecart()}
  if(d>RETARD_MAX+50)return{raison:'retard',retard:Math.round(d)};
  const D=Math.round(d*ms),R=[],Q=[],autour=Math.round(25*ms),recul=Math.round(15*ms),b=passeBande(son,fe);
  const force=(a,z)=>{a=Math.round(a);z=Math.round(z);if(a<0||z>b.length||z<=a)return NaN;let s=0;for(let i=a;i<z;i++)s+=b[i]*b[i];return s/(z-a)};
@@ -782,14 +790,15 @@ async function micro(){const flux=await navigator.mediaDevices.getUserMedia({aud
   return{fe:cx.sampleRate,gain:r.autoGainControl===true,fermer,son:()=>{const s=new Float32Array(l.length*4096);l.forEach((b,i)=>s.set(b,i*4096));return s}}}
  catch(e){fermer();throw e}}
 const RAISON={rien:'Ni le poste ni l\'enceinte n\'ont été entendus. Montez le volume du poste, rapprochez le téléphone, et vérifiez que rien ne couvre son micro.',
- poste:'L\'enceinte a été entendue, mais pas le poste : rapprochez le téléphone du poste, ou montez son volume.',enceinte:'Le poste a été entendu, mais pas l\'enceinte : est-elle allumée, et assez forte ?',
+ poste:'L\'enceinte a été entendue, mais pas le poste, ou trop peu : rapprochez le téléphone du poste, montez le volume, ou baissez l\'enceinte avec ses boutons.',enceinte:'Le poste a été entendu, mais pas l\'enceinte, ou trop peu : rapprochez le téléphone d\'elle, ou montez-la avec ses boutons.',
  retard:'L\'enceinte joue plus d\'une seconde après le poste : c\'est plus que ce qu\'il sait rattraper.',instable:'Le retard de l\'enceinte a changé pendant la mesure, sans doute une coupure du Bluetooth. Recommencez.',
  court:'L\'écoute a été trop courte. Recommencez.'};
 async function regler(){if(!window.isSecureContext){location.href=SECURE+'#enceinte';return}
  if(E.mesure)return;E.mesure=true;vueEnc();const b=$('e-barre');let m=null,joue=false;
  try{direE('Autorisez le micro si le navigateur le demande…');
   try{m=await micro()}catch(e){throw new Error(e.name=='NotAllowedError'?'Le micro a été refusé à cette page. Autorisez-le dans les réglages du site (l\'icône à gauche de l\'adresse), puis recommencez.':'Le micro ne s\'ouvre pas ('+e.name+').')}
-  if(!await synchro('BIPS '+BIPS))throw new Error(E.err);joue=true;
+  joue=true;     // avant la réponse : si elle se perd, les bips sont arrêtés quand même
+  if(!await synchro('BIPS '+BIPS))throw new Error(E.err);
   // la radio se tait une seconde avant le premier cycle
   const t0=Date.now(),duree=(1+BIPS*CYCLE+2.5)*1000;b.max=duree;b.hidden=false;direE('Écoute en cours : ne parlez pas, ne déplacez pas le téléphone.');
   const fini=await new Promise(ok=>{E.stop=()=>ok(false);const i=setInterval(()=>{const t=Date.now()-t0;b.value=t;if(t>=duree){clearInterval(i);ok(true)}},200);E.arret=()=>clearInterval(i)});

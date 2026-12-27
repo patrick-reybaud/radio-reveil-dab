@@ -40,6 +40,11 @@ app_mode_t app_mode(void)
 {
     return mode_now;
 }
+static bool timer_rings;
+bool app_timer_ringing(void)
+{
+    return timer_rings;
+}
 
 /* Ce que btctl_tick() commande à la sortie audio */
 static bool out_muted, spk_fed;
@@ -171,6 +176,12 @@ int main(void)
     mode_now = APP_RADIO;
     btctl_tick();
     CHECK(out_muted, "réveil fini : le poste se tait de nouveau");
+    timer_rings = true;
+    btctl_tick();
+    CHECK(!out_muted && out_duo == DUO_OFF, "minuteur : le poste sonne quand même, comme pour un réveil");
+    timer_rings = false;
+    btctl_tick();
+    CHECK(out_muted, "minuteur arrêté : le poste se tait de nouveau");
     settings.spk_duo = DUO_BOTH;
     btctl_tick();
     CHECK(!out_muted && spk_fed && out_duo == DUO_BOTH && out_delay == DUO_DELAY_DEFAULT_MS,

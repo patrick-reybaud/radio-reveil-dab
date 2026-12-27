@@ -111,6 +111,7 @@ const char *synchro_ask(const char *msg, char *json, size_t size)
     if (why[0])
         return !strcmp(why, "ENCEINTE") ? "Aucune enceinte n'est reliée au poste." :
                !strcmp(why, "REVEIL")   ? "Un réveil ou un minuteur sonne : arrêtez-le d'abord." :
+               !strcmp(why, "VEILLE")   ? "Le poste est en veille : allumez-le, puis recommencez." :
                !strcmp(why, "SON")      ? "Ce que joue le poste n'est pas à 48 kHz : écoutez une autre station DAB+, puis recommencez." :
                                           "Le poste a refusé cette demande.";
     snprintf(json, size, "{\"phase\":%d,\"mode\":%d,\"retard\":%d,\"poste\":%d,\"enceinte\":%d,\"mesure\":%s}", e.phase, e.mode,

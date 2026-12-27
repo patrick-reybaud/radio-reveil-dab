@@ -22,6 +22,14 @@ dans le téléphone et n'est pas gardé.
 
 À la main : le retard (pas de 5 ms) et le volume de chaque côté se règlent sur l'écran du poste ou dans la page.
 
+- Le poste doit être allumé : en veille, son ampli est coupé et la mesure est refusée, avec la raison.
+- Si l'un des deux couvre l'autre, la page dit lequel n'a pas été entendu et ne règle rien. Rapprochez le
+  téléphone de celui-là, ou changez le volume de l'enceinte avec ses boutons.
+- **L'enceinte suit la même courbe de volume que le poste quand les deux jouent.** L'équilibre mesuré vaut ainsi
+  à tous les volumes. À bas volume elle joue donc moins fort qu'en 0.17 : montez-la avec ses boutons, puis
+  refaites la mesure. Quand elle joue seule, rien ne change.
+- Un minuteur qui sonne s'entend maintenant dans le poste même quand l'enceinte joue seule, comme un réveil.
+
 ### Un réglage par enceinte
 
 Le retard et les volumes sont gardés pour chaque enceinte (huit au plus) et reviennent quand elle se relie. Le
@@ -101,10 +109,11 @@ répond pas (version d'avant) ne reçoit plus qu'une demande par minute : elle �
 Sur ordinateur seulement :
 
 - `tests/page` : le calcul, sur des enregistrements fabriqués et sur les vrais bips de la radio (écho, bruit, un
-  côté muet, enceinte 20 dB plus faible), 35 essais ; `navigateur.js` : toute la mesure dans Chrome, en HTTPS,
+  côté muet, pièces qui résonnent avec un côté 7 à 17 dB plus fort), 37 essais ; à part, 1 020 pièces simulées :
+  776 mesures acceptées, aucune fausse, les autres refusées avec la raison ; `navigateur.js` : toute la mesure dans Chrome, en HTTPS,
   avec un faux micro : 263 ms attendus, 263 mesurés.
 - `tests/pageqemu/lancer.sh` : le vrai serveur sur un ESP32 émulé, en HTTP et en HTTPS, avec et sans mémoire
-  externe : 183 et 172 contrôles, télécommande comprise. Une connexion chiffrée se fait en 0,4 s environ dans l'émulateur.
+  externe : 184 et 173 contrôles, télécommande comprise. Une connexion chiffrée se fait en 0,4 s environ dans l'émulateur.
 - `tests/duo`, `tests/btduo` : bips, profils, sortie audio, liaison avec le téléphone et l'enceinte.
 - `tests/tel` : la télécommande des deux côtés, face à une radio simulée (132 et 110 contrôles : messages
   perdus, radio muette, liste qui change en route, compteur de temps qui fait le tour) ; le JSON rendu à la

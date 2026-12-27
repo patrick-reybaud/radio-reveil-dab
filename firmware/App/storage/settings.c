@@ -121,8 +121,9 @@ void settings_save(void)
 void settings_poll(void)
 {
     if (dirty && platform_millis() - dirty_since >= SAVE_DELAY_MS) {
+        /* avant d'écrire : un réglage changé par une autre tâche pendant l'écriture sera écrit à son tour */
+        dirty = false;
         sanitize(&settings);
         blob_save(STORE_SETTINGS, SETTINGS_VER, &settings, sizeof(settings));
-        dirty = false;
     }
 }

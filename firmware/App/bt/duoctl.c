@@ -22,7 +22,7 @@
 #define UNLOCK() taskEXIT_CRITICAL()
 
 static struct {
-    bool spk, ringing;
+    bool spk, ringing, awake;
     bool has_addr;
     uint8_t addr[6];
     /* réglages en cours : ceux du profil de l'enceinte, ou ceux d'origine */
@@ -78,6 +78,7 @@ void duoctl_get(duoctl_status_t *out)
 {
     LOCK();
     out->speaker = d.spk;
+    out->awake = d.awake;
     out->profile = d.has_addr;
     out->mode = settings_get()->spk_duo < DUO_MODES ? settings_get()->spk_duo : DUO_OFF;
     out->delay_ms = d.delay_ms;
@@ -172,7 +173,7 @@ bool duoctl_event(const char *m)
     LOCK();
     d.peer = true;
     d.etat[0] = 0;              /* la réponse part au prochain tour, quoi qu'il arrive */
-    bool spk = d.spk, ringing = d.ringing, has_addr = d.has_addr;
+    bool spk = d.spk, ringing = d.ringing, awake = d.awake, has_addr = d.has_addr;
     UNLOCK();
     if (!strcmp(a, "?")) {
         ;
@@ -183,6 +184,8 @@ bool duoctl_event(const char *m)
             err = "ENCEINTE";
         else if (v[0] && ringing)
             err = "REVEIL";
+        else if (v[0] && !awake)
+            err = "VEILLE";         /* ampli coupé : le poste ne s'entendrait pas */
         else if (!audio_out_bips((uint8_t)v[0]))
             err = "SON";            /* la sortie audio n'est pas à 48 kHz : les bips n'auraient pas leur durée */
         else
@@ -219,13 +222,13 @@ bool duoctl_event(const char *m)
     return true;
 }
 
-void duoctl_tick(bool speaker_on, const char *addr, bool ringing)
+void duoctl_tick(bool speaker_on, const char *addr, bool ringing, bool awake)
 {
     uint8_t a[6];
     bool has = spkprof_addr(addr, a);
     uint8_t left = audio_out_bips_left();
-    /* les bips n'ont de sens qu'avec une enceinte en marche, et un réveil passe avant */
-    if (left && (!speaker_on || ringing)) {
+    /* les bips n'ont de sens qu'avec une enceinte et un poste en marche, et un réveil ou un minuteur passe avant */
+    if (left && (!speaker_on || ringing || !awake)) {
         audio_out_bips(0);
         left = 0;
     }
@@ -239,10 +242,11 @@ void duoctl_tick(bool speaker_on, const char *addr, bool ringing)
     } else if (speaker_on && !was_on) {
         load(true);             /* elle sert : la plus récente des enceintes connues */
     }
-    if (speaker_on != d.spk || ringing != d.ringing || left != d.bips)
+    if (speaker_on != d.spk || ringing != d.ringing || awake != d.awake || left != d.bips)
         d.seq++;
     d.spk = speaker_on;
     d.ringing = ringing;
+    d.awake = awake;
     d.bips = left;
     uint8_t set = settings_get()->spk_duo;
     duo_mode_t mode = speaker_on && set < DUO_MODES ? (duo_mode_t)set : DUO_OFF;
