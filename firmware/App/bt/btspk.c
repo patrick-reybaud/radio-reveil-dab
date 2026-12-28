@@ -12,19 +12,31 @@
 #define RING 32768u             /* 0,68 s à 48 kHz ; puissance de 2 : les index peuvent faire le tour */
 #define TARGET 4800u            /* 100 ms d'avance visés entre la sortie audio et la conversion */
 #define TAPS 32
-#define PHASES 512              /* interpolées deux à deux : bruit d'interpolation sous -65 dB jusqu'à 18 kHz */
+/* Phases du filtre, interpolées deux à deux. 64 suffisent : l'erreur d'interpolation reste sous -75 dB à
+ * 18 kHz, et tests/btspk mesure la même pureté qu'avec 512, au dixième de décibel. Jusqu'à la radio 0.19, 512 phases : une
+ * table de 65 Ko, logée en SDRAM faute de place, dont chaque trame convertie lisait deux lignes prises au
+ * hasard. Le cache du processeur (16 Ko) n'en gardait rien : seize lectures de la SDRAM par trame, un
+ * cinquième de seconde par seconde de son, et le double pendant que l'écran se redessine (il lit son image
+ * dans cette même mémoire). La tâche de liaison n'avait alors plus le temps de porter le son de l'enceinte
+ * et celui du téléphone ensemble : coupures dès qu'on touchait l'écran (poste du 28/12/2026). */
+#define PHASES 64
 #define CUTOFF 0.84f            /* fraction de la demi-fréquence d'entrée (24 kHz) : 20 kHz */
 #define KAISER_BETA 8.0f
 #define MAX_PPM 3000            /* écart vu sur la carte : -900 à -980 ppm, avec les deux piles du modem */
 
 #ifndef BTSPK_SDRAM   /* l'essai sur le poste (tests/btspk) le remplace */
 #define BTSPK_SDRAM __attribute__((section(".sdram"), aligned(32)))
+#define BTSPK_DTCM __attribute__((section(".dtcm"), aligned(32)))
+#else
+#define BTSPK_DTCM
 #endif
 static int16_t ring[RING * 2] BTSPK_SDRAM;
 static volatile uint32_t wr;    /* trames écrites (interruption de la sortie audio) */
 static uint32_t ipos;           /* trame d'entrée sous le point de sortie courant */
 static float frac;              /* position du point de sortie entre ipos et ipos + 1 */
-static float coef[PHASES + 1][TAPS] BTSPK_SDRAM;   /* 65 Ko : en SDRAM, la mémoire interne est comptée */
+/* 8 Ko, en mémoire DTCM : lue à chaque trame, sans attente et sans passer par le cache (le reste de la
+ * mémoire interne est plein à 4 Ko près) */
+static float coef[PHASES + 1][TAPS] BTSPK_DTCM;
 static bool coef_ready;
 static volatile bool on;
 static bool started;
@@ -39,9 +51,36 @@ static TickType_t settle;       /* le module finit de prendre son avance : pas d
 #define SETTLE_MS 500
 static bool idle;               /* le module ne demande rien (flux en pause, liaison Bluetooth encombrée) */
 static TickType_t idle_since;
-#define IDLE_MS 60              /* au-delà, il aura laissé fondre ou vidé son avance : on repart comme au départ */
+#define IDLE_MS 60              /* au-delà, on regarde ce qu'il fait du son resté ici pendant ce temps (watching) */
 static bool emptied;            /* ce qui manque au module a bondi : il a vidé son anneau (btspk_peer_need) */
 #define EMPTIED 2048u           /* la moitié de son avance, d'une demande à la suivante */
+/* Reprise après un silence du module. Pendant qu'il ne demandait rien, la radio a continué de jouer : ce son
+ * est resté ici, en plus de l'avance. Deux cas, que rien ne distingue au moment de la reprise :
+ *   - la liaison Bluetooth était bloquée. Le module doit à l'enceinte tout ce temps-là, une demi-seconde au
+ *     plus (bt.c, tx_timer_cb), et le lui envoie ensuite d'un trait, plus vite qu'il ne se joue. Ce son en
+ *     trop est exactement ce qu'il vient chercher : il faut le lui donner, sans rien sauter ;
+ *   - le module a laissé tomber ce temps-là (son suspendu pendant qu'un téléphone se relie) et reprend à la
+ *     cadence ordinaire. Ce son en trop est du vieux son : il faut repartir comme au départ.
+ * Jusqu'à la radio 0.19, on repartait toujours comme au départ. Dans le premier cas, le plus fréquent, la
+ * radio sautait donc ce son, puis le module venait prendre son dû sur l'avance de la radio : le retard vers
+ * l'enceinte tombait de la durée du blocage (190 ms devenaient 110 après 80 ms de blocage), et mettait des
+ * dizaines de secondes à revenir, à 0,3 % par seconde. Poste et enceinte ne jouaient plus ensemble après
+ * chaque coupure (poste du 28/12/2026 ; banc tests/btveille, test_son).
+ * On regarde donc : tant que ce son en trop fond (le module le prend), on le lui donne, correction gelée ;
+ * s'il ne fond pas en 200 ms, c'est du vieux son, et on repart comme au départ. */
+static bool watching;
+static TickType_t watch_at;
+static uint32_t watch_level;
+#define WATCH_STEP_MS 200
+#define WATCH_FALL 1500u        /* en 200 ms, un module qui rattrape en prend plus de 4000 ; ne rattrape pas : aucune */
+#define WATCH_NEAR 1440u        /* à 30 ms de l'avance visée : il n'y a plus rien en trop */
+/* Le module ne peut pas devoir plus d'une demi-seconde (24000 trames à 48 kHz) : ce qui reste ici au-delà,
+ * avance comprise, est vieux quoi qu'il arrive. Pendant un long silence du module, seul ce son-là, le plus
+ * récent, est gardé (l'anneau en tient 680 ms). */
+#define KEEP (TARGET + 24000u)
+#define STALE (KEEP + 2400u)
+static uint32_t ov_seen;        /* blocs que la recopie n'a pas pu écrire, au dernier regard */
+static bool jumped;             /* du son a été sauté ici depuis la dernière demande : ce qui était converti d'avance date d'avant */
 
 /* ---------------------------------------------------------------- recopie (interruption) */
 
@@ -112,6 +151,8 @@ void btspk_enable(bool en)
         btspk_init();       /* déjà fait au démarrage */
         started = false;
         idle = false;
+        watching = jumped = false;
+        ov_seen = overruns;
         wr_on = wr;
         on = true;
         audio_out_tap(tap);
@@ -149,8 +190,10 @@ static uint32_t lvl_n;
 static void regulate(uint32_t level)
 {
     TickType_t now = xTaskGetTickCount();
-    if ((int32_t)(settle - now) > 0) {
-        /* le module prend son avance : l'avance de la radio fond d'autant, ce n'est pas une dérive */
+    bool quiet = idle && (now - idle_since) * portTICK_PERIOD_MS >= IDLE_MS;
+    if ((int32_t)(settle - now) > 0 || watching || quiet) {
+        /* le module prend son avance, ne prend plus rien depuis un moment, ou reprend ce qu'il doit après un
+         * blocage : l'avance de la radio fond ou gonfle d'autant, ce n'est pas une dérive */
         last_reg = now;
         lvl_sum = 0;
         lvl_n = 0;
@@ -218,32 +261,64 @@ uint32_t btspk_produce(int16_t *dst, uint32_t max)
     /* trames d'entrée que le module va prendre d'un coup pour son avance */
     uint32_t ahead = TARGET + (uint32_t)((uint64_t)peer_need * 48000u / 44100u);
     TickType_t now = xTaskGetTickCount();
-    if (started && w - ipos > 3 * TARGET) {
-        /* Rien n'a été pris depuis longtemps (flux en pause, liaison occupée par un fichier) :
-         * l'anneau a pu se remplir, et la recopie cesser d'y écrire. Ce qu'il contient est vieux :
-         * on repart du son joué à partir de maintenant, comme au départ. */
+    uint32_t ov = overruns;
+    if (started && ov != ov_seen) {
+        /* La conversion n'a pas été appelée depuis longtemps (liaison occupée par un fichier) : l'anneau
+         * s'est rempli, et la recopie a cessé d'y écrire. Ce qu'il contient est vieux : on repart du
+         * son joué à partir de maintenant, comme au départ. */
         started = false;
+        watching = false;
         wr_on = w;
+    } else if (started && w - ipos > STALE) {
+        /* Le module ne prend plus rien depuis longtemps (liaison Bluetooth bloquée, son suspendu) : on ne
+         * garde que le son le plus récent, ce qu'il peut devoir à l'enceinte plus l'avance. S'il ne vient
+         * pas le chercher à la reprise, il sera jeté (watching). */
+        ipos = w - KEEP;
+        jumped = true;
     }
-    /* Le module va reprendre son avance d'un coup : il ne demandait plus rien depuis un moment et
-     * redemande du son (flux mis en pause par l'enceinte, liaison Bluetooth encombrée), ou ce qui
-     * lui manque vient de bondir (il a vidé son anneau à la reprise du flux). On repart comme au
-     * départ, avec ce qu'il faut de côté : sinon ce serait pris sur l'avance de la radio, et la
-     * correction irait en butée une demi-minute. Le son gardé depuis `wr_on` est récent : pas
-     * d'attente. */
+    ov_seen = ov;
+    /* Le module va reprendre son avance d'un coup : ce qui lui manque vient de bondir (il a vidé son
+     * anneau à la reprise du flux). On repart comme au départ, avec ce qu'il faut de côté : sinon ce
+     * serait pris sur l'avance de la radio, et la correction irait en butée une demi-minute. Le son
+     * gardé depuis `wr_on` est récent : pas d'attente. Quand il redemande du son après un silence
+     * sans avoir rien vidé, on regarde d'abord ce qu'il fait de celui qui est resté ici (watching). */
     if (!max) {
         if (!idle) {
             idle = true;
             idle_since = now;
         }
     } else {
-        if (idle && (now - idle_since) * portTICK_PERIOD_MS >= IDLE_MS)
-            started = false;
+        if (idle && started && (now - idle_since) * portTICK_PERIOD_MS >= IDLE_MS) {
+            /* il redemande du son après un silence : que fait-il de ce qui est resté ici ? (plus haut)
+             * (au plus ce qu'il peut devoir : le reste, entre deux regards, est déjà de trop) */
+            if (w - ipos > KEEP)
+                ipos = w - KEEP;
+            watching = true;
+            watch_at = now;
+            watch_level = w - ipos;
+        }
         idle = false;
+        jumped = false;         /* (la liaison a regardé btspk_restarting() avant cette demande) */
     }
     if (emptied) {
         emptied = false;
         started = false;
+        watching = false;
+    }
+    if (watching && started) {
+        uint32_t level = w - ipos;
+        if (level <= TARGET + WATCH_NEAR) {
+            watching = false;           /* plus rien en trop : la correction reprend */
+            last_reg = now;
+        } else if ((now - watch_at) * portTICK_PERIOD_MS >= WATCH_STEP_MS) {
+            if (level + WATCH_FALL > watch_level) {
+                started = false;        /* il ne le prend pas : du vieux son, on repart comme au départ */
+                watching = false;
+            } else {
+                watch_at = now;
+                watch_level = level;
+            }
+        }
     }
     if (!started) {
         /* départ : on attend ce son-là, joué depuis que la recopie est lancée, puis on lit avec ce
@@ -290,6 +365,13 @@ uint32_t btspk_produce(int16_t *dst, uint32_t max)
     }
     regulate(w - ipos);
     return n;
+}
+
+bool btspk_restarting(void)
+{
+    /* les mêmes raisons que dans btspk_produce() ; pas le simple silence du module : au retour d'un blocage
+     * de la liaison Bluetooth, le son converti d'avance est la suite du flux, comme celui resté ici */
+    return !on || !started || emptied || jumped || overruns != ov_seen;
 }
 
 void btspk_stats(btspk_stats_t *s)

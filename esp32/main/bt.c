@@ -155,6 +155,10 @@ static btstack_timer_source_t spk_timer, spk_watchdog, spk_check, spkvol_timer;
 static uint32_t spk_watch_ms;      /* délai de garde en cours (25 s, ou 3 s après un refus) : pour la trace */
 static const btstack_sbc_encoder_t *enc;
 static btstack_sbc_encoder_bluedroid_t enc_ctx;
+/* Octets d'une trame SBC, calculés à la configuration (sbclen.h) : l'encodeur répond zéro tant qu'il n'a
+ * rien encodé. Diviser par sa réponse arrêtait le module à la première trame envoyée à une enceinte
+ * (IntegerDivideByZero, poste du 26/12/2026 ; tous les modules depuis le 18/12/2026, jusqu'au 0.15.0). */
+static uint16_t sbc_len;
 static struct {
     btstack_timer_source_t timer;
     uint32_t last_ms, frac;
@@ -163,12 +167,79 @@ static struct {
     uint8_t sbc[SBC_STORAGE];
     uint16_t sbc_count;
     uint8_t frames;            /* trames SBC rangées dans `sbc` : 15 au plus, leur nombre tient sur 4 bits */
+    uint8_t per_packet;        /* trames par paquet : ce qu'il en tient au débit le plus haut, à tous les débits */
     bool ready_to_send;
     uint32_t asked_ms;         /* depuis quand le paquet attend que la liaison radio le prenne */
     uint32_t rtp_ts;
 } tx;
 static volatile uint32_t spk_out_frames, spk_silence, spk_packets, spk_late;
 static volatile uint32_t spk_wait_max;     /* la plus longue de ces attentes, en ms (bt_stats_log) */
+
+/* Le son vers l'enceinte a été interrompu : un paquet que la liaison radio n'a pas pris pendant SPK_GAP_MS,
+ * du son sauté après un long blocage, ou la suspension le temps qu'un téléphone se relie. L'enceinte a alors
+ * vidé son avance, puis l'a refaite à sa façon : son retard n'est plus celui que la radio a mesuré, et le
+ * poste et elle ne jouent plus ensemble (poste du 28/12/2026). La radio en est prévenue (« MIC REFAIRE ») et
+ * mesure de nouveau, une fois le son revenu pour de bon. Pas pendant les cinq premières secondes : la radio
+ * mesure d'elle-même à chaque connexion. */
+#define SPK_GAP_MS 150u
+#define SPK_GAP_WARM_MS 5000u
+#define SPK_GAP_EVERY_MS 2000u      /* un message au plus par deux secondes */
+static uint32_t spk_started_ms, spk_gap_said_ms, spk_gaps;
+static bool spk_gap_said;
+
+static void spk_gap(uint32_t ms)
+{
+    uint32_t now = btstack_run_loop_get_time_ms();
+    if (spk.state != SPK_STREAMING || now - spk_started_ms < SPK_GAP_WARM_MS)
+        return;
+    if (spk_gap_said && now - spk_gap_said_ms < SPK_GAP_EVERY_MS)
+        return;
+    spk_gap_said = true;
+    spk_gap_said_ms = now;
+    /* au journal les cinq premières fois, puis une fois sur trente : une liaison qui bloque sans cesse ne le
+     * remplit pas (la radio, elle, est prévenue à chaque fois) */
+    if (spk_gaps < 5 || spk_gaps % 30u == 0)
+        ESP_LOGW(TAG, "enceinte : son interrompu %lu ms, son retard est à mesurer de nouveau (%lu fois depuis sa connexion)",
+                 (unsigned long)ms, (unsigned long)spk_gaps + 1u);
+    spk_gaps++;
+    link_event("MIC REFAIRE %lu", (unsigned long)ms);
+}
+
+/* Débit du son vers l'enceinte. Le module n'a qu'une radio : quand elle sert aussi un téléphone qui joue,
+ * ou le Wi-Fi, le temps d'antenne manque, et c'est le son de l'enceinte qui se hache (poste du 28/12/2026 :
+ * « encore bien pire » téléphone et enceinte ensemble, « pire » en Wi-Fi). Le son part alors en « qualité
+ * moyenne » de la norme A2DP (bitpool 35 : 229 kbit/s au lieu de 328), soit un tiers de temps d'antenne en
+ * moins ; seul avec l'enceinte, le module garde le débit le plus haut qu'elle accepte. Le débit se lit dans
+ * chaque trame SBC : il change d'un paquet à l'autre sans rien renégocier. */
+#define SPK_BITPOOL_SHARED 35
+#define SPK_BITPOOL_HOLD_MS 2000u   /* pas deux changements en moins de temps que cela */
+static struct {
+    uint8_t blocks, subbands, min_bp, max_bp, bp;
+    btstack_sbc_allocation_method_t alloc;
+    btstack_sbc_channel_mode_t mode;
+    uint32_t rate, changed_ms;
+} spk_sbc;
+static volatile bool wifi_shares;   /* le Wi-Fi est allumé (bt_radio_shared, depuis net.c) */
+
+static uint8_t spk_bitpool_wanted(void)
+{
+    uint8_t bp = spk_sbc.max_bp;
+    if (((phone.connected && phone.playing) || wifi_shares) && bp > SPK_BITPOOL_SHARED)
+        bp = SPK_BITPOOL_SHARED;
+    if (bp < spk_sbc.min_bp)
+        bp = spk_sbc.min_bp;
+    return bp < 2 ? 2 : bp;     /* (le plus petit que l'encodeur accepte) */
+}
+
+static void spk_bitpool_set(uint8_t bp)
+{
+    enc->configure(&enc_ctx, SBC_MODE_STANDARD, spk_sbc.blocks, spk_sbc.subbands, spk_sbc.alloc, spk_sbc.rate, bp, spk_sbc.mode);
+    sbc_len = sbc_frame_len(spk_sbc.blocks, spk_sbc.subbands, spk_sbc.mode, bp);
+    if (spk_sbc.bp && bp != spk_sbc.bp)
+        ESP_LOGI(TAG, "enceinte : débit du son %s (bitpool %u)", bp < spk_sbc.bp ? "réduit, la radio du module est partagée" : "rétabli", bp);
+    spk_sbc.bp = bp;
+    spk_sbc.changed_ms = btstack_run_loop_get_time_ms();
+}
 
 static void spk_connect(bool announce);
 static void spk_schedule(uint32_t ms);
@@ -265,17 +336,14 @@ static void spk_save(bool want)
 
 /* ---------------------------------------------------------------- émission vers l'enceinte */
 
-/* Octets d'une trame SBC, calculés à la configuration (sbclen.h) : l'encodeur répond zéro tant qu'il n'a
- * rien encodé. Diviser par sa réponse arrêtait le module à la première trame envoyée à une enceinte
- * (IntegerDivideByZero, poste du 26/12/2026 ; tous les modules depuis le 18/12/2026, jusqu'au 0.15.0). */
-static uint16_t sbc_len;
-
 static void send_media(void)
 {
     tx.ready_to_send = false;
     uint32_t waited = btstack_run_loop_get_time_ms() - tx.asked_ms;
     if (waited > spk_wait_max)
         spk_wait_max = waited;
+    if (waited >= SPK_GAP_MS)
+        spk_gap(waited);
     if (!tx.frames)
         return;
     tx.sbc[0] = tx.frames;  /* en-tête SBC du paquet A2DP : nombre de trames */
@@ -290,7 +358,7 @@ static void send_media(void)
 static void fill_sbc(void)
 {
     unsigned per = enc->num_audio_frames(&enc_ctx);
-    while (tx.samples_ready >= per && tx.max_payload - 1 - tx.sbc_count >= sbc_len && tx.frames < 15) {
+    while (tx.samples_ready >= per && tx.max_payload - 1 - tx.sbc_count >= sbc_len && tx.frames < tx.per_packet) {
         int16_t pcm[16 * 8 * 2];   /* 128 trames stéréo au plus (16 blocs × 8 sous-bandes) */
         uint32_t got = audio_read(audio_spk, (uint8_t *)pcm, per);
         if (got < per) {
@@ -317,11 +385,14 @@ static void fill_sbc(void)
 #define PHONE_SETUP_MS 12000u
 #define PHONE_SETTLE_MS 1000u
 static uint32_t tx_hold_until;                              /* 0 : pas de suspension */
+static uint32_t tx_hold_since;                              /* son début */
 static hci_con_handle_t arriving = HCI_CON_HANDLE_INVALID;  /* liaison du téléphone qui arrive */
 
 static void tx_hold(uint32_t ms)
 {
-    uint32_t until = btstack_run_loop_get_time_ms() + ms;
+    uint32_t now = btstack_run_loop_get_time_ms(), until = now + ms;
+    if (!tx_hold_until)
+        tx_hold_since = now;
     tx_hold_until = until ? until : 1u;
 }
 
@@ -340,7 +411,11 @@ static void tx_timer_cb(btstack_timer_source_t *t)
         tx_hold_until = 0;
         arriving = HCI_CON_HANDLE_INVALID;
         dt = TX_TIMER_MS;
+        /* Ce que l'anneau garde date d'avant la suspension : jeté. La radio le voit vide, et repart du son
+         * qu'elle joue maintenant (btspk.c). */
+        audio_flush(audio_spk);
         ESP_LOGI(TAG, "enceinte : le son reprend");
+        spk_gap(now - tx_hold_since);
     }
     tx.last_ms = now;
     uint32_t n = dt * 44100u + tx.frac;
@@ -351,13 +426,17 @@ static void tx_timer_cb(btstack_timer_source_t *t)
     if (tx.samples_ready > 22050u) {
         spk_late += tx.samples_ready - 22050u;
         tx.samples_ready = 22050u;
+        spk_gap(500);
     }
     if (tx.ready_to_send)
         return;
+    /* entre deux paquets : le débit qui convient à ce que la radio du module porte en ce moment */
+    if (!tx.frames && spk_sbc.bp && spk_bitpool_wanted() != spk_sbc.bp && now - spk_sbc.changed_ms >= SPK_BITPOOL_HOLD_MS)
+        spk_bitpool_set(spk_bitpool_wanted());
     fill_sbc();
-    /* paquet plein : par sa taille, ou par ses quinze trames (il ne partait jamais dans ce second cas,
+    /* paquet plein : par sa taille, ou par son nombre de trames (il ne partait jamais dans ce second cas,
      * et le son s'arrêtait, quand l'enceinte accepte de longs paquets de trames courtes) */
-    if (tx.frames && (tx.sbc_count + 1 + sbc_len > tx.max_payload || tx.frames == 15)) {
+    if (tx.frames && (tx.sbc_count + 1 + sbc_len > tx.max_payload || tx.frames == tx.per_packet)) {
         tx.ready_to_send = true;
         tx.asked_ms = now;
         a2dp_source_stream_endpoint_request_can_send_now(spk.cid, source_seid);
@@ -369,7 +448,16 @@ static void tx_start(void)
     btstack_run_loop_remove_timer(&tx.timer);
     memset(&tx, 0, sizeof tx);
     tx_hold_until = 0;
+    spk_started_ms = btstack_run_loop_get_time_ms();
+    spk_gap_said = false;
+    spk_gaps = 0;
     tx.max_payload = btstack_min(a2dp_max_media_payload_size(spk.cid, source_seid), SBC_STORAGE - 1);
+    /* Autant de trames par paquet au débit réduit qu'au plus haut : les paquets partent à la même cadence,
+     * plus petits. Une enceinte qui règle son avance en nombre de paquets garde ainsi le même retard quand
+     * le débit change (un téléphone se met à jouer, le Wi-Fi s'allume). */
+    uint16_t full = sbc_frame_len(spk_sbc.blocks, spk_sbc.subbands, spk_sbc.mode, spk_sbc.max_bp);
+    int n = full ? (tx.max_payload - 1) / full : 15;
+    tx.per_packet = (uint8_t)(n < 1 ? 1 : n > 15 ? 15 : n);
     audio_flush(audio_spk);
     btstack_run_loop_set_timer_handler(&tx.timer, tx_timer_cb);
     btstack_run_loop_set_timer(&tx.timer, TX_TIMER_MS);
@@ -826,13 +914,18 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
         ESP_LOGI(TAG, "enceinte : SBC %" PRIu32 " Hz, mode %d, bitpool %u", rate, cm, bp);
         link_event("SPK CFG %" PRIu32 " bp=%u", rate, bp);
         forget_postponed_discovery(a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(packet));
-        uint8_t blocks = a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet);
-        uint8_t subbands = a2dp_subevent_signaling_media_codec_sbc_configuration_get_subbands(packet);
-        sbc_len = sbc_frame_len(blocks, subbands, mode, bp);
+        spk_sbc.blocks = a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet);
+        spk_sbc.subbands = a2dp_subevent_signaling_media_codec_sbc_configuration_get_subbands(packet);
+        spk_sbc.alloc = (btstack_sbc_allocation_method_t)(a2dp_subevent_signaling_media_codec_sbc_configuration_get_allocation_method(packet) - 1);
+        spk_sbc.mode = mode;
+        spk_sbc.rate = rate;
+        spk_sbc.max_bp = bp;
+        spk_sbc.min_bp = a2dp_subevent_signaling_media_codec_sbc_configuration_get_min_bitpool_value(packet);
+        if (spk_sbc.min_bp > bp)
+            spk_sbc.min_bp = bp;
+        spk_sbc.bp = 0;         /* (premier réglage : rien à dire au journal) */
         enc = btstack_sbc_encoder_bluedroid_init_instance(&enc_ctx);
-        enc->configure(&enc_ctx, SBC_MODE_STANDARD, blocks, subbands,
-                       (btstack_sbc_allocation_method_t)(a2dp_subevent_signaling_media_codec_sbc_configuration_get_allocation_method(packet) - 1),
-                       rate, bp, mode);
+        spk_bitpool_set(spk_bitpool_wanted());
         break;
     }
     case A2DP_SUBEVENT_STREAM_ESTABLISHED:
@@ -1643,6 +1736,16 @@ bool bt_speaker_streaming(void)
 bool bt_audio_active(void)
 {
     return spk.state == SPK_STREAMING || (phone.connected && phone.playing);
+}
+
+bool bt_phone_playing(void)
+{
+    return phone.connected && phone.playing;
+}
+
+void bt_radio_shared(bool wifi_on)
+{
+    wifi_shares = wifi_on;
 }
 
 bool bt_command(const char *cmd)

@@ -10,17 +10,18 @@
 #define BIPS_BIG
 #endif
 static int16_t sweep_up[BIPS_SWEEP] BIPS_BIG, sweep_down[BIPS_SWEEP] BIPS_BIG, noise[BIPS_NOISE] BIPS_BIG;
+static int16_t flash_up[BIPS_FLASH] BIPS_BIG, flash_down[BIPS_FLASH] BIPS_BIG;
 static int16_t hold[BIPS_HOLD_PERIOD] BIPS_BIG;
 static bool ready;
 
-/* Balayage linéaire en fréquence de f0 à f1, sous une fenêtre de Hann */
-static void make_sweep(int16_t *out, double f0, double f1)
+/* Balayage linéaire en fréquence de f0 à f1 en `n` trames, sous une fenêtre de Hann */
+static void make_sweep(int16_t *out, uint32_t n, double f0, double f1)
 {
-    const double pi = 3.14159265358979323846, T = (double)BIPS_SWEEP / BIPS_RATE;
-    for (uint32_t i = 0; i < BIPS_SWEEP; i++) {
+    const double pi = 3.14159265358979323846, T = (double)n / BIPS_RATE;
+    for (uint32_t i = 0; i < n; i++) {
         double t = (double)i / BIPS_RATE;
         double phase = 2.0 * pi * (f0 * t + (f1 - f0) * t * t / (2.0 * T));
-        double w = 0.5 - 0.5 * cos(2.0 * pi * (double)i / (double)(BIPS_SWEEP - 1));
+        double w = 0.5 - 0.5 * cos(2.0 * pi * (double)i / (double)(n - 1));
         out[i] = (int16_t)lrint(BIPS_PEAK * w * sin(phase));
     }
 }
@@ -80,8 +81,10 @@ void bips_init(void)
 {
     if (ready)
         return;
-    make_sweep(sweep_up, BIPS_SWEEP_LOW, BIPS_SWEEP_HIGH);
-    make_sweep(sweep_down, BIPS_SWEEP_HIGH, BIPS_SWEEP_LOW);
+    make_sweep(sweep_up, BIPS_SWEEP, BIPS_SWEEP_LOW, BIPS_SWEEP_HIGH);
+    make_sweep(sweep_down, BIPS_SWEEP, BIPS_SWEEP_HIGH, BIPS_SWEEP_LOW);
+    make_sweep(flash_up, BIPS_FLASH, BIPS_SWEEP_LOW, BIPS_SWEEP_HIGH);
+    make_sweep(flash_down, BIPS_FLASH, BIPS_SWEEP_HIGH, BIPS_SWEEP_LOW);
     make_noise();
     for (uint32_t i = 0; i < BIPS_HOLD_PERIOD; i++)
         hold[i] = (int16_t)lrint(BIPS_HOLD_PEAK * sin(2.0 * 3.14159265358979323846 * i / BIPS_HOLD_PERIOD));
@@ -97,9 +100,9 @@ void bips_flash(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++) {
         uint32_t p = pos + i;
-        bool in = ready && p < BIPS_SWEEP;      /* tables pas encore faites : du silence */
-        local[i] = in ? sweep_up[p] : 0;
-        remote[i] = in ? sweep_down[p] : 0;
+        bool in = ready && p < BIPS_FLASH;      /* tables pas encore faites : du silence */
+        local[i] = in ? flash_up[p] : 0;
+        remote[i] = in ? flash_down[p] : 0;
     }
 }
 

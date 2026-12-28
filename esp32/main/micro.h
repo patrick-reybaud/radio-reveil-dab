@@ -5,11 +5,16 @@
  * « bip éclair » (firmware/App/bt/duoctl.h) : le codec est réveillé, les micros enregistrés à 16 kHz le
  * temps demandé, le codec rendormi, et l'analyse (ecoute.h) dit de combien l'enceinte joue après le poste.
  *
- *   de la radio :   MIC ECOUTE <durée> <min> <max>     durée de l'écoute, puis où attendre le bip de
- *                                                      l'enceinte après celui du poste ; tout en ms
+ *   de la radio :   MIC ECOUTE <durée> <min> <max> [<bip>]
+ *                                                      durée de l'écoute, puis où attendre le bip de
+ *                                                      l'enceinte après celui du poste, puis la durée des
+ *                                                      bips (radio 0.20.0 : 20 ; sans elle : 80) ; tout en ms
  *                   MIC ANNULE                         la radio n'a pas joué son bip, ou l'a coupé : l'écoute
  *                                                      en cours ne donne rien, pas même de réponse
- *   vers la radio : MIC PRET                           les micros enregistrent : à elle de jouer
+ *   vers la radio : MIC PRET [<bip>]                   les micros enregistrent : à elle de jouer ; la durée
+ *                                                      des bips lui est redite si elle l'a donnée
+ *                   MIC REFAIRE <ms>                   le son vers l'enceinte a été interrompu ce temps (bt.c) :
+ *                                                      son retard a pu changer, il est à mesurer de nouveau
  *                   MIC OK <retard> <poste> <enceinte> <net poste> <net enceinte> <fond> <saturé>
  *                                                      retard en dixièmes de ms ; force de chaque bip au micro
  *                                                      et bruit de fond en dixièmes de dB sous la pleine

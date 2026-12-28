@@ -6,7 +6,8 @@
  * Chaque geste s'entend aussitôt.
  *
  * « Réglage automatique » (radio 0.19.0) : le poste mesure lui-même le retard, par les micros de la carte du
- * module, sur un bip très court ; il le refait à chaque connexion de l'enceinte. La fenêtre guide la première
+ * module, sur un bip très court joué dans le silence ; il le refait à chaque connexion de l'enceinte, et
+ * quand le son vers elle a été interrompu. La fenêtre guide la première
  * mesure, enceinte posée devant le poste, puis laisse régler le volume de l'un par rapport à l'autre, que
  * des micros enfermés dans le poste ne peuvent pas juger. */
 #include <stdio.h>
@@ -185,7 +186,7 @@ static const char *why_text(uint8_t why)
     case DUOCTL_WHY_MODULE:  return "Le module Bluetooth ne répond pas à la demande : il lui faut la version " DUOCTL_MIC_MODULE_MIN ".";
     case DUOCTL_WHY_CODEC:   return "Les micros du poste ne se mettent pas en marche.";
     case DUOCTL_WHY_LOCAL:   return "Les micros n'ont pas entendu le bip du poste. Recommencez ; si cela dure, déclarez un bug.";
-    case DUOCTL_WHY_REMOTE:  return "Le bip de l'enceinte n'a pas été entendu : posez-la devant le poste, montez le volume, recommencez.";
+    case DUOCTL_WHY_REMOTE:  return "Le bip de l'enceinte n'a pas été entendu : posez-la devant le poste, puis recommencez.";
     case DUOCTL_WHY_LOUD:    return "L'enceinte est trop forte pour les micros du poste : éloignez-la un peu, puis recommencez.";
     case DUOCTL_WHY_BUSY:    return "Le module Bluetooth est trop occupé en ce moment (Wi-Fi, replay) : recommencez dans un instant.";
     case DUOCTL_WHY_UNSTABLE: return "Le retard de l'enceinte change d'une mesure à l'autre : rapprochez-la du poste, puis recommencez.";
@@ -200,7 +201,7 @@ static void auto_refresh(void)
     duoctl_get(&s);
     lv_color_t col = UI_COL_DIM;
     if (s.mic == DUOCTL_MIC_RUNNING) {
-        snprintf(buf, sizeof buf, "Mesure en cours, essai %u : le son se coupe le temps d'un bip. Gardez le silence.", (unsigned)s.mic_try);
+        snprintf(buf, sizeof buf, "Mesure en cours, essai %u : silence, puis un bip bref et fort dans l'enceinte. Gardez le silence.", (unsigned)s.mic_try);
         col = UI_COL_ACCENT;
         auto_refused = DUOCTL_WHY_NONE;
     } else if (auto_refused) {
@@ -284,8 +285,8 @@ static void auto_cb(lv_event_t *e)
     auto_refused = DUOCTL_WHY_NONE;
     lv_obj_t *l = ui_label(autow,
                            "1.  Posez l'enceinte allumée devant le poste, à un mètre au plus.\n"
-                           "2.  Touchez « Régler » : le poste écoute par ses propres micros deux bips très courts. Le son se "
-                           "coupe un instant à chaque fois.\n"
+                           "2.  Touchez « Régler » : le son se tait, et le poste écoute par ses micros deux bips brefs, "
+                           "forts dans l'enceinte.\n"
                            "3.  Remettez l'enceinte à sa place, puis réglez ici le volume de l'un par rapport à l'autre.",
                            &ui_font_20, UI_COL_TEXT);
     lv_obj_set_width(l, UI_CONTENT_W);
@@ -450,8 +451,9 @@ void ui_duo_tick(void)
     if (autow)
         auto_refresh();
     duoctl_get(&s);
-    /* La mesure faite d'office à la connexion coupe le son une seconde : dit sur l'écran, quel qu'il soit,
-     * pour qu'on ne croie pas à une panne ; son échec aussi, une fois */
+    /* La mesure faite d'office (à la connexion, ou après une interruption du son vers l'enceinte) coupe le son
+     * deux secondes : dit sur l'écran, quel qu'il soit, pour qu'on ne croie pas à une panne ; son échec aussi,
+     * une fois */
     if (s.mic != toast_mic) {
         toast_mic = s.mic;
         if (!autow && !s.mic_asked) {

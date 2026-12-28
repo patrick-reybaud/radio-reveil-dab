@@ -13,8 +13,10 @@ struct audio_ring {
     volatile uint32_t in_frames, dropped;
 };
 
-/* Le téléphone envoie par rafales, mais la liaison vide ce tampon en continu : 186 ms suffisent */
-static struct audio_ring phone_ring = {.frames = 8192u};
+/* Le téléphone envoie par rafales, et la liaison vide ce tampon en continu, 80 000 trames par seconde au
+ * plus. 186 ms suffisaient tant qu'il jouait seul ; avec une enceinte ou le Wi-Fi, la radio du module le fait
+ * attendre, et il envoie ensuite d'un coup tout ce qu'il a retenu : 371 ms (64 Ko de mémoire externe). */
+static struct audio_ring phone_ring = {.frames = 16384u};
 static struct audio_ring spk_ring = {.frames = BL_SPK_RING_FRAMES};
 audio_ring_t *const audio_phone = &phone_ring;
 audio_ring_t *const audio_spk = &spk_ring;
@@ -27,7 +29,13 @@ void audio_init(void)
 {
     /* En mémoire externe s'il y en a : 64 Ko de mémoire interne libérés, dont le Wi-Fi a besoin
      * quand il tourne avec le Bluetooth (replay) */
-    phone_ring.buf = heap_caps_malloc_prefer(phone_ring.frames * 4u, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+    /* (sans mémoire externe, le tampon du téléphone garde sa taille d'avant, 32 Ko de mémoire interne : le
+     * modem doit démarrer quand même) */
+    phone_ring.buf = heap_caps_malloc(phone_ring.frames * 4u, MALLOC_CAP_SPIRAM);
+    if (!phone_ring.buf) {
+        phone_ring.frames = 8192u;
+        phone_ring.buf = heap_caps_malloc_prefer(phone_ring.frames * 4u, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+    }
     spk_ring.buf = heap_caps_malloc_prefer(spk_ring.frames * 4u, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
     assert(phone_ring.buf && spk_ring.buf);
 }

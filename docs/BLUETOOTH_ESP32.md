@@ -809,6 +809,12 @@ les 100 ms, laissant le son s'accumuler chez le modem. Corrigé : pendant un flu
 tampon, le plus long intervalle entre deux arrivées de son et le remplissage du modem ; chaque
 coupure est écrite avec ces valeurs. À confirmer à l'écoute.
 
+Radio 0.20.0 (28/12/2026) : ce retard visé s'adapte, de 250 à 750 ms, à chaque coupure ; les
+coupures dues à un trou plus long que l'avance, qui passaient pour une pause, sont écrites au
+journal ; et les deux conversions de fréquence se font pendant que les paquets passent sur le
+bus, la liaison n'ayant plus de marge quand une enceinte joue en même temps
+(`MISE_A_JOUR_0.20.0.md`).
+
 ### Le morceau du téléphone à l'écran
 
 Le modem écoute aussi AVRCP (contrôleur) : à la connexion et à chaque changement de morceau, il

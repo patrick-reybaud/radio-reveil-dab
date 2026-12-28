@@ -324,8 +324,8 @@ int main(void)
         CHECK(tap_gain_target == full[10] && gain_target == volume_gain(10));
     }
 
-    /* --- Bip éclair (mesure par les micros du module). Poste retardé de 300 ms, soit 30 blocs ; écoute de
-     * 400 ms après le bip, soit 3 blocs de coupure, 8 de balayage, 32 de silence : 43 blocs. */
+    /* --- Mesure par les micros du module : un silence, et dedans des bips éclair. Poste retardé de 300 ms,
+     * soit 30 blocs. */
     audio_out_bips(0, 0, 0, false);
     audio_out_set_rate(48000);
     audio_out_mute_internal(false);
@@ -338,17 +338,19 @@ int main(void)
     CHECK(spk_out[0] == (PROG_L * g) >> 15 && tap_out[0] != 0 && !audio_out_flash_busy() && audio_out_amp_ready());
     CHECK(abs(audio_out_tap_level() - (-150)) <= 1);    /* volume 70, avec le poste : -15 dB */
     {
-        static int16_t fl[BIPS_SWEEP], fr[BIPS_SWEEP];
-        bips_flash(0, fl, fr, BIPS_SWEEP);
-        CHECK(audio_out_flash(400, -300, -100) && audio_out_flash_busy());
-        int32_t gl = bips_gain_local, gr = bips_gain_remote;
-        CHECK(gl > 0 && gr > 2 * gl);
-        /* bloc 0 : le programme s'efface vers l'enceinte, et le poste est coupé à sa sortie, avant que son retard
-         * ait rendu ce qu'il garde ; blocs 1 et 2 : silence au poste, rien que le son grave vers l'enceinte */
+        static int16_t fl[BIPS_FLASH], fr[BIPS_FLASH];
+        bips_flash(0, fl, fr, BIPS_FLASH);
+        CHECK(BIPS_FLASH == 2 * DMA_FRAMES);
+        CHECK(!audio_out_flash_fire(-300, 0) && !audio_out_flash_busy());       /* pas de bip sans silence */
+        CHECK(audio_out_flash_mute(true) && audio_out_flash_busy() && audio_out_flash_muted());
+        /* bloc 0 : le programme s'efface vers l'enceinte, et le poste est coupé à sa sortie, alors que son retard
+         * garde encore 300 ms de programme */
         block();
         CHECK(spk_out[0] != 0 && abs(spk_out[2 * DMA_FRAMES - 2]) < 40 && abs(tap_out[2 * DMA_FRAMES - 2]) <= BIPS_HOLD_PEAK + 40);
+        /* ensuite, aussi longtemps que le silence est tenu (ici 60 blocs) : rien au poste, rien que le son grave
+         * vers l'enceinte */
         bool quiet = true, low = true, same = true;
-        for (int k = 1; k <= 2; k++) {
+        for (int k = 1; k <= 60; k++) {
             uint32_t hp = hold_pos;
             block();
             quiet = quiet && silent(spk_out);
@@ -356,8 +358,12 @@ int main(void)
                 low = low && tap_out[2 * i] == bips_hold(hp + i) && tap_out[2 * i + 1] == tap_out[2 * i];
         }
         CHECK(quiet && low);
-        /* blocs 3 à 10 : les deux balayages, au même échantillon, chacun à son niveau ; rien d'autre au poste */
-        for (int k = 0; k < 8; k++) {
+        /* le bip : au bloc qui suit sa demande, deux blocs, au même échantillon des deux côtés, chacun à son
+         * niveau (l'enceinte à fond) ; rien d'autre au poste */
+        CHECK(audio_out_flash_fire(-300, 0));
+        int32_t gl = bips_gain_local, gr = bips_gain_remote;
+        CHECK(gl > 0 && gl < 2000 && gr == 32767);
+        for (int k = 0; k < 2; k++) {
             uint32_t hp = hold_pos;
             block();
             for (uint32_t i = 0; i < DMA_FRAMES; i++) {
@@ -367,31 +373,41 @@ int main(void)
             }
         }
         CHECK(same);
-        /* blocs 11 à 42 : l'écoute. Silence au poste, alors même que son retard a fini de rendre le programme
-         * d'avant et que sa sortie est rouverte (bloc 32). */
+        /* après lui : le silence continue, le temps que le bip de l'enceinte arrive et que le module réponde */
         quiet = true;
-        for (int k = 11; k <= 41; k++) {
+        for (int k = 0; k < 40; k++) {
             block();
             quiet = quiet && silent(spk_out) && abs(tap_out[0]) <= BIPS_HOLD_PEAK;
         }
         CHECK(quiet && audio_out_flash_busy());
+        /* un autre bip dans le même silence, à d'autres niveaux (seconde mesure du réglage guidé) */
+        CHECK(audio_out_flash_fire(-240, -120));
         block();
-        CHECK(silent(spk_out) && !audio_out_flash_busy());
-        /* bloc 43 : le programme reprend, tout de suite vers l'enceinte, 300 ms plus tard au poste */
+        CHECK(spk_out[2 * 100] == (fl[100] * bips_gain_local) >> 15 && bips_gain_local > gl && bips_gain_remote < gr);
+        blocks(2);
+        CHECK(silent(spk_out) && abs(tap_out[0]) <= BIPS_HOLD_PEAK);
+        /* silence levé : le programme reprend, tout de suite vers l'enceinte, 300 ms plus tard au poste */
+        CHECK(audio_out_flash_mute(false) && !audio_out_flash_muted());
         blocks(3);
-        CHECK(tap_out[0] == (PROG_L * duo_tap_target) >> 15 && silent(spk_out));
+        CHECK(tap_out[0] == (PROG_L * duo_tap_target) >> 15 && silent(spk_out) && !audio_out_flash_busy());
         blocks(24);
-        CHECK(silent(spk_out));         /* bloc 69 */
+        CHECK(silent(spk_out));
         blocks(6);
         CHECK(spk_out[0] == (PROG_L * g) >> 15);
+        CHECK(!audio_out_flash_fire(-300, 0));          /* le silence est levé : plus de bip */
 
-        /* Le retard corrigé pendant l'écoute (c'est le but) : toujours rien du programme d'avant au poste, même
+        /* Le retard corrigé pendant le silence (c'est le but) : toujours rien du programme d'avant au poste, même
          * avec un retard plus long, et la reprise à la nouvelle heure. 500 ms : 50 blocs. */
-        CHECK(audio_out_flash(400, -300, -100));
+        CHECK(audio_out_flash_mute(true));
         blocks(20);
         audio_out_duo(DUO_BOTH, 500);
         quiet = true;
-        for (int k = 20; k < 92; k++) {
+        for (int k = 0; k < 40; k++) {
+            block();
+            quiet = quiet && silent(spk_out);
+        }
+        CHECK(audio_out_flash_mute(false));
+        for (int k = 0; k < 49; k++) {
             block();
             quiet = quiet && silent(spk_out);
         }
@@ -401,37 +417,63 @@ int main(void)
         audio_out_duo(DUO_BOTH, 300);
         blocks(60);
 
-        /* Abandon (un réveil sonne, l'enceinte s'en va) : le programme revient aussitôt des deux côtés. Le poste
-         * rejoue ce que son retard gardait ; le trou de ces 60 ms lui arrive 300 ms plus tard, en même temps
-         * qu'à l'enceinte. */
-        CHECK(audio_out_flash(400, -300, -100));
+        /* Abandon presque aussitôt (un réveil sonne, l'enceinte s'en va) : le programme revient des deux côtés. Le
+         * poste rejoue ce que son retard gardait ; le trou de ces 60 ms lui arrive 300 ms plus tard, en même
+         * temps qu'à l'enceinte. */
+        CHECK(audio_out_flash_mute(true));
         blocks(6);
-        CHECK(audio_out_flash(0, 0, 0));
+        CHECK(audio_out_flash_mute(false));
         blocks(2);
         CHECK(tap_out[0] == (PROG_L * duo_tap_target) >> 15 && spk_out[0] == (PROG_L * g) >> 15 && !audio_out_flash_busy());
+        blocks(27);
+        CHECK(silent(spk_out));
+        blocks(10);
+        CHECK(spk_out[0] == (PROG_L * g) >> 15);
+
+        /* Un bip demandé puis le silence levé avant qu'il ait fini : il s'arrête là */
+        CHECK(audio_out_flash_mute(true));
+        blocks(40);
+        CHECK(audio_out_flash_fire(-300, 0));
+        block();
+        CHECK(!silent(spk_out));
+        CHECK(audio_out_flash_mute(false));
+        blocks(2);
+        CHECK(tap_out[0] == (PROG_L * duo_tap_target) >> 15);
+        blocks(40);
+
+        /* Un silence oublié se lève de lui-même au bout de trente secondes, et le programme revient */
+        CHECK(audio_out_flash_mute(true));
+        blocks(2990);
+        CHECK(audio_out_flash_muted() && abs(tap_out[0]) <= BIPS_HOLD_PEAK);
+        blocks(20);
+        CHECK(!audio_out_flash_muted() && !audio_out_flash_busy() && tap_out[0] == (PROG_L * duo_tap_target) >> 15);
+        CHECK(!audio_out_flash_fire(-300, 0));
+        /* redemandé sans avoir été levé par l'appelant (essai suivant de la même mesure) : il repart, pour
+         * trente secondes de nouveau */
+        CHECK(audio_out_flash_mute(true));
+        blocks(3);
+        CHECK(audio_out_flash_muted() && silent(spk_out) && abs(tap_out[0]) <= BIPS_HOLD_PEAK && audio_out_flash_fire(-300, 0));
+        blocks(2995);
+        CHECK(audio_out_flash_muted());
+        blocks(20);
+        CHECK(!audio_out_flash_muted());
+        CHECK(audio_out_flash_mute(false));
         blocks(40);
         CHECK(spk_out[0] == (PROG_L * g) >> 15);
 
-        /* L'enceinte tenue éveillée pendant que la mesure se prépare : le son grave s'ajoute au programme */
-        audio_out_flash_arm(true);
-        uint32_t hp = hold_pos;
-        block();
-        CHECK(tap_out[2 * 100] == ((PROG_L * duo_tap_target) >> 15) + bips_hold(hp + 100) && spk_out[0] == (PROG_L * g) >> 15);
-        audio_out_flash_arm(false);
-        block();
-        CHECK(tap_out[2 * 100] == (PROG_L * duo_tap_target) >> 15);
-
-        /* Des bips de mesure passent devant ; pendant qu'ils jouent, et à 32 kHz, pas de bip éclair */
-        CHECK(audio_out_flash(400, -300, -100));
+        /* Des bips de mesure passent devant ; pendant qu'ils jouent, et à 32 kHz, ni silence ni bip éclair */
+        CHECK(audio_out_flash_mute(true));
         blocks(2);
         CHECK(audio_out_bips(1, -125, -125, false));
         block();
-        CHECK(!audio_out_flash_busy() && !audio_out_flash(400, -300, -100));
+        CHECK(!audio_out_flash_muted() && !audio_out_flash_fire(-300, 0));
+        CHECK(audio_out_flash_mute(false) && !audio_out_flash_mute(true));
         audio_out_bips(0, 0, 0, false);
         blocks(2);
+        CHECK(!audio_out_flash_busy());
         audio_out_set_rate(32000);
         block();
-        CHECK(!audio_out_flash(400, -300, -100) && !audio_out_flash_busy());
+        CHECK(!audio_out_flash_mute(true) && !audio_out_flash_busy());
         audio_out_set_rate(48000);
     }
 

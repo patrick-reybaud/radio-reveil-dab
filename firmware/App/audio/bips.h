@@ -31,6 +31,11 @@
 #define BIPS_SWEEP (BIPS_RATE * 80u / 1000u)    /* durée d'un balayage */
 #define BIPS_SWEEP_LOW 1000u
 #define BIPS_SWEEP_HIGH 5000u
+/* Bip éclair (mesure par les micros du module) : le même balayage en 20 ms. Court, parce qu'il part dans
+ * l'enceinte à son plein niveau, au milieu d'un silence ; la bande est la même, et c'est elle qui fixe la
+ * précision de la mesure (un quart de milliseconde). 80 ms jusqu'à la radio 0.19. */
+#define BIPS_FLASH_MS 20u
+#define BIPS_FLASH (BIPS_RATE * BIPS_FLASH_MS / 1000u)
 #define BIPS_NOISE_LOCAL (BIPS_RATE * 1200u / 1000u)    /* début du bruit du poste */
 #define BIPS_NOISE_REMOTE (BIPS_RATE * 2200u / 1000u)   /* début du bruit de l'enceinte */
 #define BIPS_NOISE (BIPS_RATE / 2u)             /* durée d'un bruit */
@@ -48,16 +53,16 @@
 #define BIPS_HOLD_PERIOD (BIPS_RATE / 120u)
 #define BIPS_HOLD_PEAK 328                      /* -40 dBFS */
 
-/* Calcule les tables (63 Ko) ; à appeler une fois, au démarrage, avant bips_render(). 41 ms de calcul sans
+/* Calcule les tables (67 Ko) ; à appeler une fois, au démarrage, avant bips_render(). 41 ms de calcul sans
  * rendre la main : dans une tâche en marche, il retenait l'interface, et le tactile n'en revenait pas
  * (poste du 27/12/2026, i2c_bus.h). */
 void bips_init(void);
 /* `n` échantillons de chaque voie à partir de la position `pos` (comptée depuis le début des bips :
  * le cycle recommence tous les BIPS_CYCLE). `ear` : cycle d'essai à l'oreille, sinon cycle de mesure. */
 void bips_render(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n, bool ear);
-/* Bip éclair, pour la mesure par les micros du module (bt/duoctl.h) : un seul balayage, au même échantillon
- * dans les deux voies, montant dans le poste et descendant dans l'enceinte, puis rien. `pos` est compté
- * depuis son début. */
+/* Bip éclair, pour la mesure par les micros du module (bt/duoctl.h) : un seul balayage de BIPS_FLASH trames,
+ * au même échantillon dans les deux voies, montant dans le poste et descendant dans l'enceinte, puis rien.
+ * `pos` est compté depuis son début. */
 void bips_flash(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n);
 /* Son grave de l'enceinte, à l'instant `pos` (un multiple de la seconde y vaut zéro) */
 int16_t bips_hold(uint32_t pos);

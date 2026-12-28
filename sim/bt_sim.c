@@ -63,6 +63,7 @@ static void ensure_init(void)
 }
 
 static uint32_t mic_t0, mic_dur;
+static unsigned mic_bip;       /* durée du bip annoncée par la radio */
 static int mic_step;
 
 static void advance(void)
@@ -83,12 +84,14 @@ static void advance(void)
         st.speaker = BTCTL_SPK_ON;
         st.seq++;
     }
-    /* le module, pour la mesure par ses micros : « prêt » 350 ms après la demande, puis sa mesure à la fin de
-     * l'écoute (une enceinte à 337 ms, à une milliseconde près d'une fois à l'autre) */
-    if (mic_step == 1 && now - mic_t0 >= 350) {
+    /* le module, pour la mesure par ses micros : « prêt » 550 ms après la demande (il réveille son codec),
+     * puis sa mesure à la fin de l'écoute (une enceinte à 337 ms, à une milliseconde près d'une fois à l'autre) */
+    if (mic_step == 1 && now - mic_t0 >= 550) {
+        char m[24];
         mic_step = 2;
-        duoctl_event("MIC PRET");
-    } else if (mic_step == 2 && now - mic_t0 >= 350 + mic_dur) {
+        snprintf(m, sizeof m, "MIC PRET %u", mic_bip);
+        duoctl_event(m);
+    } else if (mic_step == 2 && now - mic_t0 >= 550 + mic_dur) {
         char m[48];
         mic_step = 0;
         snprintf(m, sizeof m, "MIC OK %u -295 -420 810 720 -700 0", 3365u + (now & 7u));
@@ -100,10 +103,11 @@ static void advance(void)
 
 void bt_sim_mic(const char *cmd)
 {
-    unsigned dur;
-    if (sscanf(cmd, "MIC ECOUTE %u", &dur) == 1) {
+    unsigned dur, min, max, bip;
+    if (sscanf(cmd, "MIC ECOUTE %u %u %u %u", &dur, &min, &max, &bip) == 4) {
         mic_step = 1;
         mic_dur = dur;
+        mic_bip = bip;
         mic_t0 = SDL_GetTicks();
     }
 }
@@ -121,13 +125,15 @@ bool audio_out_bips(uint8_t cycles, int16_t local_tenths, int16_t remote_tenths,
     bips_n = cycles;
     return true;
 }
-/* bip éclair : rien à jouer ici, la mesure vient du faux module (bt_sim_mic) */
-bool audio_out_flash(uint16_t listen_ms, int16_t local_tenths, int16_t remote_tenths)
+/* silence et bip éclair : rien à jouer ici, la mesure vient du faux module (bt_sim_mic) */
+static bool sim_muted;
+bool audio_out_flash_mute(bool on) { sim_muted = on; return true; }
+bool audio_out_flash_muted(void) { return sim_muted; }
+bool audio_out_flash_fire(int16_t local_tenths, int16_t remote_tenths)
 {
-    (void)listen_ms, (void)local_tenths, (void)remote_tenths;
+    (void)local_tenths, (void)remote_tenths;
     return true;
 }
-void audio_out_flash_arm(bool on) { (void)on; }
 int16_t audio_out_tap_level(void) { return -150; }
 int16_t audio_out_local_level(void) { return -150; }
 uint32_t audio_out_rate(void) { return 48000; }

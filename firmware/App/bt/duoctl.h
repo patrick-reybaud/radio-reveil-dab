@@ -28,25 +28,41 @@
  *
  * Depuis la radio 0.19.0, le retard se mesure aussi sans téléphone, par les micros de la carte du module
  * (esp32/main/micro.h, module 0.18.0), et cette mesure se refait à chaque connexion de l'enceinte : son
- * retard change d'une connexion à l'autre. La radio demande une écoute, puis joue un « bip éclair »
- * (audio_out_flash) : le programme se tait un tiers de seconde (une seconde la première fois), un balayage de
- * 80 ms part au même échantillon dans le poste et dans l'enceinte, et le module dit de combien celui de
- * l'enceinte est arrivé après l'autre. C'est le retard du poste.
+ * retard change d'une connexion à l'autre. Depuis la radio 0.20.0 (module 0.19.0) elle se fait dans le
+ * silence, sur un bip de 20 ms, celui de l'enceinte à son plein niveau :
  *
- *   vers le module :  MIC ECOUTE <durée> <min> <max>   écoute de cette durée ; le bip de l'enceinte est
- *                                                      attendu de min à max après celui du poste (ms)
+ *   1. le programme se tait des deux côtés (audio_out_flash_mute), et le reste jusqu'à la fin de la mesure,
+ *      tous essais compris ;
+ *   2. quand l'enceinte a fini de jouer ce qui était parti vers elle (son retard, le plus long attendu, plus
+ *      150 ms de vrai silence), la radio demande une écoute au module ;
+ *   3. à son « MIC PRET », un « bip éclair » part au même échantillon dans le poste et vers l'enceinte
+ *      (audio_out_flash_fire), et le module dit de combien celui de l'enceinte est arrivé après l'autre :
+ *      c'est le retard du poste ;
+ *   4. le retard est appliqué, puis le programme reprend.
+ * Le silence dure deux secondes pour une enceinte déjà mesurée, trois la première fois.
+ *
+ *   vers le module :  MIC ECOUTE <durée> <min> <max> <bip>   écoute de cette durée ; le bip de l'enceinte est
+ *                                                      attendu de min à max après celui du poste ; durée des
+ *                                                      bips ; tout en ms
  *                     MIC ANNULE                       le bip n'a pas été joué, ou a été coupé : rien à en tirer
- *   du module :       MIC PRET                         il enregistre : le bip éclair part
+ *   du module :       MIC PRET <bip>                   il enregistre, et cherchera des bips de cette durée : le
+ *                                                      bip éclair part. Sans durée (module 0.18) : il cherche
+ *                                                      des bips de 80 ms, la mesure est abandonnée
  *                     MIC OK <retard> <poste> <enceinte> <net poste> <net enceinte> <fond>
  *                     MIC ERR <mot> <poste> <net poste> <net enceinte> <crête>      (micro.h)
+ *                     MIC REFAIRE <ms>                 le son vers l'enceinte a été interrompu ce temps (liaison
+ *                                                      Bluetooth bloquée, téléphone qui se relie) : son retard a
+ *                                                      pu changer. La mesure est refaite cinq secondes après la
+ *                                                      dernière interruption, jamais moins de deux minutes après
+ *                                                      la précédente, si le réglage « à chaque connexion » est mis
  *
  * L'écoute est courte, autour du retard connu, quand l'enceinte a déjà été mesurée ; longue (100 à 1000 ms)
- * la première fois, et au second essai quand le premier n'a rien trouvé. Le niveau des deux bips se règle
- * seul, d'une mesure à la suivante : celui du poste pour arriver à -30 dB au micro (ils sont dans la même
- * caisse), celui de l'enceinte pour être juste assez net ; aucun des deux jamais plus de 6 dB au-dessus du
- * gain où son côté joue le programme. Ces niveaux sont gardés : celui de l'enceinte dans son profil, celui du poste dans les réglages.
- * Les volumes ne se règlent pas ainsi : des micros enfermés dans le poste n'entendent pas ce qu'on entend
- * dans la pièce.
+ * la première fois, au second essai quand le premier n'a rien trouvé, et après une interruption. Le bip de
+ * l'enceinte part à fond, où que soit le volume d'écoute, et n'est baissé (de 12 dB) que s'il sature les
+ * micros. Celui du poste, que les micros entendent de tout près, se règle seul d'une mesure à la suivante
+ * pour arriver à -30 dB au micro, jamais plus de 6 dB au-dessus du gain où le poste joue le programme ; son
+ * niveau est gardé dans les réglages. Les volumes ne se règlent pas ainsi : des micros enfermés dans le
+ * poste n'entendent pas ce qu'on entend dans la pièce.
  *
  * Partagé avec le simulateur ; sans matériel : make -C tests/duo. */
 #ifndef DUOCTL_H
@@ -65,13 +81,13 @@
 #define DUOCTL_LOCAL_DEFAULT 120
 
 /* Mesure par les micros du module */
-#define DUOCTL_MIC_MODULE_MIN "0.18.0"
+#define DUOCTL_MIC_MODULE_MIN "0.19.0"      /* première version du module qui cherche le bip de 20 ms */
 #define DUOCTL_MIC_SETTLE_MS 3000u      /* après la connexion : le temps que l'avance du module et celle de l'enceinte se posent */
 #define DUOCTL_MIC_TRIES 2              /* à la connexion : un essai, et un second, écoute longue, s'il n'a rien trouvé */
 #define DUOCTL_MIC_TRIES_ASKED 5        /* demandée à l'écran : jusqu'à deux mesures d'accord */
 #define DUOCTL_MIC_AGREE_MS 8           /* « d'accord » : à 8 ms près, bien en dessous de ce que l'oreille sépare */
 #define DUOCTL_MIC_LOCAL (-300)         /* niveau d'origine du bip du poste, dixièmes de dB */
-#define DUOCTL_MIC_REMOTE (-200)        /* et de celui d'une enceinte jamais mesurée */
+#define DUOCTL_MIC_REMOTE 0             /* celui de l'enceinte : à fond */
 
 typedef enum {
     DUOCTL_MIC_NONE = 0,        /* rien à dire */

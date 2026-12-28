@@ -22,6 +22,7 @@
 
 #include "audio.h"
 #include "bt.h"
+#include "sbclen.h"
 #include "btlink_proto.h"
 #include "btstack.h"
 #include "btstack_port_esp32.h"
@@ -312,10 +313,16 @@ uint32_t audio_level(const audio_ring_t *r)
 static int sbc_decoded;      /* paquets du téléphone arrivés jusqu'au décodeur */
 static void (*pcm_cb)(int16_t *, int, int, int, void *);
 
+/* Longueur d'une trame au débit réglé, comme le vrai encodeur (sbclen.h, vérifié face à lui par test_sbc.c) :
+ * 119 octets au bitpool 53, 83 au bitpool 35 */
+static uint16_t enc_frame = 119;
+static int enc_configs;
 static uint8_t enc_configure(void *c, btstack_sbc_mode_t m, uint8_t blocks, uint8_t subbands,
                              btstack_sbc_allocation_method_t a, uint16_t rate, uint8_t bitpool, btstack_sbc_channel_mode_t cm)
 {
-    (void)c, (void)m, (void)blocks, (void)subbands, (void)a, (void)rate, (void)bitpool, (void)cm;
+    (void)c, (void)m, (void)a, (void)rate;
+    enc_frame = sbc_frame_len(blocks, subbands, cm, bitpool);
+    enc_configs++;
     return 0;
 }
 
@@ -331,13 +338,13 @@ static bool enc_started;
 static uint16_t enc_len(void *c)
 {
     (void)c;
-    return enc_started ? 119 : 0;
+    return enc_started ? enc_frame : 0;
 }
 
 static uint8_t enc_encode(void *c, const int16_t *in, uint8_t *out)
 {
     (void)c, (void)in;
-    memset(out, 0x9C, 119);
+    memset(out, 0x9C, enc_frame);
     enc_started = true;
     return 0;
 }
@@ -704,6 +711,7 @@ typedef struct remote {
     /* constats */
     int rx_media;           /* paquets de son reçus de nous */
     int bad_media, media_frames;    /* dont mal formés ; trames SBC reçues en tout */
+    int frame_len;                  /* longueur des trames du dernier paquet */
     int unanswered;         /* ses demandes restées sans réponse */
     int stray;              /* réponses reçues sans demande en cours : destinées à un autre */
     int rejected;           /* ses demandes refusées par nous */
@@ -935,6 +943,7 @@ uint8_t l2cap_send_prepared(uint16_t cid, uint16_t len)
     return l2cap_send(cid, out_buf, len);
 }
 
+static uint32_t cansend_delay;      /* la liaison radio fait attendre chaque paquet ce temps (ms) */
 static void job_cansend(void *a, uint32_t cid, const uint8_t *d, uint16_t n)
 {
     (void)a, (void)d, (void)n;
@@ -954,7 +963,7 @@ uint8_t l2cap_request_can_send_now_event(uint16_t cid)
         return L2CAP_LOCAL_CID_DOES_NOT_EXIST;
     if (!c->cansend) {
         c->cansend = true;
-        post(0, job_cansend, NULL, cid, NULL, 0);
+        post(cansend_delay, job_cansend, NULL, cid, NULL, 0);
     }
     return 0;
 }
@@ -1402,10 +1411,12 @@ static void remote_rx(remote_t *r, chan_t *c, const uint8_t *d, uint16_t n)
     if (c == r->media) {
         r->rx_media++;
         /* en-tête RTP (12 octets), nombre de trames sur 4 bits, puis ces trames, entières */
-        unsigned frames = n > 12 ? d[12] : 0;
-        if (n < 13 || frames < 1 || frames > 15 || n != 13 + frames * 119)
+        /* (leur longueur dépend du débit : 119 octets, ou 83 quand la radio du module est partagée) */
+        unsigned frames = n > 12 ? d[12] : 0, len = frames ? (n - 13u) / frames : 0;
+        if (n < 13 || frames < 1 || frames > 15 || n != 13 + frames * len || (len != 119 && len != 83))
             r->bad_media++;
         r->media_frames += (int)frames;
+        r->frame_len = (int)len;
         return;
     }
     if (c != r->sig || n < 2)
@@ -2132,6 +2143,75 @@ static void sc_volume_interrompu(void)
     }
 }
 
+/* Débit du son vers l'enceinte : le plus haut quand elle est seule sur la radio du module, « qualité moyenne »
+ * dès qu'un téléphone joue ou que le Wi-Fi est allumé, et retour ; toujours des paquets bien formés */
+static void sc_debit(void)
+{
+    bt_on();
+    remote_t *s = remote_new("enceinte", SPK_ADDR, false);
+    bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+    run(4000);
+    CHECK(s->frame_len == 119 && enc_configs == 1, "enceinte seule : le débit le plus haut (trames de %d octets)", s->frame_len);
+    remote_t *p = phone_arrives(true);
+    run(4000);
+    CHECK(s->frame_len == 83, "un téléphone joue : débit réduit (trames de %d octets)", s->frame_len);
+    check_streaming(s, "débit réduit");
+    phone_suspend(p);
+    run(3000);
+    CHECK(s->frame_len == 119, "il se tait : débit rétabli (%d)", s->frame_len);
+    phone_start(p);
+    run(3000);
+    CHECK(s->frame_len == 83, "il reprend : débit réduit (%d)", s->frame_len);
+    phone_suspend(p);
+    run(3000);
+    bt_radio_shared(true);
+    run(3000);
+    CHECK(s->frame_len == 83, "Wi-Fi allumé : débit réduit (%d)", s->frame_len);
+    check_streaming(s, "avec le Wi-Fi");
+    bt_radio_shared(false);
+    run(3000);
+    CHECK(s->frame_len == 119, "Wi-Fi éteint : débit rétabli (%d)", s->frame_len);
+    CHECK(s->bad_media == 0 && enc_configs == 7, "aucun paquet mal formé d'un débit à l'autre (%d), six changements (%d)",
+          s->bad_media, enc_configs - 1);
+}
+
+/* Son vers l'enceinte interrompu : la radio est prévenue, pour mesurer de nouveau le retard de l'enceinte */
+static void sc_son_interrompu(void)
+{
+    bt_on();
+    remote_t *s = remote_new("enceinte", SPK_ADDR, false);
+    bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+    run(8000);
+    CHECK(seen("MIC REFAIRE") == 0, "rien tant que le son part bien");
+    cansend_delay = 100;
+    run(400);
+    cansend_delay = 0;
+    run(2000);
+    CHECK(seen("MIC REFAIRE") == 0, "paquets retenus 100 ms par la liaison radio : l'avance de l'enceinte y suffit, rien n'est dit");
+    cansend_delay = 300;
+    run(900);
+    cansend_delay = 0;
+    run(3000);
+    CHECK(seen("MIC REFAIRE") == 1, "paquets retenus 300 ms, plusieurs fois de suite : dit une fois (%d)", seen("MIC REFAIRE"));
+    check_streaming(s, "après le blocage");
+    /* un téléphone se relie : le son vers l'enceinte lui laisse la place, puis reprend */
+    run(3000);
+    phone_arrives(true);
+    run(3000);
+    CHECK(seen("MIC REFAIRE") == 2, "suspendu le temps qu'un téléphone se relie : dit à la reprise (%d)", seen("MIC REFAIRE"));
+    /* juste après la connexion de l'enceinte, la radio mesure d'elle-même : rien à lui dire */
+    bt_command("SPK OFF");
+    run(3000);
+    int e0 = n_evs;
+    bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+    run(2500);
+    cansend_delay = 300;
+    run(900);
+    cansend_delay = 0;
+    run(1000);
+    CHECK(seen_from(e0, "SPK ON") == 1 && seen_from(e0, "MIC REFAIRE") == 0, "dans les cinq secondes qui suivent la connexion : rien");
+}
+
 static const struct {
     const char *name, *title;
     void (*fn)(void);
@@ -2165,6 +2245,8 @@ static const struct {
     {"volume-absent", "enceinte sans commande", sc_volume_absent},
     {"volume-tel", "volume de l'enceinte, avec un téléphone relié", sc_volume_tel},
     {"volume-interrompu", "enceinte lâchée ou éteinte pendant l'ouverture de sa commande", sc_volume_interrompu},
+    {"debit", "débit du son de l'enceinte selon ce que la radio du module porte", sc_debit},
+    {"interrompu", "son vers l'enceinte interrompu : la radio est prévenue", sc_son_interrompu},
 };
 #define N_SC (int)(sizeof scenarios / sizeof scenarios[0])
 

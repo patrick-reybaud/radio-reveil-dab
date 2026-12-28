@@ -1,6 +1,7 @@
 #include "ecoute.h"
 
 #include <math.h>
+#include <stdbool.h>
 #include <string.h>
 
 /* Le calcul se fait sur une version réduite du son : la bande des balayages (1000 à 5000 Hz) ramenée autour
@@ -10,12 +11,14 @@
  * mémoire externe, et privaient pendant ce temps le Bluetooth de l'accès à cette mémoire (son de l'enceinte
  * haché, retard qui bouge sous la mesure : journal du poste du 27/12/2026). Ici, chaque étape lit le son dans
  * l'ordre, ce que le cache de la mémoire externe sert sans peine. */
-#define M16 (ECOUTE_FE * 80u / 1000u)   /* un balayage à 16 kHz : 80 ms (BIPS_SWEEP à 48 kHz) */
 #define D 4u                            /* un échantillon réduit pour quatre */
 #define FB (ECOUTE_FE / D)              /* 4000 par seconde */
 #define NT 63u                          /* filtre passe-bas avant réduction */
 #define PRE ((NT - 1u) / 2u / D)        /* le filtre fait commencer le modèle un peu avant le balayage */
-#define MT ((M16 + NT - 1u) / D + 1u)   /* longueur du modèle réduit, avec ce qui déborde du filtre */
+/* Durée du balayage, donnée par la radio avec chaque écoute : 20 ms depuis sa version 0.20.0 (BIPS_FLASH à
+ * 48 kHz), 80 ms avant. Une analyse à la fois (la tâche de l'écoute) : ces deux longueurs valent pour elle. */
+static uint32_t M16;                    /* un balayage à 16 kHz */
+static uint32_t MT;                     /* longueur du modèle réduit, avec ce qui déborde du filtre */
 #define F_BAS 1000.0f                   /* BIPS_SWEEP_LOW, BIPS_SWEEP_HIGH */
 #define F_HAUT 5000.0f
 #define F_MIL 3000.0f                   /* milieu de la bande, ramené à zéro ; 3000 / 16000 = 3 / 16 */
@@ -24,6 +27,14 @@
 /* Ressemblance en dessous de laquelle ce n'est pas un bip (réglée sur tests/micro : le bruit et le programme
  * seuls restent en dessous ; un bip plus faible que le bruit reçu avec lui la dépasse encore) */
 #define SEUIL 0.30f
+/* Un balayage court ressemble plus facilement à du bruit : sur une écoute de bruit seul, la ressemblance la
+ * plus haute atteint 0,36 avec 20 ms, 0,20 avec 80 ms (tests/micro, 300 écoutes). Un bip court doit donc aussi
+ * sortir du lot : sa corrélation, au moins tant de fois la corrélation médiane de tout ce qui a été fouillé.
+ * Du bruit seul n'y arrive pas une fois sur cent mille ; un bip joué dans le silence la dépasse de loin.
+ * La médiane, et non la moyenne : le bip de l'enceinte, à fond, tombe dans la zone où l'on cherche celui du
+ * poste, trente décibels plus fort que lui, et relevait la moyenne au point de le faire rejeter (relecture
+ * du 28/12/2026). Il n'occupe qu'un dixième de cette zone : la médiane ne le voit pas. */
+#define SORT_DU_LOT 5.5f
 #define POSTE_MAX_MS 600u               /* le bip du poste arrive dans les premières centaines de ms de l'écoute */
 #define RECUL (FB * 8u / 1000u)         /* le son direct peut précéder de 8 ms un écho plus fort */
 #define RECUL_PART 0.6f
@@ -112,7 +123,7 @@ static float force(const cplx *y, const cplx *h, size_t k)
 /* Position de `de` à `a` (exclu) où le son ressemble le plus au modèle, et cette ressemblance : la force de la
  * corrélation rapportée à tout ce que le micro a reçu pendant le balayage (1 : le balayage seul). L'énergie
  * glisse en double précision : exacte même quand un son très fort en précède un très faible. */
-static float cherche(const cplx *y, const cplx *h, float eh, size_t de, size_t a, size_t *ou, float *crete)
+static float cherche(const cplx *y, const cplx *h, float eh, size_t de, size_t a, size_t *ou, float *crete, float *forces)
 {
     double e = 0;
     float best = 0;
@@ -122,8 +133,10 @@ static float cherche(const cplx *y, const cplx *h, float eh, size_t de, size_t a
         e += (double)y[j].re * y[j].re + (double)y[j].im * y[j].im;
     for (size_t k = de; k < a; k++) {
         /* moins d'un pas de quantification en moyenne : rien que le souffle du convertisseur */
+        forces[k - de] = 0;     /* (le silence compte pour zéro) */
         if (e > (double)MT * 0.25) {
             float c = force(y, h, k), rho = c / sqrtf((float)e * eh);
+            forces[k - de] = c;
             if (rho > best) {
                 best = rho;
                 *ou = k;
@@ -136,6 +149,21 @@ static float cherche(const cplx *y, const cplx *h, float eh, size_t de, size_t a
             e = 0;
     }
     return best;
+}
+
+/* Est-ce un bip ? Assez ressemblant, et, pour un bip court, bien au-dessus du reste de ce qui a été fouillé :
+ * plus de la moitié des `n` positions fouillées restent sous sa corrélation divisée par SORT_DU_LOT */
+static bool trouve(float net, float crete, const float *forces, size_t n)
+{
+    if (net < SEUIL)
+        return false;
+    if (M16 >= ECOUTE_FE * ECOUTE_BIP_AVANT_MS / 1000u)
+        return true;
+    float bar = crete / SORT_DU_LOT;
+    size_t dessus = 0;
+    for (size_t i = 0; i < n; i++)
+        dessus += forces[i] > bar;
+    return 2u * dessus <= n;
 }
 
 /* Le son direct, s'il précède de peu un écho plus fort que lui */
@@ -185,10 +213,16 @@ const char *ecoute_mot(ecoute_raison_t raison)
     return (unsigned)raison < sizeof mots / sizeof mots[0] ? mots[raison] : "?";
 }
 
-void ecoute_analyse(const int16_t *son, size_t n, unsigned min_ms, unsigned max_ms, const ecoute_mem_t *mem, ecoute_t *r)
+void ecoute_analyse(const int16_t *son, size_t n, unsigned min_ms, unsigned max_ms, unsigned bip_ms, const ecoute_mem_t *mem, ecoute_t *r)
 {
     memset(r, 0, sizeof *r);
     r->niv_poste = r->niv_enceinte = r->fond = -1200;
+    if (bip_ms < ECOUTE_BIP_MIN_MS)
+        bip_ms = ECOUTE_BIP_MIN_MS;
+    if (bip_ms > ECOUTE_BIP_MAX_MS)
+        bip_ms = ECOUTE_BIP_MAX_MS;
+    M16 = ECOUTE_FE * bip_ms / 1000u;
+    MT = (M16 + NT - 1u) / D + 1u;
     int crete = 0;
     for (size_t i = 0; i < n; i++) {
         int v = son[i] < 0 ? -son[i] : son[i];
@@ -208,13 +242,13 @@ void ecoute_analyse(const int16_t *son, size_t n, unsigned min_ms, unsigned max_
         r->raison = ECOUTE_POSTE;
         return;
     }
-    cplx *y = mem->prendre(nb * sizeof(cplx) + MT * sizeof(cplx) + M16 * sizeof(float) + NT * sizeof(float));
+    cplx *y = mem->prendre(nb * sizeof(cplx) + MT * sizeof(cplx) + M16 * sizeof(float) + NT * sizeof(float) + nb * sizeof(float));
     if (!y) {
         r->raison = ECOUTE_MEMOIRE;
         return;
     }
     cplx *h = y + nb, rot[16];
-    float *tmp = (float *)(h + MT), *fir = tmp + M16;
+    float *tmp = (float *)(h + MT), *fir = tmp + M16, *forces = fir + NT;   /* (une force par position fouillée) */
     for (uint32_t i = 0; i < 16; i++) {
         rot[i].re = cosf(2.0f * PI * F_MIL * (float)i / ECOUTE_FE);
         rot[i].im = -sinf(2.0f * PI * F_MIL * (float)i / ECOUTE_FE);
@@ -228,13 +262,14 @@ void ecoute_analyse(const int16_t *son, size_t n, unsigned min_ms, unsigned max_
     if (fin_p > POSTE_MAX_MS * FB / 1000u)
         fin_p = POSTE_MAX_MS * FB / 1000u;
     float eh = modele(h, tmp, F_BAS, F_HAUT, fir, rot), cp, ce;
-    float net_p = cherche(y, h, eh, 0, fin_p, &np, &cp);
+    float net_p = cherche(y, h, eh, 0, fin_p, &np, &cp, forces);
+    bool bip_p = trouve(net_p, cp, forces, fin_p);
     np = direct(y, h, 0, np, cp);
     float fp = affine(y, h, np, 0, fin);
     r->net_poste = (int16_t)lrintf(net_p * 1000.0f);
     r->niv_poste = dixiemes(force(y, h, np) / eh);
     r->ms_poste = (uint16_t)(np * 1000u / FB);
-    if (net_p < SEUIL) {
+    if (!bip_p) {
         r->raison = ECOUTE_POSTE;
         goto fin;
     }
@@ -260,12 +295,13 @@ void ecoute_analyse(const int16_t *son, size_t n, unsigned min_ms, unsigned max_
     if (calme >= 0)
         r->fond = dixiemes(sqrtf(2.0f * calme / (float)TRANCHE));
     eh = modele(h, tmp, F_HAUT, F_BAS, fir, rot);
-    float net_e = cherche(y, h, eh, de, a, &ne, &ce);
+    float net_e = cherche(y, h, eh, de, a, &ne, &ce, forces);
+    bool bip_e = trouve(net_e, ce, forces, a - de);
     ne = direct(y, h, de, ne, ce);
     float fe = affine(y, h, ne, de, fin);
     r->net_enceinte = (int16_t)lrintf(net_e * 1000.0f);
     r->niv_enceinte = dixiemes(force(y, h, ne) / eh);
-    if (net_e < SEUIL) {
+    if (!bip_e) {
         r->raison = ECOUTE_ENCEINTE;
         goto fin;
     }

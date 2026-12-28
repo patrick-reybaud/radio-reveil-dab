@@ -75,16 +75,18 @@ static volatile bool bips_ear;          /* essai à l'oreille : ceux du poste pa
 static int16_t bips_local[DMA_FRAMES] __attribute__((section(".sdram"), aligned(32)));    /* la mémoire interne est comptée */
 static int16_t bips_remote[DMA_FRAMES] __attribute__((section(".sdram"), aligned(32)));
 
-/* Bip éclair, pour la mesure par les micros du module (bt/duoctl.h). Position comptée en trames depuis la
- * coupure du programme ; FLASH_IDLE : rien en cours. Comme pour les bips, seule l'interruption écrit la
- * position, et une tâche dépose une demande. */
-#define FLASH_GAP (3 * DMA_FRAMES)      /* 30 ms entre la coupure du programme et le bip */
+/* Mesure par les micros du module (bt/duoctl.h) : un silence, demandé et levé par une tâche, et dedans des
+ * bips éclair, demandés un par un. Comme pour les bips, seule l'interruption écrit les positions.
+ * `flash_pos` : trames depuis le début du silence ; FLASH_IDLE : pas de silence. `flash_beep` : position dans
+ * le bip en cours, -1 sans bip. */
 #define FLASH_IDLE INT32_MAX
-static volatile int32_t flash_pos = FLASH_IDLE, flash_end;
-static volatile uint32_t flash_req, flash_seen, flash_len;
+#define FLASH_MAX (30 * (int32_t)BIPS_RATE)     /* trente secondes : un silence oublié se lève de lui-même */
+static volatile bool flash_mute;        /* le silence est demandé (tâche) */
+static volatile bool flash_expired;     /* il a duré trop longtemps : levé d'office, jusqu'à ce que la tâche le retire */
+static volatile int32_t flash_pos = FLASH_IDLE, flash_beep = -1;
+static volatile uint32_t flash_req, flash_seen;
 static int32_t flash_gate = 32768;      /* Q15 : le haut-parleur du poste, après son retard (interruption seule) */
-static volatile bool flash_armed;       /* un bip éclair se prépare : l'enceinte est tenue éveillée */
-static uint32_t hold_pos;               /* position du son grave qui la tient éveillée (interruption seule) */
+static uint32_t hold_pos;               /* position du son grave qui tient l'enceinte éveillée (interruption seule) */
 
 /* Des bips sont demandés ou en cours (depuis une tâche) */
 static bool bips_active(void)
@@ -94,7 +96,7 @@ static bool bips_active(void)
 }
 static bool flash_busy(void)
 {
-    return flash_req != flash_seen || flash_pos != FLASH_IDLE;
+    return (flash_mute && !flash_expired) || flash_req != flash_seen || flash_pos != FLASH_IDLE;
 }
 /* Ampli du haut-parleur (amp.c) : le son ne lui parvient que « porte » ouverte, en fondu */
 static volatile bool amp_open;
@@ -202,24 +204,31 @@ static void fill(int16_t *dst)
     }
     int32_t bp = bips_pos;
     bool bips = bp < bips_end, beep = bips && bp >= 0;
-    /* Bip éclair : le programme se tait de même, 30 ms avant le bip et jusqu'à la fin de l'écoute. Des bips de
-     * mesure demandés entre-temps passent devant. */
+    /* Mesure par les micros du module : le programme se tait de même tant que le silence est demandé, et un
+     * bip éclair part au bloc qui suit sa demande. Des bips de mesure demandés entre-temps passent devant. */
+    if (!flash_mute)
+        flash_expired = false;
+    bool flash = flash_mute && !flash_expired && !bips;
+    int32_t fp = flash_pos, fb = flash_beep;
+    if (bips)
+        fp = FLASH_IDLE;
+    else if (flash && fp == FLASH_IDLE)
+        fp = 0;                 /* le silence commence */
     uint32_t fq = flash_req;
     if (fq != flash_seen) {
         flash_seen = fq;
-        flash_end = (int32_t)flash_len;
-        flash_pos = flash_len ? 0 : FLASH_IDLE;
+        if (flash)
+            fb = 0;
     }
-    if (bips)
-        flash_pos = FLASH_IDLE;
-    int32_t fp = flash_pos;
-    bool flash = fp < flash_end, fbeep = flash && fp >= FLASH_GAP && fp < FLASH_GAP + (int32_t)BIPS_SWEEP;
+    if (!flash)
+        fb = -1;                /* silence levé (abandon) : le bip en cours s'arrête là */
+    bool fbeep = fb >= 0;
     if (bips || flash)
         gt = 0;
     if (beep)
         bips_render((uint32_t)bp, bips_local, bips_remote, DMA_FRAMES, bips_ear);
     else if (fbeep)
-        bips_flash((uint32_t)(fp - FLASH_GAP), bips_local, bips_remote, DMA_FRAMES);
+        bips_flash((uint32_t)fb, bips_local, bips_remote, DMA_FRAMES);
     /* rampe de gain sur la moitié de tampon (pas de clic) */
     int32_t step = (gt - g) / DMA_FRAMES;
     void (*fn)(const int16_t *, uint32_t) = tap_fn;
@@ -284,8 +293,8 @@ static void fill(int16_t *dst)
                 tap_buf[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
             }
         }
-        /* Bip éclair : son balayage, et le même son grave avant lui (dès que la mesure se prépare) et après */
-        if (!bips && (flash || flash_armed)) {
+        /* Mesure par les micros du module : le bip éclair, et le même son grave pendant tout le silence */
+        if (flash) {
             int32_t bg = bips_gain_remote;
             for (uint32_t i = 0; i < DMA_FRAMES; i++) {
                 int32_t b = (fbeep ? (bips_remote[i] * bg) >> 15 : 0) + bips_hold(hold_pos + i);
@@ -308,13 +317,12 @@ static void fill(int16_t *dst)
         beep_local(dst);
     if (bips)
         bips_pos = bp + (int32_t)DMA_FRAMES;
-    /* Bip éclair. Le retard du poste garde encore du programme d'avant la coupure : joué, il couvrirait le
-     * bip du poste, puis celui de l'enceinte, pour des micros enfermés avec le haut-parleur. Le poste est donc
-     * coupé à sa sortie, après le retard, tant que ce retard n'a pas fini de rendre ce programme-là ; ce qui
-     * en sort ensuite est le silence de la mesure, puis le programme repris, à l'heure de l'enceinte. */
-    uint32_t held = duo.delay > duo.want_delay ? duo.delay : duo.want_delay;
-    bool shut = fp != FLASH_IDLE && fp < (int32_t)held + 2 * DMA_FRAMES;
-    int32_t fg = flash_gate, fgt = shut ? 0 : 32768;
+    /* Silence de la mesure. Le retard du poste garde encore du programme d'avant : joué, il couvrirait les
+     * bips pour des micros enfermés avec le haut-parleur. Le poste est donc coupé à sa sortie, après le
+     * retard, pendant tout le silence. Silence levé, il rend ce que son retard garde : ce qui reste du
+     * programme d'avant si le silence a été plus court que lui, le silence, puis le programme repris, chaque
+     * chose à l'heure où l'enceinte la joue. */
+    int32_t fg = flash_gate, fgt = flash ? 0 : 32768;
     if (fg != 32768 || fgt != 32768) {
         int32_t fstep = (fgt - fg) / DMA_FRAMES;
         for (uint32_t i = 0; i < DMA_FRAMES; i++) {
@@ -326,10 +334,21 @@ static void fill(int16_t *dst)
     }
     if (fbeep)
         beep_local(dst);        /* au même échantillon que celui de l'enceinte à la recopie */
-    if (fp != FLASH_IDLE) {
-        fp += DMA_FRAMES;
-        flash_pos = fp >= flash_end && !shut ? FLASH_IDLE : fp;
+    if (fbeep) {
+        fb += DMA_FRAMES;
+        if (fb >= (int32_t)BIPS_FLASH)
+            fb = -1;
     }
+    flash_beep = fb;
+    if (flash) {
+        if (fp < FLASH_MAX)
+            fp += DMA_FRAMES;
+        else
+            flash_expired = true;
+    } else {
+        fp = FLASH_IDLE;
+    }
+    flash_pos = fp;
     /* Mixage du son de touche, à son propre niveau (celui de l'écoute, donné par audio_out_click :
      * il s'entend aussi radio en pause, en veille ou pendant un fondu). Après le retard : la touche
      * répond tout de suite sous le doigt. */
@@ -472,30 +491,36 @@ bool audio_out_bips(uint8_t cycles, int16_t local_tenths, int16_t remote_tenths,
     return true;
 }
 
-bool audio_out_flash(uint16_t listen_ms, int16_t local_tenths, int16_t remote_tenths)
+bool audio_out_flash_mute(bool on)
 {
-    uint32_t len = 0;
-    if (listen_ms) {
-        if (rate != BIPS_RATE || !running || bips_active())
-            return false;
-        audio_out_bips_level(local_tenths, remote_tenths);
-        len = (uint32_t)FLASH_GAP + ((uint32_t)listen_ms * (BIPS_RATE / 1000u) + DMA_FRAMES - 1u) / DMA_FRAMES * DMA_FRAMES;
-    }
+    if (on && (rate != BIPS_RATE || !running || bips_active()))
+        return false;
+    /* (un silence levé d'office au bout de trente secondes puis redemandé : il repart pour trente secondes) */
+    if (on)
+        flash_expired = false;
+    flash_mute = on;
+    return true;
+}
+
+bool audio_out_flash_fire(int16_t local_tenths, int16_t remote_tenths)
+{
+    if (!flash_mute || flash_expired || rate != BIPS_RATE || !running || bips_active())
+        return false;
+    audio_out_bips_level(local_tenths, remote_tenths);
     taskENTER_CRITICAL();
-    flash_len = len;
     flash_req++;
     taskEXIT_CRITICAL();
     return true;
 }
 
+bool audio_out_flash_muted(void)
+{
+    return flash_mute && !flash_expired && !bips_active();
+}
+
 bool audio_out_flash_busy(void)
 {
     return flash_busy();
-}
-
-void audio_out_flash_arm(bool on)
-{
-    flash_armed = on;
 }
 
 int16_t audio_out_local_level(void)
@@ -662,7 +687,7 @@ void audio_out_set_rate(uint32_t r)
     audio_out_duo(duo_mode, duo_ms);    /* le retard est en trames */
     if (rate != BIPS_RATE) {
         audio_out_bips(0, 0, 0, false); /* les bips sont faits pour 48 kHz */
-        audio_out_flash(0, 0, 0);
+        audio_out_flash_mute(false);
     }
     /* Codec coupé pour la veille : il prendra cette fréquence quand il sera rallumé. Le relancer ici
      * le laisserait « en marche » avec une PLL arrêtée par le Stop suivant. */

@@ -39,6 +39,8 @@ typedef struct {
     uint32_t min_level;   /* plus bas niveau du tampon (sortie comprise) depuis le début du flux */
     uint32_t max_gap_ms;  /* plus long intervalle entre deux arrivées de son, depuis le début du flux */
     uint32_t peer_max;    /* plus haut niveau du tampon du modem, depuis le début du flux */
+    uint32_t target_ms;   /* retard visé en ce moment : il s'allonge à chaque coupure (btaudio.c) */
+    uint32_t trimmed;     /* trames sautées pour y revenir après une rafale */
 } btaudio_stats_t;
 void btaudio_stats(btaudio_stats_t *st);
 

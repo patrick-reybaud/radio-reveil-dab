@@ -38,7 +38,8 @@ static double gauss(void)
 
 typedef struct {
     int dur_ms;                 /* durée de l'écoute */
-    double coupure_ms;          /* le programme se tait là ; les bips partent 30 ms après */
+    double coupure_ms;          /* le programme se tait là (négatif : avant le début de l'écoute) */
+    double bip_ms;              /* les bips partent là */
     double retard_ms;           /* de l'enceinte */
     double poste_db, enceinte_db;   /* crête de chaque bip au micro, dB sous la pleine échelle ; 99 : pas de bip */
     double programme_db;        /* programme du poste, dans la caisse, avant la coupure (efficace) */
@@ -49,7 +50,7 @@ typedef struct {
     int phase;                  /* décalage du micro, en échantillons à 48 kHz : 0 à 2 */
 } scene_t;
 
-static const scene_t BASE = {.dur_ms = 900, .coupure_ms = 80, .retard_ms = 337.4, .poste_db = -25, .enceinte_db = -45,
+static const scene_t BASE = {.dur_ms = 900, .coupure_ms = 80, .bip_ms = 110, .retard_ms = 337.4, .poste_db = -25, .enceinte_db = -45,
                              .programme_db = -20, .bruit_db = -72, .echo_ms = 3.1, .echo = 0.4, .ronfle_db = -99};
 
 #define POSTE_MS 0.3            /* le bip du poste met lui-même ce temps à atteindre le micro */
@@ -62,13 +63,16 @@ static double amp(double db)
 static double x48[MAXN + 4096];
 static int16_t mic[MAXN / 3 + 16];
 static int16_t sw_l[BIPS_SWEEP], sw_r[BIPS_SWEEP];
+/* Durée des bips de la scène et de l'analyse : 20 ms (radio 0.20.0, bip éclair) ou 80 ms (radios d'avant) */
+static unsigned bip_dur = BIPS_FLASH_MS;
+static int bip_n = BIPS_FLASH;
 
 /* Ajoute un balayage à l'instant `ms`, avec ses échos */
 static void pose(const int16_t *sw, double ms, double crete, const double (*echos)[2], int n_echos, int n, int passe_bas)
 {
     static double y[BIPS_SWEEP];
     double z1 = 0, z2 = 0, w = 2.0 * M_PI * passe_bas / FS, c = cos(w), al = sin(w) / 1.4142, a0 = 1 + al;
-    for (int i = 0; i < (int)BIPS_SWEEP; i++) {
+    for (int i = 0; i < bip_n; i++) {
         double v = sw[i] / (double)BIPS_PEAK;
         if (passe_bas) {
             double b0 = (1 - c) / 2 / a0, o = b0 * v + z1;
@@ -81,7 +85,7 @@ static void pose(const int16_t *sw, double ms, double crete, const double (*echo
     for (int e = -1; e < n_echos; e++) {
         double d = ms + (e < 0 ? 0 : echos[e][0]), g = crete * (e < 0 ? 1 : echos[e][1]);
         int at = (int)lrint(d * FS / 1000.0);
-        for (int i = 0; i < (int)BIPS_SWEEP; i++)
+        for (int i = 0; i < bip_n; i++)
             if (at + i >= 0 && at + i < n)
                 x48[at + i] += g * y[i];
     }
@@ -111,7 +115,7 @@ static size_t scene(const scene_t *s)
      * retard, avec un écho de la pièce */
     const double caisse[][2] = {{0.9, 0.55}, {2.1, -0.4}, {3.7, 0.3}, {6.0, -0.2}};
     const double piece[][2] = {{s->echo_ms, s->echo}, {s->echo_ms * 2.3, s->echo * 0.5}};
-    double tc = s->coupure_ms + 30;
+    double tc = s->bip_ms;
     if (s->poste_db < 90)
         pose(sw_l, tc + POSTE_MS, amp(s->poste_db), caisse, 4, n, 0);
     if (s->enceinte_db < 90)
@@ -154,7 +158,7 @@ static ecoute_t ecoute(const scene_t *s, unsigned min_ms, unsigned max_ms)
 {
     ecoute_t r;
     size_t n = scene(s);
-    ecoute_analyse(mic, n, min_ms, max_ms, &MEM, &r);
+    ecoute_analyse(mic, n, min_ms, max_ms, bip_dur, &MEM, &r);
     return r;
 }
 
@@ -181,12 +185,24 @@ static void wav(const char *path, const int16_t *pcm, uint32_t n)
     fclose(f);
 }
 
-int main(int argc, char **argv)
+/* Tous les essais, avec des bips de `ms` millisecondes. 20 : la mesure de la radio 0.20.0, où le programme
+ * s'est tu des deux côtés avant le début de l'écoute. 80 : celle des radios d'avant, que ce module doit encore
+ * servir, où le programme du poste se tait 30 ms avant les bips et celui de l'enceinte joue encore. */
+static void essais(unsigned ms, const char *dir)
 {
-    bips_init();
-    bips_flash(0, sw_l, sw_r, BIPS_SWEEP);
     ecoute_t r;
-    scene_t s;
+    scene_t s, base = BASE;
+    bip_dur = ms;
+    if (ms == BIPS_FLASH_MS) {
+        bip_n = BIPS_FLASH;
+        bips_flash(0, sw_l, sw_r, BIPS_FLASH);
+        base.coupure_ms = -2000;
+    } else {
+        bip_n = BIPS_SWEEP;
+        bips_render(0, sw_l, sw_r, BIPS_SWEEP, false);
+    }
+    printf("--- bips de %u ms\n", ms);
+#define BASE base
 
     /* 1. La scène ordinaire : le retard à 0,3 ms près, les forces à 2 dB près */
     s = BASE;
@@ -200,9 +216,9 @@ int main(int argc, char **argv)
     CHECK(r.net_poste > 400 && r.net_enceinte > 400);
     CHECK(abs(r.ms_poste - 110) <= 2);
     CHECK(r.fond < -600);
-    if (argc > 1) {
+    if (dir) {
         char path[512];
-        snprintf(path, sizeof path, "%s/ecoute.wav", argv[1]);
+        snprintf(path, sizeof path, "%s/ecoute_%u.wav", dir, ms);
         wav(path, mic, (uint32_t)(s.dur_ms * ECOUTE_FE / 1000));
     }
 
@@ -267,13 +283,22 @@ int main(int argc, char **argv)
     }
     printf("sans enceinte, 300 écoutes : %d faux retard(s), ressemblance la plus haute %d millièmes (seuil 300)\n", faux, pire_net);
     CHECK(faux == 0 && sans_poste == 0);
-    CHECK(pire_net < 230);
+    /* (bips de 80 ms : la ressemblance seule en décide, avec de la marge. Bips de 20 ms : le bruit seul la
+     * fait monter au-dessus du seuil, 128 fois sur ces 300 écoutes ; c'est le second critère, « sortir du
+     * lot », qui les écarte.) */
+    if (ms == 80)
+        CHECK(pire_net < 230);
+    else
+        CHECK(pire_net > 300);
 
-    /* 6. Programme très fort dans la caisse avant la coupure, bip du poste très faible : il se trouve, au bon endroit */
+    /* 6. Programme très fort dans la caisse avant la coupure, bip du poste très faible : il se trouve, au bon
+     * endroit. (Bips de 20 ms : le programme s'est tu bien avant, il ne reste que le bip faible.) */
     s = BASE;
     s.programme_db = -6;
     s.poste_db = -34;
-    s.coupure_ms = 140;
+    if (ms == 80)
+        s.coupure_ms = 140;
+    s.bip_ms = 170;
     r = ecoute(&s, 100, 600);
     printf("programme fort, bip du poste faible : %s, bip du poste à %u ms (net %d), retard %.1f ms, enceinte net %d\n", ecoute_mot(r.raison),
            r.ms_poste, r.net_poste, r.retard / 10.0, r.net_enceinte);
@@ -284,6 +309,20 @@ int main(int argc, char **argv)
     s.poste_db = -8;
     s.enceinte_db = -48;
     r = ecoute(&s, 100, 600);
+    CHECK(r.raison == ECOUTE_OK && faute(&r, &s) < 0.3);
+
+    /* 7 bis. L'enceinte à fond, 30 dB plus forte au micro qu'un bip du poste très bas (écoute à bas volume : il
+     * est retenu par le niveau du programme). Son bip tombe dans la zone où l'on cherche celui du poste. */
+    s = BASE;
+    s.poste_db = -42;
+    s.enceinte_db = -12;
+    r = ecoute(&s, 100, 600);
+    printf("enceinte 30 dB au-dessus du poste : %s, poste net %d, enceinte net %d, retard %.1f ms\n", ecoute_mot(r.raison), r.net_poste,
+           r.net_enceinte, r.retard / 10.0);
+    CHECK(r.raison == ECOUTE_OK && faute(&r, &s) < 0.3);
+    s.poste_db = -50;
+    s.enceinte_db = -6;
+    r = ecoute(&s, 100, 1000);
     CHECK(r.raison == ECOUTE_OK && faute(&r, &s) < 0.3);
 
     /* 8. Bip trop fort pour le micro : dit pour chacun, et le retard est quand même trouvé, juste */
@@ -301,7 +340,7 @@ int main(int argc, char **argv)
 
     /* 9. Micro muet ; micro qui n'entend aucun bip */
     memset(mic, 0, sizeof mic);
-    ecoute_analyse(mic, 14400, 100, 600, &MEM, &r);
+    ecoute_analyse(mic, 14400, 100, 600, bip_dur, &MEM, &r);
     CHECK(r.raison == ECOUTE_MUET);
     s = BASE;
     s.poste_db = s.enceinte_db = 99;
@@ -310,7 +349,7 @@ int main(int argc, char **argv)
     /* écoute trop courte pour tenir les deux bips */
     s = BASE;
     scene(&s);
-    ecoute_analyse(mic, 3000, 100, 600, &MEM, &r);
+    ecoute_analyse(mic, 3000, 100, 600, bip_dur, &MEM, &r);
     CHECK(r.raison == ECOUTE_POSTE);
 
     /* 10. Écho de la pièce plus fort que le son direct de l'enceinte : c'est le direct qui compte */
@@ -336,10 +375,17 @@ int main(int argc, char **argv)
     /* 13. Mémoire refusée : dit, sans rien d'autre ; et tout ce qui a été pris a été rendu */
     const ecoute_mem_t sans = {refuse, rendre};
     s = BASE;
-    ecoute_analyse(mic, scene(&s), 100, 600, &sans, &r);
+    ecoute_analyse(mic, scene(&s), 100, 600, bip_dur, &sans, &r);
     CHECK(r.raison == ECOUTE_MEMOIRE);
     CHECK(allocs == 0);
+#undef BASE
+}
 
+int main(int argc, char **argv)
+{
+    bips_init();
+    essais(BIPS_FLASH_MS, argc > 1 ? argv[1] : NULL);
+    essais(80, argc > 1 ? argv[1] : NULL);
     printf("%d vérification(s), %d échec(s)\n", checks, fails);
     return fails ? 1 : 0;
 }

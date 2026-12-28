@@ -40,6 +40,8 @@ static const char *TAG = "micro";
 static volatile bool busy;
 static struct {
     unsigned dur, min, max;
+    unsigned bip;               /* durée du balayage que la radio va jouer, en ms */
+    bool dit;                   /* elle l'a dite : « MIC PRET » la lui répète */
 } job;
 /* Dernière écoute : voie gauche puis voie droite, `rec_n` échantillons chacune ; en mémoire externe */
 static int16_t *rec;
@@ -107,7 +109,11 @@ static const char *enregistre(size_t n)
         }
         trous = 0;
         bt_speaker_gaps(&trou_s[0], &trou_l[0]);
-        if (!err)
+        /* (une radio d'avant la version 0.20.0 attend « MIC PRET » tout court ; les suivantes vérifient que
+         * le module cherchera bien le bip qu'elles jouent) */
+        if (!err && job.dit)
+            link_event("MIC PRET %u", job.bip);
+        else if (!err)
             link_event("MIC PRET");
         for (size_t at = 0; !err && at < n;) {
             size_t k = n - at < PAQUET ? n - at : PAQUET;
@@ -153,10 +159,10 @@ static void tache(void *arg)
         ecoute_t r, r2;
         int voie = voie_ok, autre = -1;
         int64_t t0 = esp_timer_get_time();
-        ecoute_analyse(rec + (voie ? MAX_N : 0), n, job.min, job.max, &MEM, &r);
+        ecoute_analyse(rec + (voie ? MAX_N : 0), n, job.min, job.max, job.bip, &MEM, &r);
         if (r.raison != ECOUTE_OK && r.raison != ECOUTE_MEMOIRE) {
             autre = !voie;
-            ecoute_analyse(rec + (autre ? MAX_N : 0), n, job.min, job.max, &MEM, &r2);
+            ecoute_analyse(rec + (autre ? MAX_N : 0), n, job.min, job.max, job.bip, &MEM, &r2);
             if (r2.raison == ECOUTE_OK || (r.raison == ECOUTE_MUET && r2.raison != ECOUTE_MUET) ||
                 (r.raison == ECOUTE_POSTE && r2.raison == ECOUTE_ENCEINTE)) {
                 ecoute_t t = r;
@@ -181,7 +187,7 @@ static void tache(void *arg)
         }
         /* deux lignes courtes : le journal coupe les lignes longues (« analys… », journal du 27/12/2026) */
         if (!annule) {
-            ESP_LOGI(TAG, "écoute %u ms, analyse %u ms, micro %s : %s%s, retard %s ms", job.dur, ms, voie ? "droit (entrée 2)" : "gauche (entrée 1)",
+            ESP_LOGI(TAG, "écoute %u ms, bip de %u ms, analyse %u ms, micro %s : %s%s, retard %s ms", job.dur, job.bip, ms, voie ? "droit (entrée 2)" : "gauche (entrée 1)",
                      ecoute_mot(r.raison), r.sature == 1 ? ", poste saturé" : r.sature == 2 ? ", enceinte saturée" : r.sature ? ", les deux saturés" : "",
                      dixiemes(a, sizeof a, (int)r.retard));
             ESP_LOGI(TAG, "  poste %s dB (net %d) à %u ms, enceinte %s dB (net %d), fond %s dB, crête %d dB", dixiemes(b, sizeof b, r.niv_poste),
@@ -200,14 +206,16 @@ static void tache(void *arg)
 
 bool micro_command(const char *cmd)
 {
-    unsigned dur, min, max;
+    unsigned dur, min, max, bip = ECOUTE_BIP_AVANT_MS;
     if (strncmp(cmd, "MIC ", 4))
         return false;
     if (!strcmp(cmd, "MIC ANNULE")) {
         annule = true;          /* (sans écoute en cours : effacé par la prochaine demande) */
         return true;
     }
-    if (sscanf(cmd, "MIC ECOUTE %u %u %u", &dur, &min, &max) != 3 || dur < DUREE_MIN_MS || dur > ECOUTE_MAX_MS || min > max || max > dur) {
+    int args = sscanf(cmd, "MIC ECOUTE %u %u %u %u", &dur, &min, &max, &bip);
+    if (args < 3 || dur < DUREE_MIN_MS || dur > ECOUTE_MAX_MS || min > max || max > dur || bip < ECOUTE_BIP_MIN_MS ||
+        bip > ECOUTE_BIP_MAX_MS) {
         link_event("MIC ERR ARG 0 0 0 0");
         return true;
     }
@@ -227,6 +235,8 @@ bool micro_command(const char *cmd)
     job.dur = dur;
     job.min = min;
     job.max = max;
+    job.bip = bip;
+    job.dit = args >= 4;
     /* Sur le cœur des tâches ordinaires, sous elles : la liaison avec la radio et le Bluetooth passent devant */
     if (xTaskCreatePinnedToCore(tache, "micro", PILE, NULL, 3, NULL, 1) != pdPASS) {
         busy = false;

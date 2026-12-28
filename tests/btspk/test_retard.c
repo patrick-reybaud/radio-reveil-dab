@@ -38,12 +38,19 @@ static int fails, checks;
 typedef enum {
     EV_NONE,
     EV_SUSPEND,     /* l'enceinte met le flux en pause : le module ne joue plus, et vide son anneau à la reprise */
-    EV_JAM,         /* liaison Bluetooth encombrée : le module ne peut plus rien envoyer, son anneau reste plein */
+    EV_JAM,         /* liaison Bluetooth encombrée : le module ne peut plus rien envoyer, son anneau reste plein ;
+                     * à la reprise il laisse tomber ce temps-là (ce que le vrai module ne fait pas : voir EV_CATCH) */
     EV_RADIO_GAP,   /* la sortie audio de la radio s'arrête (codec relancé) : plus rien n'arrive à la conversion */
     EV_LINK_BUSY,   /* la liaison radio–module porte autre chose (fichier) : la conversion n'est plus appelée */
     EV_LOSS,        /* enceinte perdue, puis revenue */
+    EV_CATCH,       /* liaison Bluetooth encombrée, comme sur le poste (bt.c, tx_timer_cb) : le module doit à
+                     * l'enceinte le temps du blocage, une demi-seconde au plus, et le lui envoie ensuite d'un
+                     * trait, à une fois et demie la vitesse. Radio 0.20.0 : le son resté chez la radio pendant
+                     * le blocage est ce qu'il vient chercher ; avant, elle le sautait, et le retard tombait
+                     * de la durée du blocage pendant des dizaines de secondes. */
 } ev_t;
-static const char *const ev_name[] = {"", "flux en pause", "Bluetooth encombré", "sortie audio arrêtée", "liaison prise", "enceinte perdue"};
+static const char *const ev_name[] = {"", "flux en pause", "Bluetooth encombré (temps laissé)", "sortie audio arrêtée", "liaison prise",
+                                      "enceinte perdue", "Bluetooth encombré puis rattrapé"};
 
 static TickType_t clock_ms;     /* le temps continue d'un essai à l'autre, comme sur le poste */
 #define STAMP 30000             /* le son porte son heure, modulo 30 s : on reconnaît du vieux son */
@@ -54,12 +61,16 @@ static void run(double mod_ppm, int minutes, ev_t ev, long ev_ms)
 {
     static int16_t blk[480 * 2], pkt[240 * 2];
     btspk_enable(true);
-    double fill = 0;
+    double fill = 0, debt = 0;
     long last_ex = -100, total = (long)minutes * 60000, ev_end = EV_AT + ev_ms;
     /* Délai accordé pour retrouver le retard : deux secondes. Sauf quand la sortie audio de la radio
      * ne s'arrête qu'un instant (moins que ses 100 ms d'avance) : rien n'est à sec, rien ne repart, et
      * c'est la correction qui refait l'avance perdue, à sa butée (0,3 %), en moins d'une minute. */
     long back_ms = ev == EV_RADIO_GAP && ev_ms < 100 ? 60000 : 2000;
+    /* (après un blocage rattrapé : deux secondes après la fin du rattrapage, qui dure lui-même un peu plus de
+     * deux fois le temps dû, une demi-seconde au plus) */
+    if (ev == EV_CATCH)
+        back_ms += (ev_ms < 500 ? ev_ms : 500) * 20 / 9;
     bool playing = false;
     double lat_min = 1e9, lat_max = -1e9, ppm_min = 1e9, ppm_max = -1e9, fill_min = 1e9, dry_after = 0;
     double jump_max = 0, last_ppm = 0, old_max = 0, lat_min2 = 1e9, lat_max2 = -1e9, ppm_off_max = 0;
@@ -87,8 +98,15 @@ static void run(double mod_ppm, int minutes, ev_t ev, long ev_ms)
         if (in_ev && ev == EV_LOSS)
             continue;
         /* le module joue, sauf flux en pause ou Bluetooth encombré */
-        if (playing && !(in_ev && (ev == EV_SUSPEND || ev == EV_JAM))) {
-            double use = 44.1 * (1 + mod_ppm * 1e-6);
+        if (playing && in_ev && ev == EV_CATCH) {
+            debt += 44.1 * (1 + mod_ppm * 1e-6);
+            if (debt > 22050)
+                debt = 22050;
+        }
+        if (playing && !(in_ev && (ev == EV_SUSPEND || ev == EV_JAM || ev == EV_CATCH))) {
+            double use = 44.1 * (1 + mod_ppm * 1e-6), more = debt < 0.45 * use ? debt : 0.45 * use;
+            use += more;
+            debt -= more;
             if (fill >= use) {
                 fill -= use;
             } else {
@@ -147,9 +165,9 @@ static void run(double mod_ppm, int minutes, ev_t ev, long ev_ms)
                "seconde à l'autre), module au plus bas %4.0f trames\n",
                mod_ppm, lat_min, lat_max, ppm_min, ppm_max, jump_max, fill_min);
     } else {
-        printf("  module %+5.0f ppm, %s %ld ms : %ld s après, retard de %5.1f à %5.1f ms, correction à %3.0f ppm près ; son le "
+        printf("  module %+5.0f ppm, %s %ld ms : %.1f s après, retard de %5.1f à %5.1f ms, correction à %3.0f ppm près ; son le "
                "plus vieux %3.0f ms\n",
-               mod_ppm, ev_name[ev], ev_ms, back_ms / 1000, lat_min2, lat_max2, ppm_off_max, old_max);
+               mod_ppm, ev_name[ev], ev_ms, back_ms / 1000.0, lat_min2, lat_max2, ppm_off_max, old_max);
     }
     /* Le retard tient : 100 ms chez la radio et 93 chez le module, à la dent de scie près des blocs de
      * 10 ms. C'est ce que l'utilisateur règle à l'oreille dans « Poste et enceinte ». */
@@ -159,13 +177,20 @@ static void run(double mod_ppm, int minutes, ev_t ev, long ev_ms)
     CHECK(jump_max < 40);
     /* l'enceinte a toujours son avance, et jamais de silence une fois partie */
     CHECK(fill_min > 3500 && dry_after == 0);
-    /* le son converti vient de la radio à l'instant : son avance, jamais plus */
-    CHECK(old_max < 260);
+    /* le son converti vient de la radio à l'instant : son avance, jamais plus. Sauf après un blocage de la
+     * liaison Bluetooth : le son resté chez la radio pendant ce temps part quand le module vient le chercher
+     * (EV_CATCH : il le joue à l'heure, l'enceinte l'attendait), ou pendant les 200 ms où la radio regarde
+     * s'il le prend (EV_JAM). Une demi-seconde au plus : au-delà il est jeté. */
+    CHECK(old_max < 260 + (ev == EV_CATCH || ev == EV_JAM ? (ev_ms < 550 ? ev_ms : 550) : 0));
     if (ev != EV_NONE) {
         /* après un événement : le retard est revenu, et la correction n'est pas partie en butée (un
          * écart de quelques millisecondes lui fait donner quelques centaines de ppm un instant : 0,05 %) */
-        CHECK(lat_min2 > 183 && lat_max2 < 201);
-        CHECK(ppm_off_max < 600);
+        /* (blocage rattrapé de plus d'une demi-seconde : la radio n'a gardé que la demi-seconde que le module
+         * peut devoir, comptée à un bloc de 10 ms près ; ces 5 ms au plus sont reprises par la correction en
+         * une minute, à moins de 0,1 % de la hauteur du son) */
+        bool long_catch = ev == EV_CATCH && ev_ms > 550;
+        CHECK(lat_min2 > (long_catch ? 178 : 183) && lat_max2 < 201);
+        CHECK(ppm_off_max < (long_catch ? 900 : 600));
     }
 }
 
@@ -178,6 +203,7 @@ int main(void)
     static const struct { ev_t ev; long ms; } evs[] = {
         {EV_SUSPEND, 30}, {EV_SUSPEND, 100}, {EV_SUSPEND, 180}, {EV_SUSPEND, 400}, {EV_SUSPEND, 3000}, {EV_SUSPEND, 60000},
         {EV_JAM, 150}, {EV_JAM, 400}, {EV_JAM, 2000},
+        {EV_CATCH, 80}, {EV_CATCH, 150}, {EV_CATCH, 400}, {EV_CATCH, 2000},
         {EV_RADIO_GAP, 60}, {EV_RADIO_GAP, 250}, {EV_RADIO_GAP, 2000},
         {EV_LINK_BUSY, 300}, {EV_LINK_BUSY, 20000},
         {EV_LOSS, 5000},

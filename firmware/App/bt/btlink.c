@@ -112,6 +112,7 @@ static struct {
     bool peer_spk;            /* le modem envoie le son à une enceinte */
     uint16_t spk_fill, spk_space; /* son en attente chez lui pour l'enceinte, place libre */
     uint8_t spk_sent;         /* trames mises dans notre paquet précédent */
+    uint8_t spk_inflight;     /* et dans celui d'avant, tant que le relevé du modem ne le compte pas (échange en cours) */
     TickType_t spk_at;        /* heure de ce relevé : il joue 44,1 trames par milliseconde depuis */
     TickType_t xfer_at;       /* fin de l'échange précédent */
     bool spk_short;           /* la radio n'avait pas tout le son demandé pour ce paquet */
@@ -482,6 +483,7 @@ static void link_failed(void)
 {
     jrnlink_lost();     /* le sort du dernier paquet ne sera pas connu */
     st.have_prev = false;
+    st.spk_inflight = 0;
     st.audio_hot = st.data_hot = st.phone_hot = false;
     if (++st.fails == LOST_AFTER && st.up) {
         LOGW("bt", "liaison perdue");
@@ -493,17 +495,100 @@ static void link_failed(void)
         set_roles(roles == MISO_ON_D12 ? MISO_ON_D3 : MISO_ON_D12);
 }
 
-/* Trames que le modem attend pour retrouver cette avance : son dernier relevé, qui ne compte pas ce
- * qu'on lui a mis dans le paquet d'alors, moins ce qu'il a joué depuis */
-static uint32_t spk_need(void)
+/* Trames que le modem attendra dans `soon_ms` pour retrouver cette avance : son dernier relevé, plus ce
+ * qu'on lui a mis depuis et que ce relevé ne compte pas (le paquet d'alors, et celui qui est en route
+ * pendant un échange), moins ce qu'il aura joué d'ici là */
+static uint32_t spk_need_in(uint32_t soon_ms)
 {
-    uint32_t have = (uint32_t)st.spk_fill + st.spk_sent;
+    uint32_t have = (uint32_t)st.spk_fill + st.spk_inflight + st.spk_sent;
     uint32_t ms = (uint32_t)(xTaskGetTickCount() - st.spk_at) * portTICK_PERIOD_MS;
     if (ms > 1000u)
         ms = 1000u;             /* relevé ancien (enceinte revenue après des jours) : tout est joué */
-    uint32_t played = ms * 441u / 10u;
+    uint32_t played = (ms + soon_ms) * 441u / 10u;
     have = have > played ? have - played : 0;
     return have < BTSPK_PEER_AHEAD ? BTSPK_PEER_AHEAD - have : 0;
+}
+
+/* … et maintenant, au moment de faire un paquet : plus rien n'est en route */
+static uint32_t spk_need(void)
+{
+    return spk_need_in(0);
+}
+
+/* Le son se convertit pendant que le paquet passe sur le bus.
+ *
+ * Un échange occupe le bus 2,6 ms, pendant lesquelles cette tâche ne faisait qu'attendre. Les deux
+ * conversions de fréquence, elles, se faisaient à la suite : celle du son de l'enceinte avant l'échange
+ * (48 → 44,1 kHz, btspk.c), celle du son du téléphone après (44,1 → 48 kHz, btaudio.c). Enceinte et
+ * téléphone ensemble, cœur à 200 MHz, un tour durait ainsi près de 6 ms pour 240 trames, soit moins de son
+ * par seconde qu'il ne s'en joue : le module manquait de son pour l'enceinte, celui du téléphone débordait
+ * chez lui, et tout ce qui ralentit le calcul (l'écran qui se redessine) empirait les coupures (poste du
+ * 28/12/2026). Les deux conversions se font maintenant pendant l'échange, sur deux tampons à part :
+ *   - le son du téléphone reçu par un paquet est mis de côté, et converti pendant l'échange suivant (ou
+ *     tout de suite, si la tâche s'apprête à attendre) ;
+ *   - le son de l'enceinte du paquet suivant est préparé pendant l'échange en cours : ce que le modem
+ *     demandera dans 3 ms. Le paquet le prend tel quel, et ne convertit sur place que ce qui manque.
+ * Un tour ne dure plus que le temps de l'échange : la liaison porte presque deux fois le son joué.
+ *
+ * Deux règles tiennent le son préparé à sa place dans le flux (relecture du 28/12/2026, sur un banc qui joint
+ * le vrai btlink.c au vrai btspk.c : tests/btveille, test_son) :
+ *   - on ne prépare que si le paquet en route portait du son. Quand le modem ne demande plus rien (liaison
+ *     Bluetooth bloquée, son suspendu pendant qu'un téléphone se relie), préparer quand même ferait croire à
+ *     la conversion qu'il demande toujours : elle ne repartirait pas comme au départ à la reprise, et le
+ *     retard vers l'enceinte restait jusqu'à 130 ms trop long pendant une minute ;
+ *   - ce qui est préparé est la suite exacte du flux : il attend le paquet qui le prendra, aussi longtemps
+ *     qu'il faut, et n'est jeté que si la conversion repart comme au départ (btspk_restarting), parce qu'il
+ *     date alors d'avant ce nouveau départ. Le jeter au bout de 20 ms, comme d'abord écrit, ôtait 3 ms de son
+ *     à chaque blocage. */
+#define STAGE_SOON_MS 3u        /* le paquet suivant part dans ce délai, au plus tôt */
+static int16_t phone_pend[BL_PCM_MAX_FRAMES * 2];
+static uint32_t pend_n, pend_rate;
+static int16_t spk_stage[BL_PCM_MAX_FRAMES * 2];
+static uint32_t stage_n;
+
+static void phone_flush(void)
+{
+    uint32_t n = pend_n;
+    if (!n)
+        return;
+    pend_n = 0;
+    btaudio_feed(phone_pend, n, pend_rate);
+}
+
+static bool spk_serving(void)
+{
+    return st.peer_spk && btctl_speaker_on() && !test.on && !fwupdate_active() && !sons_rx_active();
+}
+
+/* Pendant un échange, ou pendant la pause qui précède un paquet plein : le son de l'enceinte pour le paquet
+ * suivant, qui partira dans `soon_ms` au plus tôt */
+static void stage_fill(uint32_t soon_ms)
+{
+    if (!spk_serving() || !st.spk_sent)
+        return;                 /* (le modem ne demandait rien au dernier paquet : on ne devance pas sa demande) */
+    uint32_t need = spk_need_in(soon_ms), want = need > BL_PCM_MAX_FRAMES ? BL_PCM_MAX_FRAMES : need;
+    if (stage_n >= want)
+        return;
+    btspk_peer_need(need);      /* comme avant chaque demande de son (btspk.h) */
+    stage_n += btspk_produce(spk_stage + 2u * stage_n, want - stage_n);
+}
+
+/* Au moment de faire un paquet : `want` trames pour l'enceinte, celles qui sont prêtes d'abord. Rend leur
+ * nombre. Appelée aussi quand le modem ne demande rien : la conversion doit le savoir (btspk_produce). */
+static uint32_t stage_take(int16_t *dst, uint32_t want)
+{
+    if (stage_n && btspk_restarting())
+        stage_n = 0;            /* la conversion repart comme au départ : ce son-là date d'avant */
+    uint32_t n = stage_n < want ? stage_n : want;
+    if (n) {
+        memcpy(dst, spk_stage, n * 4u);
+        stage_n -= n;
+        if (stage_n)
+            memmove(spk_stage, spk_stage + 2u * n, stage_n * 4u);
+    }
+    if (n < want || !want)
+        n += btspk_produce(dst + 2u * n, want - n);
+    return n;
 }
 
 /* Le bus ne travaille que pour porter du son : un échange quand un paquet plein est dû, pas avant.
@@ -558,13 +643,14 @@ static bool exchange(void)
             want = st.spk_space > st.spk_sent ? st.spk_space - st.spk_sent : 0;
         h->flags = BL_FLAG_SPK;
         h->rate = BL_RATE_44100;
-        h->frames = (uint8_t)btspk_produce((int16_t *)(tx_buf + BL_PCM_OFFSET), want);
+        h->frames = (uint8_t)stage_take((int16_t *)(tx_buf + BL_PCM_OFFSET), want);
         st.spk_short = h->frames < want;
     }
     /* Morceau du journal demandé par la page du modem : dans un paquet dont la zone PCM est libre */
     log_last = !h->flags && st.up && jrnlink_fill(tx_buf + BL_PCM_OFFSET, h->seq);
     if (log_last)
         h->flags = BL_FLAG_LOG;
+    st.spk_inflight = st.spk_sent;     /* le relevé que cet échange rapporte ne le comptera pas encore */
     st.spk_sent = h->flags & BL_FLAG_SPK ? h->frames : 0;
     if (!(h->flags & BL_FLAG_SPK))
         st.spk_short = false;
@@ -583,7 +669,14 @@ static bool exchange(void)
     cs(true);
     delay_us(cs_setup_us);
     HAL_StatusTypeDef rc = HAL_SPI_TransmitReceive_DMA(&hspi, tx_buf, rx_buf, BL_PACKET_SIZE);
-    bool done = rc == HAL_OK && wait_flag(&xfer_done, &xfer_err, 100);
+    bool done = rc == HAL_OK;
+    if (done) {
+        /* Le paquet passe sur le bus : les conversions du son se font maintenant (ci-dessus). L'interruption
+         * de fin d'échange relève CS elle-même : rien ne presse si elles débordent. */
+        phone_flush();
+        stage_fill(STAGE_SOON_MS);
+        done = wait_flag(&xfer_done, &xfer_err, 100);
+    }
     if (!done) {
         HAL_SPI_Abort(&hspi);
         ready_rearm();
@@ -654,15 +747,21 @@ static bool exchange(void)
         jrnlink_rx(rx_buf + BL_PCM_OFFSET);
     /* Données du replay : listes et MP3 */
     st.data_hot = (r->flags & BL_FLAG_DATA) && replay_link_receive(rx_buf + BL_PCM_OFFSET);
-    /* Son du téléphone : la zone PCM du paquet (alignée sur 16 bits) */
-    if (r->frames && !(r->flags & (BL_FLAG_TEST | BL_FLAG_FILE)))
-        btaudio_feed((const int16_t *)(rx_buf + BL_PCM_OFFSET), r->frames, r->rate == BL_RATE_48000 ? 48000 : 44100);
+    /* Son du téléphone : la zone PCM du paquet, mise de côté. Sa conversion se fera pendant l'échange
+     * suivant, ou dès que la tâche s'apprête à attendre (phone_flush). */
+    if (r->frames && !(r->flags & (BL_FLAG_TEST | BL_FLAG_FILE))) {
+        phone_flush();          /* (rien n'attend d'ordinaire : l'échange qui finit l'a pris) */
+        memcpy(phone_pend, rx_buf + BL_PCM_OFFSET, r->frames * 4u);
+        pend_n = r->frames;
+        pend_rate = r->rate == BL_RATE_48000 ? 48000 : 44100;
+    }
     /* Le téléphone envoie le son par rafales : entre deux, le modem n'a rien. Pendant un flux on
      * continue d'échanger (toutes les 3 ms quand le paquet était vide) au lieu de retomber à la
      * cadence de repos, qui laissait le son s'accumuler 100 ms chez le modem. */
     /* Les deux sons circulent dans les mêmes paquets : celui du téléphone (zone PCM, `fill`) et,
      * enceinte reliée (BL_FLAG_SPK), la place libre chez le modem pour celui de l'enceinte. */
     st.peer_spk = (r->flags & BL_FLAG_SPK) != 0;
+    st.spk_inflight = 0;        /* le relevé de ce paquet compte l'avant-dernier des nôtres */
     if (!(r->flags & (BL_FLAG_TEST | BL_FLAG_FILE))) {
         if (st.peer_spk) {
             st.spk_space = r->space;
@@ -916,6 +1015,7 @@ static void link_task(void *arg)
             /* (une échéance à plus d'une période d'ici est une vieille échéance, d'avant un long
              * flux : on ne l'attend pas) */
             TickType_t left = next_poll - now;
+            phone_flush();
             if ((int32_t)left > 0 && left <= pdMS_TO_TICKS(POLL_MS) && !uxQueueMessagesWaiting(out_q)) {
                 ulTaskNotifyTake(pdTRUE, left);
                 continue;
@@ -935,9 +1035,13 @@ static void link_task(void *arg)
         } else {
             exchange();
         }
-        if (st.audio_hot && st.last_empty && !test.on)
+        /* (avant d'attendre : le son du téléphone mis de côté part vers la sortie audio) */
+        if (st.audio_hot && st.last_empty && !test.on) {
+            phone_flush();
             vTaskDelay(pdMS_TO_TICKS(3));
-        else if (st.audio_hot && st.spk_wait && !test.on) {
+        } else if (st.audio_hot && st.spk_wait && !test.on) {
+            phone_flush();
+            stage_fill(st.spk_wait);            /* le prochain échange attend qu'un paquet plein soit dû */
             /* Une commande à envoyer abrège l'attente. Le front de PRÊT du modem, qui réveille aussi
              * cette tâche, ne l'abrège pas : il est déjà noté dans ready_edge. */
             TickType_t until = xTaskGetTickCount() + pdMS_TO_TICKS(st.spk_wait);
@@ -1013,11 +1117,13 @@ void btlink_shell(const char *sub, const char *arg1, const char *rest)
                (unsigned long)st.peer_bad, (unsigned long)st.ready_timeouts, (unsigned long)st.xfer_errors);
         btaudio_stats_t a;
         btaudio_stats(&a);
-        printf("son : %s, flux %lu Hz, %lu trames reçues, tampon %lu, jetées %lu, coupures %lu\n"
+        printf("son : %s, flux %lu Hz, %lu trames reçues, tampon %lu, jetées %lu, coupures %lu, avance visée %lu ms, "
+               "sautées %lu\n"
                "      depuis le début du flux : niveau le plus bas %lu ms, plus long intervalle %lu ms, "
                "modem jusqu'à %lu trames\n",
                a.active ? "source Bluetooth" : "pas de flux", (unsigned long)a.rate, (unsigned long)a.in_frames,
-               (unsigned long)a.level, (unsigned long)a.dropped, (unsigned long)a.underruns,
+               (unsigned long)a.level, (unsigned long)a.dropped, (unsigned long)a.underruns, (unsigned long)a.target_ms,
+               (unsigned long)a.trimmed,
                (unsigned long)(a.min_level / 48u), (unsigned long)a.max_gap_ms, (unsigned long)a.peer_max);
         btctl_status_t c;
         btctl_get(&c);

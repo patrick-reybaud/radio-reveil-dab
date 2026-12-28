@@ -27,6 +27,12 @@ int bt_speaker_volume(void);
 
 /* Du son Bluetooth circule-t-il (enceinte ou téléphone) ? Le Wi-Fi lui cède alors la priorité. */
 bool bt_audio_active(void);
+/* Un téléphone relié est en lecture : son son occupe la radio du module (net.c lui donne alors la priorité
+ * sur le Wi-Fi) */
+bool bt_phone_playing(void);
+/* Le Wi-Fi est allumé ou éteint (net.c) : la radio du module, unique, est partagée avec lui, et le son de
+ * l'enceinte part à un débit moindre (bt.c, SPK_BITPOOL_SHARED) */
+void bt_radio_shared(bool wifi_on);
 
 /* Diagnostic : écrit dans les traces le son envoyé à l'enceinte depuis le dernier appel */
 void bt_stats_log(void);

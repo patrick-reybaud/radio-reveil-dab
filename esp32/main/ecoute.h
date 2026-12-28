@@ -3,7 +3,8 @@
  * Pour faire jouer le poste et une enceinte ensemble, la radio retarde son haut-parleur du temps que met
  * l'enceinte à jouer (firmware/App/audio/duo.h). Ce temps change à chaque connexion : il faut le mesurer.
  * La radio coupe le programme et joue au même échantillon un balayage de 80 ms dans chaque voie, montant
- * de 1000 à 5000 Hz dans le poste, descendant dans l'enceinte (bips.h, « bip éclair »). Les micros de la
+ * de 1000 à 5000 Hz dans le poste, descendant dans l'enceinte (bips.h, « bip éclair » ; 20 ms depuis la radio
+ * 0.20.0, au milieu d'un silence, celui de l'enceinte à son plein niveau). Les micros de la
  * carte, enfermés dans le poste, entendent celui du poste aussitôt, celui de l'enceinte après son retard :
  * l'écart entre les deux arrivées est le retard à donner au poste, tel quel.
  *
@@ -25,6 +26,9 @@
 #define ECOUTE_FE 16000u        /* échantillons par seconde */
 #define ECOUTE_MAX_MS 1500u     /* la plus longue écoute */
 #define ECOUTE_ECART_MIN_MS 100u /* l'enceinte ne peut pas jouer moins de 100 ms après le poste */
+#define ECOUTE_BIP_MIN_MS 10u   /* durées de balayage admises */
+#define ECOUTE_BIP_MAX_MS 80u
+#define ECOUTE_BIP_AVANT_MS 80u /* celle des radios d'avant la version 0.20.0, qui ne la disent pas */
 
 typedef enum {
     ECOUTE_OK = 0,
@@ -47,7 +51,7 @@ typedef struct {
                                          * corrélation) : c'est pour baisser les bips la fois suivante. */
 } ecoute_t;
 
-/* Mémoire de travail : n / 2 + 1700 nombres de 4 octets environ (60 Ko au plus), pris d'un bloc et rendus à
+/* Mémoire de travail : 3 n / 4 + 1700 nombres de 4 octets au plus (80 Ko), pris d'un bloc et rendus à
  * la fin. Calcul : de l'ordre de 0,1 s par écoute sur le module. */
 typedef struct {
     void *(*prendre)(size_t octets);
@@ -55,8 +59,10 @@ typedef struct {
 } ecoute_mem_t;
 
 /* `son` : `n` échantillons à ECOUTE_FE. Le bip de l'enceinte est cherché de `min_ms` à `max_ms` après
- * celui du poste (jamais avant ECOUTE_ECART_MIN_MS). Le résultat est toujours rempli. */
-void ecoute_analyse(const int16_t *son, size_t n, unsigned min_ms, unsigned max_ms, const ecoute_mem_t *mem, ecoute_t *r);
+ * celui du poste (jamais avant ECOUTE_ECART_MIN_MS) ; `bip_ms` : durée des balayages joués par la radio.
+ * Le résultat est toujours rempli. */
+void ecoute_analyse(const int16_t *son, size_t n, unsigned min_ms, unsigned max_ms, unsigned bip_ms, const ecoute_mem_t *mem,
+                    ecoute_t *r);
 
 /* Le mot de la raison, tel qu'il part vers la radio (« MIC ERR ENCEINTE ») */
 const char *ecoute_mot(ecoute_raison_t raison);

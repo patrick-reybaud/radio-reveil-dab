@@ -6,6 +6,7 @@
 
 #include "FreeRTOS.h"
 #include "audio_out.h"
+#include "bips.h"
 #include "btlink.h"
 #include "duo.h"
 #include "log.h"
@@ -17,20 +18,18 @@
 #define SAVE_MS 2000u           /* les profils s'écrivent deux secondes après le dernier changement */
 
 /* Mesure par les micros du module (duoctl.h) */
-#define MIC_AMP_MS 8000u        /* ampli du poste tenu allumé le temps de la mesure, quel que soit le volume */
+#define MIC_AMP_MS 8000u        /* ampli du poste tenu allumé le temps d'un essai, quel que soit le volume */
 #define MIC_AMP_WAIT_MS 1500u   /* il met 0,3 s à démarrer */
-#define MIC_PRET_MS 2000u       /* le module réveille son codec (0,3 s) puis dit « MIC PRET » */
+#define MIC_PRET_MS 2000u       /* le module réveille son codec (0,5 s) puis dit « MIC PRET » */
+#define MIC_WAKE_MS 450u        /* et jamais en moins de temps que cela */
 #define MIC_RESULT_MS 4000u     /* après l'écoute : son analyse */
-#define MIC_PAUSE_MS 1500u      /* entre deux essais : le programme reprend */
-#define MIC_LEAD_MS 250u        /* de « MIC PRET » au bip : la liaison, un tour de boucle, 30 ms de coupure */
-#define MIC_GAP_MS 30u
-#define MIC_TAIL_MS 140u        /* écoute : après l'arrivée la plus tardive du bip de l'enceinte, ses 80 ms et une marge */
-/* Coupure du programme. Il ne revient dans chacun qu'après son retard : dans l'enceinte après le sien, dans le
- * poste après celui qu'on lui donne. Il suffit donc de couper le temps que le bip de l'enceinte passe, au-delà
- * de ce retard-là : ses 80 ms, une marge, et ce qu'elle peut avoir de plus que le poste. Pour une enceinte
- * connue, un tiers de seconde. */
-#define MIC_CUT_MS 140u
-#define MIC_CUT_MIN_MS 200u
+#define MIC_PAUSE_MS 300u       /* entre deux essais, dans le même silence : le module finit le sien */
+#define MIC_LEAD_MS 250u        /* de « MIC PRET » au bip : la liaison, un tour de boucle */
+#define MIC_TAIL_MS 140u        /* écoute : après l'arrivée la plus tardive du bip de l'enceinte, ses 20 ms et une marge */
+/* Silence avant le bip. Le programme coupé, l'enceinte joue encore ce qui était parti vers elle : son retard.
+ * Le bip ne part qu'une fois ce temps passé, plus cette marge de vrai silence : les micros entendent alors
+ * chaque bip seul, celui du poste puis celui de l'enceinte. */
+#define MIC_QUIET_MS 150u
 #define MIC_MIN_MS 100u         /* l'enceinte ne peut pas jouer plus tôt que cela après le poste */
 #define MIC_BEFORE_MS 120u      /* écoute courte : de 120 ms avant le retard connu */
 #define MIC_AFTER_MS 180u       /* à 180 ms après */
@@ -38,12 +37,24 @@
 #define MIC_LOCAL_MIN (-600)
 #define MIC_LOCAL_MAX (-120)
 #define MIC_REMOTE_MIN (-500)
-#define MIC_OVER_PROGRAM 60     /* chaque bip : 6 dB au plus au-dessus du gain où son côté joue le programme */
+#define MIC_OVER_PROGRAM 60     /* bip du poste : 6 dB au plus au-dessus du gain où il joue le programme */
 #define MIC_LOWER_LOUD 120      /* bip trop fort pour les micros : 12 dB de moins la fois suivante */
 #define MIC_NET_FOUND 300       /* ressemblance d'un bip trouvé, en millièmes (esp32/main/ecoute.c) */
-#define MIC_NET_LOW 550         /* en dessous, le bip de l'enceinte est monté pour la fois suivante */
-#define MIC_NET_HIGH 800        /* au-dessus, et 25 dB au-dessus du bruit de fond, il est baissé */
 #define MIC_KEEP_STEP 4         /* un niveau n'est réécrit que s'il a bougé de 2 dB (pas de 0,5 dB) */
+/* Mesure refaite à la demande du module (« MIC REFAIRE » : le son vers l'enceinte a été interrompu) : cinq
+ * secondes après la dernière interruption, et jamais moins de deux minutes après la mesure précédente.
+ * Une liaison qui coupe sans cesse ne doit pas faire taire le poste toutes les deux minutes : chaque mesure
+ * refaite double cet espacement (2, 4, 8 minutes… une demi-heure au plus), et une mesure d'office manquée
+ * (enceinte dans une autre pièce : jamais entendue) arrête les suivantes. La connexion suivante de
+ * l'enceinte, ou un réglage réussi à l'écran, remet tout à zéro. (Relecture du 28/12/2026 : une heure
+ * d'écoute, une interruption toutes les 30 s, enceinte jamais entendue : 29 silences et 58 bips à fond.) */
+#define MIC_REDO_SETTLE_MS 5000u
+#define MIC_REDO_EVERY_MS 120000u
+#define MIC_REDO_MAX_MS 1920000u
+/* Mesure d'office coupée par le poste lui-même (pause, sourdine, station qui change, réveil, veille) : ce n'est
+ * pas l'enceinte qui a manqué. Elle reprend quand le poste le peut de nouveau, deux fois au plus : avec un
+ * silence de quelques secondes, on touche volontiers quelque chose à ce moment-là. */
+#define MIC_RESUMES 2
 enum { M_IDLE, M_AMP, M_ASK, M_FLASH, M_PAUSE };
 
 /* État écrit par la tâche de liaison (enceinte, messages du module) et par l'interface (réglages à
@@ -79,8 +90,14 @@ static struct {
     bool m_asked;               /* demandée à l'écran : jusqu'à deux mesures d'accord */
     bool m_cancel;              /* abandon demandé à l'écran */
     bool m_wide;                /* écoute longue */
-    bool m_capped;              /* le bip de l'enceinte a été retenu par le niveau du programme */
-    bool m_capped_local;        /* et celui du poste */
+    bool m_capped_local;        /* le bip du poste a été retenu par le niveau du programme */
+    bool m_muted;               /* le silence de la mesure est en place (audio_out_flash_mute) */
+    bool m_redo;                /* la mesure en attente est demandée par le module (« MIC REFAIRE ») */
+    bool m_again;               /* il l'a redemandée pendant une mesure : à refaire après elle */
+    bool m_done;                /* une mesure a fini depuis le démarrage : m_done_t vaut */
+    bool m_auto_off;            /* une mesure d'office a manqué : plus aucune jusqu'à la prochaine connexion */
+    uint8_t m_resumes;          /* reprises d'une mesure d'office coupée par le poste (MIC_RESUMES au plus) */
+    uint32_t m_redo_every;      /* espacement des mesures refaites à la demande du module */
     bool m_moved;               /* réglage guidé : une mesure pas encore confirmée a été appliquée */
     uint16_t m_before;          /* et le retard d'avant, à remettre si le réglage n'aboutit pas */
     bool m_unsupported;         /* ce module ne connaît pas « MIC » */
@@ -89,15 +106,18 @@ static struct {
     uint8_t m_tries;
     uint8_t bip;                /* niveau du bip gardé dans le profil de l'enceinte (SPKPROF_BIP) */
     uint16_t m_prev;            /* mesure précédente, pour l'accord */
-    uint16_t m_listen;          /* coupure du programme après le bip */
+    uint16_t m_max;             /* retard le plus long attendu à l'essai en cours */
     uint16_t m_rec;             /* durée de l'écoute demandée au module */
     int16_t m_local, m_remote;  /* niveaux des prochains bips */
     int16_t m_used_local, m_used_remote;    /* et ceux du bip en cours */
     uint32_t m_t;               /* entrée dans l'état */
     uint32_t m_can_t;           /* depuis quand le poste peut mesurer */
+    uint32_t m_mute_t;          /* début du silence */
+    uint32_t m_redo_t;          /* dernier « MIC REFAIRE » */
+    uint32_t m_done_t;          /* fin de la dernière mesure */
     uint8_t mic, mic_why, mic_try;          /* pour l'écran */
     uint16_t mic_ms;
-} d = {.out_mode = -1};
+} d = {.out_mode = -1, .m_redo_every = MIC_REDO_EVERY_MS};
 
 /* Niveau d'un bip et sa forme gardée : pas de 0,5 dB, 0 pour « jamais réglé » */
 static uint8_t level_code(int16_t tenths)
@@ -129,8 +149,10 @@ static void load(bool use)
     d.vol_local = p ? p->vol_local : d.has_addr ? DUOCTL_LOCAL_DEFAULT : 0;
     d.vol_remote = p ? p->vol_remote : 0;
     d.measured = p && SPKPROF_MEASURED(p);
+    /* (le profil garde le niveau du bip de l'enceinte : il sert à savoir qu'elle a déjà été mesurée. Le bip,
+     * lui, repart à fond à chaque connexion ; il n'est baissé que s'il sature les micros.) */
     d.bip = p ? SPKPROF_BIP(p) : 0;
-    d.m_remote = code_level(d.bip, DUOCTL_MIC_REMOTE);
+    d.m_remote = DUOCTL_MIC_REMOTE;
     if (spkprof_dirty())
         d.changed_ms = platform_millis();
     d.seq++;
@@ -328,12 +350,9 @@ static duoctl_why_t mic_cannot(void)
            : DUOCTL_WHY_NONE;
 }
 
-/* Fin de la mesure, quelle qu'elle soit. Manquée ou abandonnée pendant le bip : le programme reprend aussitôt
- * (réussie, il reprend de lui-même à la fin de l'écoute). */
+/* Fin de la mesure, quelle qu'elle soit : le silence est levé, le programme reprend */
 static void mic_end(duoctl_mic_t result, duoctl_why_t why)
 {
-    if (d.m_state == M_FLASH && result != DUOCTL_MIC_OK)
-        audio_out_flash(0, 0, 0);
     /* Le module écoute encore, ou va analyser une écoute sans bip : qu'il n'en tire rien (il changerait
      * d'entrées pour rien, micro.h). Perdu si la file est pleine : sans gravité. */
     if ((d.m_state == M_ASK || d.m_state == M_FLASH) && !d.m_heard)
@@ -347,10 +366,32 @@ static void mic_end(duoctl_mic_t result, duoctl_why_t why)
         LOG("bt", "synchro par les micros du module : retard remis à %u ms", (unsigned)d.m_before);
     }
     d.m_moved = false;
-    audio_out_flash_arm(false);
+    audio_out_flash_mute(false);
+    d.m_muted = false;
+    d.m_done = true;
+    d.m_done_t = platform_millis();
     LOCK();
+    bool asked = d.m_asked, redo = d.m_redo;
+    if (result != DUOCTL_MIC_NONE)
+        d.m_resumes = 0;        /* menée à son terme : le compte des reprises repart */
     d.m_state = M_IDLE;
-    d.m_pending = d.m_asked = d.m_cancel = false;
+    d.m_pending = d.m_asked = d.m_cancel = d.m_redo = false;
+    if (result == DUOCTL_MIC_FAILED && !asked) {
+        d.m_auto_off = true;    /* d'office et manquée : on n'insiste pas */
+    } else if (result == DUOCTL_MIC_OK) {
+        if (asked)
+            d.m_auto_off = false;
+        else if (redo && d.m_redo_every < MIC_REDO_MAX_MS)
+            d.m_redo_every *= 2u;
+    }
+    /* Le module a signalé une interruption du son pendant cette mesure : elle ne vaut peut-être déjà plus */
+    if (d.m_again && d.spk && !d.m_auto_off && !(settings_get()->spk_mic & 0x80u)) {
+        d.m_pending = d.m_redo = d.m_wide = true;
+        d.m_tries = 0;
+        d.m_have_prev = false;
+        d.m_redo_t = d.m_done_t;
+    }
+    d.m_again = false;
     d.mic = (uint8_t)result;
     d.mic_why = (uint8_t)why;
     d.seq++;
@@ -364,11 +405,28 @@ static void mic_fail(duoctl_why_t why, const char *what)
     mic_end(DUOCTL_MIC_FAILED, why);
 }
 
-/* Un essai commence : l'ampli du poste allumé quel que soit le volume, l'enceinte tenue éveillée */
+/* Un essai commence : l'ampli du poste allumé quel que soit le volume, et le silence, s'il n'est pas déjà en
+ * place (les essais d'une même mesure se suivent sans que le programme revienne). L'enceinte y est tenue
+ * éveillée par un son grave (audio_out.h). */
 static void mic_begin(uint32_t now)
 {
     audio_out_amp_need(MIC_AMP_MS);
-    audio_out_flash_arm(true);
+    /* (la sortie audio a pu lever le silence d'elle-même entre deux essais : au bout de trente secondes, ou
+     * parce que la fréquence du son a changé ; il est alors redemandé, et son attente repart) */
+    if (!d.m_muted || !audio_out_flash_muted()) {
+        if (!audio_out_flash_mute(true)) {
+            d.m_tries++;
+            mic_fail(DUOCTL_WHY_SOUND, "la station écoutée n'est pas à 48 kHz");
+            return;
+        }
+        d.m_muted = true;
+        d.m_mute_t = now;
+    }
+    /* où attendre le bip de l'enceinte après celui du poste */
+    unsigned expect = d.m_have_prev ? d.m_prev : d.delay_ms, max = DUO_DELAY_MAX_MS;
+    if (!d.m_wide)
+        max = expect + MIC_AFTER_MS > DUO_DELAY_MAX_MS ? DUO_DELAY_MAX_MS : expect + MIC_AFTER_MS;
+    d.m_max = (uint16_t)max;
     LOCK();
     d.m_state = M_AMP;
     d.m_t = now;
@@ -378,38 +436,40 @@ static void mic_begin(uint32_t now)
     UNLOCK();
 }
 
+/* Le silence a-t-il assez duré pour demander l'écoute ? Le module répond « MIC PRET » MIC_WAKE_MS plus tard
+ * au plus tôt, et le bip part à ce moment-là : l'enceinte doit alors avoir fini de jouer le programme d'avant
+ * (son retard, le plus long attendu), et s'être tue MIC_QUIET_MS. */
+static bool mic_quiet(uint32_t now)
+{
+    uint32_t need = (uint32_t)d.m_max + MIC_QUIET_MS;
+    return now - d.m_mute_t + MIC_WAKE_MS >= need;
+}
+
 /* Demande l'écoute au module ; le bip part à son « MIC PRET » */
 static void mic_ask(uint32_t now)
 {
-    char m[40];
-    unsigned expect = d.m_have_prev ? d.m_prev : d.delay_ms, min = MIC_MIN_MS, max = DUO_DELAY_MAX_MS;
-    if (!d.m_wide) {
+    char m[44];
+    unsigned expect = d.m_have_prev ? d.m_prev : d.delay_ms, min = MIC_MIN_MS, max = d.m_max;
+    if (!d.m_wide)
         min = expect > MIC_BEFORE_MS + MIC_MIN_MS ? expect - MIC_BEFORE_MS : MIC_MIN_MS;
-        max = expect + MIC_AFTER_MS > DUO_DELAY_MAX_MS ? DUO_DELAY_MAX_MS : expect + MIC_AFTER_MS;
-    }
-    unsigned cut = (max > d.delay_ms ? max - d.delay_ms : 0u) + MIC_CUT_MS;
-    d.m_listen = (uint16_t)(cut < MIC_CUT_MIN_MS ? MIC_CUT_MIN_MS : cut);
-    d.m_rec = (uint16_t)(MIC_LEAD_MS + MIC_GAP_MS + max + MIC_TAIL_MS + 20u);
-    snprintf(m, sizeof m, "MIC ECOUTE %u %u %u", (unsigned)d.m_rec, min, max);
+    d.m_rec = (uint16_t)(MIC_LEAD_MS + max + BIPS_FLASH_MS + MIC_TAIL_MS);
+    snprintf(m, sizeof m, "MIC ECOUTE %u %u %u %u", (unsigned)d.m_rec, min, max, (unsigned)BIPS_FLASH_MS);
     if (!btlink_send(m))
         return;                 /* file de la liaison pleine : au tour suivant */
     d.m_state = M_ASK;
     d.m_heard = false;
     d.m_t = now;
-    LOG("bt", "synchro par les micros du module : essai %u, bip de l'enceinte attendu de %u à %u ms après celui du poste",
-        (unsigned)d.m_tries + 1u, min, max);
+    LOG("bt", "synchro par les micros du module : essai %u, silence depuis %lu ms, bip de l'enceinte attendu de %u à %u ms "
+        "après celui du poste", (unsigned)d.m_tries + 1u, (unsigned long)(now - d.m_mute_t), min, max);
 }
 
-/* « MIC PRET » : le module enregistre. Le bip part, chaque côté à son niveau. */
+/* « MIC PRET » : le module enregistre. Le bip part : celui de l'enceinte à fond, celui du poste à son niveau. */
 static void mic_fire(void)
 {
-    /* jamais beaucoup plus fort que le programme : la nuit, à bas volume, un bip réglé de jour réveillerait */
-    int cap = audio_out_tap_level() + MIC_OVER_PROGRAM, r = d.m_remote, l = d.m_local;
-    if (cap > cap_remote())
-        cap = cap_remote();
-    d.m_capped = r > cap;
-    if (r > cap)
-        r = cap;
+    /* Le bip de l'enceinte : son plein niveau, où que soit le volume d'écoute (le module a déjà mis son volume
+     * propre au maximum, bt.c). Il n'est plus bas que s'il a saturé les micros à l'essai d'avant. Celui du
+     * poste, que les micros entendent de tout près : jamais beaucoup plus fort que le programme. */
+    int r = d.m_remote, l = d.m_local;
     if (r < -900)
         r = -900;
     int capl = audio_out_local_level() + MIC_OVER_PROGRAM;
@@ -422,17 +482,15 @@ static void mic_fire(void)
         l = -900;
     d.m_used_local = (int16_t)l;
     d.m_used_remote = (int16_t)r;
-    if (!audio_out_flash(d.m_listen, (int16_t)l, (int16_t)r)) {
+    if (!audio_out_flash_fire((int16_t)l, (int16_t)r)) {
         d.m_tries++;
-        mic_fail(DUOCTL_WHY_SOUND, "la station écoutée n'est pas à 48 kHz");     /* (en M_ASK : « MIC ANNULE » part) */
+        mic_fail(DUOCTL_WHY_SOUND, "la sortie audio a refusé le bip");      /* (en M_ASK : « MIC ANNULE » part) */
         return;
     }
     d.m_state = M_FLASH;
     d.m_t = platform_millis();
 }
 
-/* Niveaux des bips de la fois suivante, d'après ce que le module a entendu de ceux-ci. `remote` : le bip
- * de l'enceinte a été trouvé. Les niveaux qui ont assez bougé sont gardés. */
 static int16_t clamp_local(int l)
 {
     return (int16_t)(l > MIC_LOCAL_MAX ? MIC_LOCAL_MAX : l < MIC_LOCAL_MIN ? MIC_LOCAL_MIN : l);
@@ -443,32 +501,23 @@ static int16_t clamp_remote(int r)
     return (int16_t)(r > 0 ? 0 : r < MIC_REMOTE_MIN ? MIC_REMOTE_MIN : r);
 }
 
-/* Niveaux des bips de la fois suivante, d'après ce que le module a entendu de ceux-ci. `remote` : le bip de
- * l'enceinte a été trouvé. `loud` : bip trop fort pour les micros, 1 le poste, 2 l'enceinte. Un bip retenu par
- * le volume d'écoute n'est jamais monté : il ne jouerait pas plus fort. */
-static void mic_levels(int lvl_local, int net_local, bool remote, int lvl_remote, int net_remote, int noise, unsigned loud)
+/* Niveaux des bips de la fois suivante, d'après ce que le module a entendu de ceux-ci. `loud` : bip trop fort
+ * pour les micros, 1 le poste, 2 l'enceinte. Celui du poste se règle pour arriver à -30 dB aux micros ; retenu
+ * par le volume d'écoute, il n'est jamais monté : il ne jouerait pas plus fort. Celui de l'enceinte reste à
+ * fond, sauf s'il sature. */
+static void mic_levels(int lvl_local, int net_local, unsigned loud)
 {
     if (loud & 1u) {
         d.m_local = clamp_local(d.m_used_local - MIC_LOWER_LOUD);
     } else if (net_local >= MIC_NET_FOUND) {
         int dl = (MIC_LOCAL_TARGET - lvl_local) / 2;
         dl = dl > 60 ? 60 : dl < -60 ? -60 : dl;
-        if (net_local < 500 && lvl_local < MIC_LOCAL_TARGET && dl < 30)
-            dl = 30;            /* peu net et faible : le programme de l'enceinte, qui joue encore, le couvre presque */
         if (d.m_capped_local && dl > 0)
             dl = 0;
         d.m_local = clamp_local((d.m_capped_local ? d.m_used_local : d.m_local) + dl);
     }
-    if (loud & 2u) {
+    if (loud & 2u)
         d.m_remote = clamp_remote(d.m_used_remote - MIC_LOWER_LOUD);
-    } else if (remote) {
-        int r = d.m_remote;
-        if (net_remote < MIC_NET_LOW && !d.m_capped)
-            r += 40;
-        else if (net_remote > MIC_NET_HIGH && lvl_remote - noise > 250)
-            r = (d.m_capped ? d.m_used_remote : r) - 30;
-        d.m_remote = clamp_remote(r);
-    }
 }
 
 static void mic_levels_keep(void)
@@ -506,15 +555,27 @@ static void mic_again(duoctl_why_t why, const char *what, bool retry)
     }
     LOG("bt", "synchro par les micros du module : essai %u manqué, %s ; prochains bips à %d et %d dixièmes de dB",
         (unsigned)d.m_tries, what, d.m_local, d.m_remote);
-    d.m_wide = true;
+    d.m_wide = true;            /* dans le même silence : le programme ne revient pas entre deux essais */
     d.m_state = M_PAUSE;
     d.m_t = platform_millis();
+}
+
+/* Le retard trouvé part tout de suite vers la sortie audio, pendant que tout se tait encore : le changer
+ * une fois le programme revenu s'entendrait dans le poste */
+static void mic_apply_delay(void)
+{
+    uint8_t set = settings_get()->spk_duo;
+    duo_mode_t mode = d.spk && set < DUO_MODES ? (duo_mode_t)set : DUO_OFF;
+    audio_out_duo(mode, d.delay_ms);
+    d.out_mode = (int8_t)mode;
+    d.out_delay = d.delay_ms;
 }
 
 static void mic_ok(long tenths, int lvl_local, int lvl_remote, int net_local, int net_remote, int noise, unsigned loud)
 {
     unsigned ms = (unsigned)((tenths + 5) / 10);
-    mic_levels(lvl_local, net_local, true, lvl_remote, net_remote, noise, loud);
+    (void)lvl_remote, (void)net_remote, (void)noise;    /* (pour le journal) */
+    mic_levels(lvl_local, net_local, loud);
     if (tenths < (long)MIC_MIN_MS * 10 || ms > DUO_DELAY_MAX_MS) {
         mic_again(DUOCTL_WHY_REMOTE, "retard hors de ce que le poste sait rattraper", true);
         return;
@@ -538,7 +599,8 @@ static void mic_ok(long tenths, int lvl_local, int lvl_remote, int net_local, in
             mic_fail(DUOCTL_WHY_UNSTABLE, "le retard de l'enceinte change d'une mesure à l'autre");
             return;
         }
-        d.m_wide = false;       /* la suivante autour de celle-ci */
+        mic_apply_delay();
+        d.m_wide = false;       /* la suivante autour de celle-ci, dans le même silence */
         d.m_state = M_PAUSE;
         d.m_t = platform_millis();
         return;
@@ -555,6 +617,7 @@ static void mic_ok(long tenths, int lvl_local, int lvl_remote, int net_local, in
     UNLOCK();
     LOG("bt", "poste et enceinte, synchronisés par les micros du module : poste retardé de %u ms (%u avant)", ms, was);
     (void)was;
+    mic_apply_delay();
     mic_end(DUOCTL_MIC_OK, DUOCTL_WHY_NONE);
 }
 
@@ -565,18 +628,15 @@ static void mic_err(const char *a)
     unsigned loud = 0;
     sscanf(a, "%11s %d %d %d %u", word, &lvl_local, &net_local, &net_remote, &loud);
     if (!strcmp(word, "ENCEINTE")) {
-        mic_levels(lvl_local, net_local, false, 0, 0, 0, loud);
-        bool capped = d.m_capped;
+        mic_levels(lvl_local, net_local, loud);
         if (loud & 2u) {
             /* trop fort : pas reconnu (mic_levels l'a baissé) */
             mic_again(DUOCTL_WHY_LOUD, "bip de l'enceinte trop fort pour les micros", true);
             return;
         }
-        if (!capped)
-            d.m_remote = clamp_remote(d.m_remote + 60);
-        /* bip retenu par le niveau du programme (écoute à bas volume) : on n'insiste pas, sauf demande à l'écran */
-        mic_again(DUOCTL_WHY_REMOTE, capped ? "bip de l'enceinte pas entendu, et retenu par le volume d'écoute" : "bip de l'enceinte pas entendu",
-                  !capped || d.m_asked);
+        /* baissé plus tôt parce qu'il saturait : remonté */
+        d.m_remote = clamp_remote(d.m_remote + 60);
+        mic_again(DUOCTL_WHY_REMOTE, "bip de l'enceinte pas entendu", true);
     } else if (!strcmp(word, "POSTE")) {
         /* monté, s'il ne l'a pas été par le volume d'écoute ; trop fort, baissé */
         if (loud & 1u)
@@ -604,9 +664,42 @@ static void mic_event(const char *a)
     long t;
     int v[5];
     unsigned loud = 0;
-    if (!strcmp(a, "PRET")) {
-        if (d.m_state == M_ASK)
-            mic_fire();
+    if (!strncmp(a, "PRET", 4) && (!a[4] || a[4] == ' ')) {
+        if (d.m_state != M_ASK)
+            return;
+        /* Le module dit la durée du bip qu'il va chercher. Un module d'avant la version 0.19.0 ne dit rien, et
+         * cherche un bip de 80 ms : il ne reconnaîtrait pas celui-ci. */
+        if (strtoul(a + 4, NULL, 10) != BIPS_FLASH_MS) {
+            d.m_unsupported = true;
+            d.m_tries++;
+            mic_fail(DUOCTL_WHY_MODULE, "ce module attend un bip d'une autre durée (version antérieure à " DUOCTL_MIC_MODULE_MIN ")");
+            return;
+        }
+        mic_fire();
+    } else if (!strncmp(a, "REFAIRE", 7)) {
+        /* Le son vers l'enceinte a été interrompu (liaison Bluetooth bloquée, téléphone qui se relie) : elle a
+         * vidé puis refait son avance, et son retard n'est sans doute plus celui qui a été mesuré */
+        uint32_t now = platform_millis();
+        bool take, first;
+        LOCK();
+        bool autom = !(settings_get()->spk_mic & 0x80u);
+        take = d.spk && autom && !d.m_asked && !d.m_auto_off;
+        first = take && !d.m_redo && !d.m_again;
+        if (take && d.m_state == M_IDLE) {
+            if (!d.m_pending) {
+                d.m_tries = 0;
+                d.m_have_prev = false;
+                d.m_wide = true;        /* il a pu changer de beaucoup */
+            }
+            d.m_pending = d.m_redo = true;
+            d.m_redo_t = now;
+        } else if (take) {
+            d.m_again = true;
+        }
+        UNLOCK();
+        /* (dit une fois par mesure à refaire : une liaison qui bloque sans cesse ne remplit pas le journal) */
+        if (first)
+            LOG("bt", "le son vers l'enceinte a été interrompu %lu ms : son retard sera mesuré de nouveau", strtoul(a + 7, NULL, 10));
     } else if (sscanf(a, "OK %ld %d %d %d %d %d %u", &t, &v[0], &v[1], &v[2], &v[3], &v[4], &loud) >= 6) {
         if (d.m_state == M_FLASH) {
             d.m_heard = true;
@@ -633,10 +726,23 @@ static void mic_tick(void)
         d.m_can_t = now;
     if (d.m_state != M_IDLE && (no || cancel)) {
         /* l'enceinte s'en va, un réveil sonne, le poste passe en veille, ou on a renoncé à l'écran */
-        if (no == DUOCTL_WHY_SPEAKER || cancel)
+        if (no == DUOCTL_WHY_SPEAKER || cancel) {
             mic_end(DUOCTL_MIC_NONE, DUOCTL_WHY_NONE);
-        else
+        } else if (!d.m_asked && no != DUOCTL_WHY_MODULE && d.m_resumes < MIC_RESUMES) {
+            /* d'office, et c'est le poste qui l'a coupée : le silence est levé, elle reste à faire, et repart
+             * trois secondes après que le poste le peut de nouveau (plus haut, MIC_RESUMES) */
+            d.m_resumes++;
+            LOG("bt", "synchro par les micros du module : coupée par le poste, reprise dès qu'il le pourra (%u sur %u)",
+                (unsigned)d.m_resumes, (unsigned)MIC_RESUMES);
+            mic_end(DUOCTL_MIC_NONE, DUOCTL_WHY_NONE);
+            LOCK();
+            d.m_pending = true;
+            d.m_tries = 0;
+            d.m_have_prev = false;
+            UNLOCK();
+        } else {
             mic_fail(no, "le poste ne peut plus mesurer");
+        }
         return;
     }
     switch (d.m_state) {
@@ -644,14 +750,18 @@ static void mic_tick(void)
         /* (rien tant que le poste ne peut pas : la mesure attend, et le délai de pose repart ensuite) */
         if (pending && (cancel || no == DUOCTL_WHY_SPEAKER))
             mic_end(DUOCTL_MIC_NONE, DUOCTL_WHY_NONE);
-        else if (pending && !no && now - d.m_can_t >= DUOCTL_MIC_SETTLE_MS)
+        else if (pending && !no && now - d.m_can_t >= DUOCTL_MIC_SETTLE_MS &&
+                 /* redemandée par le module : une fois le son revenu pour de bon, et pas trop souvent */
+                 (!d.m_redo || (now - d.m_redo_t >= MIC_REDO_SETTLE_MS && (!d.m_done || now - d.m_done_t >= d.m_redo_every))))
             mic_begin(now);
         break;
     case M_AMP:
-        if (audio_out_amp_ready())
-            mic_ask(now);
-        else if (now - d.m_t >= MIC_AMP_WAIT_MS)
+        if (audio_out_amp_ready()) {
+            if (mic_quiet(now))
+                mic_ask(now);
+        } else if (now - d.m_t >= MIC_AMP_WAIT_MS) {
             mic_again(DUOCTL_WHY_SOUND, "l'ampli du poste ne démarre pas", false);
+        }
         break;
     case M_ASK:
         if (now - d.m_t >= MIC_PRET_MS)
@@ -675,6 +785,7 @@ duoctl_why_t duoctl_mic_start(void)
     if (!why) {
         d.m_asked = d.m_pending = true;
         d.m_cancel = false;
+        d.m_redo = d.m_again = false;   /* (demandée à l'écran : ni l'attente ni l'espacement des mesures refaites d'office) */
         if (!d.m_moved)
             d.m_before = d.delay_ms;
         if (d.m_state == M_IDLE) {      /* (sinon celle de la connexion est en cours : elle devient celle-ci) */
@@ -801,7 +912,9 @@ void duoctl_tick(bool speaker_on, const char *addr, bool ringing, bool awake)
      * micros du module dès que le poste le peut (mic_tick), écoute courte si elle l'a déjà été. */
     if (speaker_on && !was_on) {
         d.m_pending = !(settings_get()->spk_mic & 0x80u);
-        d.m_asked = d.m_cancel = d.m_have_prev = false;
+        d.m_asked = d.m_cancel = d.m_have_prev = d.m_redo = d.m_again = d.m_auto_off = false;
+        d.m_redo_every = MIC_REDO_EVERY_MS;
+        d.m_resumes = 0;
         d.m_tries = 0;
         d.m_wide = !d.measured && !d.bip;
         d.m_can_t = platform_millis();

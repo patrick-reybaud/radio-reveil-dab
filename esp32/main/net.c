@@ -281,7 +281,20 @@ static void coex_poll(void *arg)
     /* La pile Bluetooth d'ESP-IDF le fait elle-même ; BTstack ne connaît pas cette fonction. Sans
      * elle, la radio partage son temps comme si aucun son ne circulait, et l'enceinte hache. */
     static bool told;
+    static int pref = -1;
+    bool wifi = radio_on || net_updating();
     bool audio = radio_on && bt_audio_active();
+    bt_radio_shared(wifi);      /* le son de l'enceinte part à un débit moindre tant que le Wi-Fi est allumé (bt.c) */
+    /* Un téléphone joue : le Wi-Fi ne sert alors qu'à la page ou à une recherche de mise à jour, et c'est lui
+     * qui attend. Quand le son vient du Wi-Fi (replay, radio en ligne) vers une enceinte, les deux se
+     * partagent la radio à égalité, comme avant. Poste du 28/12/2026 : son du téléphone haché dès que le
+     * Wi-Fi était relié. */
+    int want = radio_on && bt_phone_playing() ? ESP_COEX_PREFER_BT : ESP_COEX_PREFER_BALANCE;
+    if (want != pref && inited) {
+        pref = want;
+        esp_coex_preference_set((esp_coex_prefer_t)want);
+        ESP_LOGI(TAG, "radio du module : %s", want == ESP_COEX_PREFER_BT ? "le Bluetooth d'abord (un téléphone joue)" : "partagée à égalité");
+    }
     if (audio == told)
         return;
     told = audio;

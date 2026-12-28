@@ -79,18 +79,25 @@ bool audio_out_bips(uint8_t cycles, int16_t local_tenths, int16_t remote_tenths,
 void audio_out_bips_level(int16_t local_tenths, int16_t remote_tenths);     /* change ceux qui jouent */
 uint8_t audio_out_bips_left(void);      /* cycles encore à jouer, celui en cours compris */
 
-/* Bip éclair, pour la mesure du retard de l'enceinte par les micros du module (bt/duoctl.h). Le programme
- * se tait des deux côtés et le haut-parleur du poste est coupé à sa sortie ; 30 ms plus tard, un balayage de
- * 80 ms part au même échantillon dans le poste, sans son retard, et vers l'enceinte (bips_flash), chacun à
- * son niveau, en dixièmes de dB sous le plein niveau ; `listen_ms` après le début du balayage, le programme
- * reprend. Chacun ne le rejoue qu'après son retard : le poste reste muet jusque-là, même si le sien est corrigé
- * entre-temps. `listen_ms` à 0 : abandon. false : refusé (sortie arrêtée ou pas à 48 kHz, bips de
- * mesure en cours). */
-bool audio_out_flash(uint16_t listen_ms, int16_t local_tenths, int16_t remote_tenths);
-bool audio_out_flash_busy(void);        /* demandé, ou pas fini (le poste n'a pas encore repris) */
-/* Un bip éclair se prépare : un son grave et très faible (bips_hold) tient l'enceinte éveillée, pour
- * qu'elle n'avale pas le début du bip si le programme se tait. À retirer une fois le bip joué. */
-void audio_out_flash_arm(bool on);
+/* Mesure du retard de l'enceinte par les micros du module (bt/duoctl.h) : un silence, et dedans un bip
+ * éclair par essai.
+ *
+ * audio_out_flash_mute(true) : le programme se tait des deux côtés, en fondu de 10 ms, et le haut-parleur du
+ * poste est coupé à sa sortie (son retard garde encore du programme : il ne le joue pas) ; un son grave et
+ * très faible (bips_hold) tient l'enceinte éveillée. L'enceinte, elle, joue encore ce qui était parti vers
+ * elle : c'est à l'appelant d'attendre son retard avant de lancer un bip. false : refusé (sortie arrêtée ou
+ * pas à 48 kHz, bips de mesure en cours). Oublié, le silence se lève de lui-même au bout de trente secondes.
+ *
+ * audio_out_flash_fire() : un balayage de 20 ms (bips_flash) part au bloc suivant, au même échantillon dans
+ * le poste, sans son retard, et vers l'enceinte, chacun à son niveau, en dixièmes de dB sous le plein niveau
+ * (0 : l'enceinte à fond). false : refusé (pas de silence en cours).
+ *
+ * audio_out_flash_mute(false) : le programme reprend, et la sortie du poste est rouverte. Chacun ne rejoue le
+ * programme qu'après son retard : le poste rend d'abord ce que le sien garde du silence. */
+bool audio_out_flash_mute(bool on);
+bool audio_out_flash_fire(int16_t local_tenths, int16_t remote_tenths);
+bool audio_out_flash_muted(void);       /* le silence est en place (demandé, pas levé d'office) */
+bool audio_out_flash_busy(void);        /* silence ou bip en cours */
 /* Niveau du programme envoyé en ce moment à l'enceinte, et au haut-parleur du poste : gain appliqué, en
  * dixièmes de dB sous le plein niveau (-900 : rien) */
 int16_t audio_out_tap_level(void);

@@ -11,7 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Au démarrage : calcule le filtre de conversion (65 Ko). Des dizaines de millisecondes sans rendre la main :
+/* Au démarrage : calcule le filtre de conversion (8 Ko). Quelques millisecondes sans rendre la main :
  * fait dans la tâche de liaison, à la première enceinte reliée, il retenait l'interface au point de pouvoir
  * lui faire perdre le tactile (drivers/i2c_bus.h). */
 void btspk_init(void);
@@ -30,6 +30,11 @@ void btspk_peer_need(uint32_t frames);
 /* Tâche de liaison : produit au plus `max` trames stéréo à 44,1 kHz dans `dst` ; retourne leur
  * nombre (moins si la radio n'a pas encore joué assez de son) */
 uint32_t btspk_produce(int16_t *dst, uint32_t max);
+
+/* Tâche de liaison : le prochain btspk_produce() qui demandera du son repartira-t-il comme au départ (anneau
+ * vidé chez le module, son resté trop longtemps ici) ? Le son déjà converti et pas encore parti (btlink.c,
+ * spk_stage) est alors d'avant ce nouveau départ : il ne doit pas partir. */
+bool btspk_restarting(void);
 
 typedef struct {
     bool on;
