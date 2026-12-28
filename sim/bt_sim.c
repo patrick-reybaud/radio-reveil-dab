@@ -129,6 +129,8 @@ bool audio_out_bips(uint8_t cycles, int16_t local_tenths, int16_t remote_tenths,
 static bool sim_muted;
 bool audio_out_flash_mute(bool on) { sim_muted = on; return true; }
 bool audio_out_flash_muted(void) { return sim_muted; }
+void audio_out_tap_hold(bool on) { (void)on; }
+void audio_out_hold_loud(bool loud) { (void)loud; }
 bool audio_out_flash_fire(int16_t local_tenths, int16_t remote_tenths)
 {
     (void)local_tenths, (void)remote_tenths;

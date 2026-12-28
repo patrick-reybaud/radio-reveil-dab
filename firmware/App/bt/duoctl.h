@@ -41,6 +41,15 @@
  *   4. le retard est appliqué, puis le programme reprend.
  * Le silence dure deux secondes pour une enceinte déjà mesurée, trois la première fois.
  *
+ * Depuis la radio 0.20.1, l'enceinte qui vient de se relier ne reçoit rien d'autre que ces bips tant que cette
+ * première mesure n'est pas finie (audio_out_tap_hold) : ni le programme, ni les signaux du poste. Le poste,
+ * lui, joue comme d'habitude jusqu'au silence de la mesure. Elle joue quand même, avec le retard gardé, quand
+ * la mesure ne peut pas se faire bientôt : le poste se tait (réglage, volume à zéro ou sous le seuil de son
+ * ampli), un réveil ou un minuteur sonne, la station n'est pas à 48 kHz, la mesure a manqué, a été abandonnée
+ * ou n'est pas demandée « à chaque connexion » ; et, garde-fou, au bout de 45 s où le poste joue sans elle.
+ * Pendant les silences, un son de 30 Hz que l'on n'entend pas tient son ampli éveillé (bips.h) ; le 120 Hz
+ * d'avant, qui s'entendait, ne revient qu'à l'essai qui suit un bip de l'enceinte pas entendu.
+ *
  *   vers le module :  MIC ECOUTE <durée> <min> <max> <bip>   écoute de cette durée ; le bip de l'enceinte est
  *                                                      attendu de min à max après celui du poste ; durée des
  *                                                      bips ; tout en ms

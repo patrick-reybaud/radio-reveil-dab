@@ -47,11 +47,15 @@
 #define BIPS_NOISE_HIGH 4000u
 #define BIPS_FADE (BIPS_RATE / 100u)            /* fondu de 10 ms à chaque bout du bruit */
 #define BIPS_PEAK 29204                         /* -1 dBFS */
-/* Son grave et très faible, dans l'enceinte seulement, du silence de départ à la fin : beaucoup d'enceintes
- * coupent leur ampli dès qu'elles ne reçoivent plus rien, et avalent alors le début du son suivant. 120 Hz :
- * un nombre entier de périodes par seconde, et hors de ce que le téléphone écoute. */
-#define BIPS_HOLD_PERIOD (BIPS_RATE / 120u)
+/* Son très grave et très faible, dans l'enceinte seulement, tant qu'elle ne reçoit rien d'autre que des bips :
+ * beaucoup d'enceintes coupent leur ampli dès qu'elles ne reçoivent plus rien, et avalent alors le début du son
+ * suivant. 30 Hz à -40 dBFS : une petite enceinte ne le rend pas, et l'oreille ne l'entend qu'au-dessus de
+ * 60 dB SPL, bien plus qu'une enceinte n'en donne à ce niveau. Jusqu'à la radio 0.20.0 c'était 120 Hz, qui
+ * s'entendait dans une enceinte réglée à fond (poste du 28/12/2026) : il ne sert plus qu'en recours, quand
+ * le bip de l'enceinte n'a pas été entendu (`loud`, quatre périodes pour une). */
+#define BIPS_HOLD_PERIOD (BIPS_RATE / 30u)
 #define BIPS_HOLD_PEAK 328                      /* -40 dBFS */
+#define BIPS_HOLD_LOUD 4u                       /* le son de recours : 120 Hz */
 
 /* Calcule les tables (67 Ko) ; à appeler une fois, au démarrage, avant bips_render(). 41 ms de calcul sans
  * rendre la main : dans une tâche en marche, il retenait l'interface, et le tactile n'en revenait pas
@@ -64,7 +68,7 @@ void bips_render(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n, bool
  * au même échantillon dans les deux voies, montant dans le poste et descendant dans l'enceinte, puis rien.
  * `pos` est compté depuis son début. */
 void bips_flash(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n);
-/* Son grave de l'enceinte, à l'instant `pos` (un multiple de la seconde y vaut zéro) */
-int16_t bips_hold(uint32_t pos);
+/* Son qui tient l'enceinte éveillée, à l'instant `pos` (zéro à l'instant zéro) ; `loud` : celui de recours */
+int16_t bips_hold(uint32_t pos, bool loud);
 
 #endif

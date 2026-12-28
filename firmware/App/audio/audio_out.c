@@ -86,7 +86,15 @@ static volatile bool flash_expired;     /* il a duré trop longtemps : levé d'o
 static volatile int32_t flash_pos = FLASH_IDLE, flash_beep = -1;
 static volatile uint32_t flash_req, flash_seen;
 static int32_t flash_gate = 32768;      /* Q15 : le haut-parleur du poste, après son retard (interruption seule) */
-static uint32_t hold_pos;               /* position du son grave qui tient l'enceinte éveillée (interruption seule) */
+/* Le son qui tient l'enceinte éveillée tant qu'elle ne reçoit rien d'autre que des bips (bips_hold) : inaudible,
+ * ou celui de recours, qui s'entend (audio_out_hold_loud). Il monte et descend en fondu d'un bloc, et l'un
+ * descend avant que l'autre ne monte : jamais de marche dans le son, qui s'entendrait, elle. */
+static uint32_t hold_pos;               /* sa position (interruption seule) */
+static int32_t hold_gain;               /* Q15 (interruption seule) */
+static bool hold_is_loud;               /* celui qui joue est celui de recours (interruption seule) */
+static volatile bool hold_loud;         /* celui de recours est demandé (tâche) */
+/* L'enceinte attend sa mesure : elle ne reçoit ni le programme ni les sonneries, seulement les bips (tâche) */
+static volatile bool tap_hold;
 
 /* Des bips sont demandés ou en cours (depuis une tâche) */
 static bool bips_active(void)
@@ -237,7 +245,8 @@ static void fill(int16_t *dst)
     int32_t tg = tap_gain_cur, tgt = duo_mode != DUO_OFF ? duo_tap_target : (tap_gain_target * duo_att_remote) >> 15;
     if (ov_n)
         tgt >>= 2;
-    if (bips || flash)
+    bool held = tap_hold;
+    if (bips || flash || held)
         tgt = 0;
     int32_t tstep = (tgt - tg) / DMA_FRAMES;
     uint32_t rd = ring_rd;
@@ -273,7 +282,7 @@ static void fill(int16_t *dst)
         int32_t l = dst[2 * i] + ((o[0] * og) >> 15), r = dst[2 * i + 1] + ((o[1] * og) >> 15);
         dst[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
         dst[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
-        if (fn) {   /* sonneries et minuteur partent aussi vers l'enceinte */
+        if (fn && !held) {  /* sonneries et minuteur partent aussi vers l'enceinte, sauf si elle attend sa mesure */
             l = tap_buf[2 * i] + ((o[0] * og) >> 15);
             r = tap_buf[2 * i + 1] + ((o[1] * og) >> 15);
             tap_buf[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
@@ -284,27 +293,46 @@ static void fill(int16_t *dst)
 
     if (fn) {
         duo_remote(&duo, tap_buf, DMA_FRAMES);     /* en stéréo, l'enceinte ne joue que sa voie */
-        if (bips) {             /* ses bips, et le son grave qui la tient éveillée dès le silence de départ */
+        /* Ses bips : ceux de la mesure au téléphone, ou le bip éclair de la mesure par les micros du module */
+        if (beep || fbeep) {
             int32_t bg = bips_gain_remote;
             for (uint32_t i = 0; i < DMA_FRAMES; i++) {
-                int32_t b = (beep ? (bips_remote[i] * bg) >> 15 : 0) + bips_hold((uint32_t)(bp + BIPS_LEAD) + i);
+                int32_t b = (bips_remote[i] * bg) >> 15;
                 int32_t l = tap_buf[2 * i] + b, r = tap_buf[2 * i + 1] + b;
                 tap_buf[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
                 tap_buf[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
             }
         }
-        /* Mesure par les micros du module : le bip éclair, et le même son grave pendant tout le silence */
-        if (flash) {
-            int32_t bg = bips_gain_remote;
+        /* Et, tant qu'elle ne reçoit rien d'autre (silences des mesures, attente de sa première mesure), le son
+         * qui la tient éveillée */
+        bool loud = hold_loud;
+        int32_t hg = hold_gain, hgt = bips || flash || held ? 32768 : 0;
+        if (loud != hold_is_loud) {
+            if (hg) {
+                hgt = 0;                /* l'autre son est demandé : celui-ci descend d'abord */
+            } else {
+                hold_is_loud = loud;
+                hold_pos = 0;
+            }
+        }
+        if (hg || hgt) {
+            int32_t hstep = (hgt - hg) / DMA_FRAMES;
             for (uint32_t i = 0; i < DMA_FRAMES; i++) {
-                int32_t b = (fbeep ? (bips_remote[i] * bg) >> 15 : 0) + bips_hold(hold_pos + i);
+                hg += hstep;
+                int32_t b = (bips_hold(hold_pos + i, hold_is_loud) * hg) >> 15;
                 int32_t l = tap_buf[2 * i] + b, r = tap_buf[2 * i + 1] + b;
                 tap_buf[2 * i] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
                 tap_buf[2 * i + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
             }
             hold_pos = (hold_pos + DMA_FRAMES) % BIPS_HOLD_PERIOD;
+            hold_gain = hgt;
+        } else {
+            hold_pos = 0;               /* il repartira de zéro, sans marche */
         }
         fn(tap_buf, DMA_FRAMES);   /* sans le son des touches : il n'a de sens que dans le poste */
+    } else {
+        hold_gain = 0;
+        hold_pos = 0;
     }
     if (beep && bips_ear)       /* essai à l'oreille : ceux du poste sont retardés comme le programme */
         beep_local(dst);
@@ -511,6 +539,16 @@ bool audio_out_flash_fire(int16_t local_tenths, int16_t remote_tenths)
     flash_req++;
     taskEXIT_CRITICAL();
     return true;
+}
+
+void audio_out_tap_hold(bool on)
+{
+    tap_hold = on;
+}
+
+void audio_out_hold_loud(bool loud)
+{
+    hold_loud = loud;
 }
 
 bool audio_out_flash_muted(void)

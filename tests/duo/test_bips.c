@@ -62,7 +62,7 @@ int main(int argc, char **argv)
     /* --- Avant l'initialisation : du silence */
     bips_render(0, L, R, 1000, false);
     for (int i = 0; i < 1000; i++)
-        CHECK(L[i] == 0 && R[i] == 0 && bips_hold((uint32_t)i) == 0);
+        CHECK(L[i] == 0 && R[i] == 0 && bips_hold((uint32_t)i, false) == 0 && bips_hold((uint32_t)i, true) == 0);
     bips_init();
     bips_init();        /* deux fois : sans effet */
     bips_render(0, L, R, BIPS_CYCLE, false);
@@ -173,15 +173,25 @@ int main(int argc, char **argv)
         CHECK(BIPS_EAR_LOCAL + BIPS_NOISE + BIPS_RATE <= BIPS_CYCLE);
     }
 
-    /* --- Son grave qui tient l'enceinte éveillée : très faible, nul à chaque seconde pleine, sans saut */
+    /* --- Son qui tient l'enceinte éveillée : 30 Hz, que l'on n'entend pas, très faible, nul à chaque seconde
+     * pleine, sans saut ; et celui de recours, 120 Hz, le même que jusqu'à la radio 0.20.0 */
     {
-        int top = 0;
-        for (uint32_t i = 0; i < 2 * BIPS_RATE; i++) {
-            top = abs(bips_hold(i)) > top ? abs(bips_hold(i)) : top;
-            CHECK(abs(bips_hold(i + 1) - bips_hold(i)) <= 6);
+        for (int loud = 0; loud < 2; loud++) {
+            int top = 0, cross = 0;
+            for (uint32_t i = 0; i < 2 * BIPS_RATE; i++) {
+                int a = bips_hold(i, loud), b = bips_hold(i + 1, loud);
+                top = abs(a) > top ? abs(a) : top;
+                CHECK(abs(b - a) <= (loud ? 6 : 2));
+                cross += (a < 0 && b >= 0) || (a >= 0 && b < 0);
+            }
+            /* deux passages par zéro par période, en deux secondes */
+            CHECK(top <= BIPS_HOLD_PEAK && top >= BIPS_HOLD_PEAK - 3 && BIPS_HOLD_PEAK < BIPS_PEAK / 80);
+            CHECK(abs(cross - (loud ? 4 * 120 : 4 * 30)) <= 1);
+            CHECK(bips_hold(0, loud) == 0 && bips_hold(5 * BIPS_RATE, loud) == 0);
         }
-        CHECK(top <= BIPS_HOLD_PEAK && top >= BIPS_HOLD_PEAK - 3 && BIPS_HOLD_PEAK < BIPS_PEAK / 80);
-        CHECK(BIPS_RATE % BIPS_HOLD_PERIOD == 0 && bips_hold(0) == 0 && bips_hold(5 * BIPS_RATE) == 0);
+        CHECK(BIPS_RATE % BIPS_HOLD_PERIOD == 0 && BIPS_RATE / BIPS_HOLD_PERIOD == 30 && BIPS_HOLD_LOUD == 4);
+        for (uint32_t i = 0; i < BIPS_RATE; i++)
+            CHECK(bips_hold(i, true) == (int16_t)lrint(BIPS_HOLD_PEAK * sin(2.0 * 3.14159265358979323846 * i / 400.0)));
     }
 
     if (argc > 1) {

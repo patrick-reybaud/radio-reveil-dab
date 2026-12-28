@@ -55,6 +55,13 @@
  * pas l'enceinte qui a manqué. Elle reprend quand le poste le peut de nouveau, deux fois au plus : avec un
  * silence de quelques secondes, on touche volontiers quelque chose à ce moment-là. */
 #define MIC_RESUMES 2
+/* L'enceinte qui vient de se relier ne reçoit rien d'autre que les bips tant que son retard n'est pas mesuré
+ * (demande du 28/12/2026 : elle jouait d'abord trois secondes à côté du poste, puis se taisait pour la mesure).
+ * Elle joue quand même, avec le retard gardé, dès que la mesure ne peut pas se faire bientôt : poste qui se
+ * tait, réveil, station qui n'est pas à 48 kHz, mesure manquée ou abandonnée. Garde-fou : le poste a joué ce
+ * temps-là sans elle depuis la connexion, en une fois ou par morceaux (des pauses qui se suivent repoussent
+ * la mesure à chaque fois), elle joue. */
+#define MIC_HOLD_MAX_MS 45000u
 enum { M_IDLE, M_AMP, M_ASK, M_FLASH, M_PAUSE };
 
 /* État écrit par la tâche de liaison (enceinte, messages du module) et par l'interface (réglages à
@@ -84,6 +91,7 @@ static struct {
     uint8_t out_local, out_remote;
     bool out_ringing;
     bool out_muted;
+    bool out_hold;              /* l'enceinte attend sa mesure : rien d'autre que les bips (audio_out_tap_hold) */
     /* mesure par les micros du module : menée par la tâche de liaison ; l'écran n'y dépose que des demandes */
     uint8_t m_state;
     bool m_pending;             /* à faire dès que le poste peut */
@@ -97,6 +105,10 @@ static struct {
     bool m_done;                /* une mesure a fini depuis le démarrage : m_done_t vaut */
     bool m_auto_off;            /* une mesure d'office a manqué : plus aucune jusqu'à la prochaine connexion */
     uint8_t m_resumes;          /* reprises d'une mesure d'office coupée par le poste (MIC_RESUMES au plus) */
+    bool m_first;               /* la première mesure de cette connexion reste à faire : l'enceinte se tait jusque-là */
+    bool m_loud;                /* bip de l'enceinte pas entendu : le son de recours la tient éveillée à l'essai suivant */
+    uint32_t hold_t;            /* dernier passage dans hold_update */
+    uint32_t hold_ms;           /* temps, depuis la connexion, où le poste a joué pendant qu'elle attendait */
     uint32_t m_redo_every;      /* espacement des mesures refaites à la demande du module */
     bool m_moved;               /* réglage guidé : une mesure pas encore confirmée a été appliquée */
     uint16_t m_before;          /* et le retard d'avant, à remettre si le réglage n'aboutit pas */
@@ -332,22 +344,29 @@ static int numbers(const char *s, long v[4])
 
 /* ---------------------------------------------------------------- mesure par les micros du module */
 
-/* Le poste peut-il mesurer maintenant ? Sinon, pourquoi. Sous verrou. */
-static duoctl_why_t mic_cannot(void)
+/* Le poste peut-il mesurer maintenant ? Sinon, pourquoi. `*soon`, s'il est donné : l'obstacle est de ceux où
+ * l'enceinte ne recevrait de toute façon pas de programme, et qui passent (rien ne joue encore, bips de la
+ * page) ; une enceinte qui attend sa première mesure continue alors d'attendre. Sous verrou. */
+static duoctl_why_t mic_cannot(bool *soon)
 {
     const settings_t *s = settings_get();
     uint8_t floor = settings_volume_floor(s);
-    return !d.spk ? DUOCTL_WHY_SPEAKER : !d.awake ? DUOCTL_WHY_STANDBY : d.ringing ? DUOCTL_WHY_RINGING
-           : d.bips ? DUOCTL_WHY_BIPS : d.m_unsupported ? DUOCTL_WHY_MODULE
-           /* station qui n'est pas à 48 kHz : la mesure attend qu'on en change */
-           : audio_out_rate() != 48000u ? DUOCTL_WHY_SOUND
-           /* rien ne joue encore (la station s'accroche : le fondu d'allumage tient le volume à zéro, radio.c),
-            * pause ou sourdine : les bips, bornés par le niveau du programme, seraient muets. La mesure attend le
-            * son, et part trois secondes après son retour, fondu fini. */
-           : audio_out_tap_level() <= -900 || audio_out_local_level() <= -900 ? DUOCTL_WHY_SOUND
-           /* le poste se tait (réglage, volume à zéro ou sous le seuil de son ampli) : rien à accorder */
-           : s->spk_duo == DUO_OFF || s->spk_duo >= DUO_MODES || !s->volume || s->volume < floor ? DUOCTL_WHY_SOUND
-           : DUOCTL_WHY_NONE;
+    bool wait = false;
+    duoctl_why_t why =
+        !d.spk ? DUOCTL_WHY_SPEAKER : !d.awake ? DUOCTL_WHY_STANDBY : d.ringing ? DUOCTL_WHY_RINGING
+        : d.bips ? (wait = true, DUOCTL_WHY_BIPS) : d.m_unsupported ? DUOCTL_WHY_MODULE
+        /* station qui n'est pas à 48 kHz : la mesure attend qu'on en change */
+        : audio_out_rate() != 48000u ? DUOCTL_WHY_SOUND
+        /* le poste se tait (réglage, volume à zéro ou sous le seuil de son ampli) : rien à accorder */
+        : s->spk_duo == DUO_OFF || s->spk_duo >= DUO_MODES || !s->volume || s->volume < floor ? DUOCTL_WHY_SOUND
+        /* rien ne joue encore (la station s'accroche : le fondu d'allumage tient le volume à zéro, radio.c),
+         * pause ou sourdine : les bips, bornés par le niveau du programme, seraient muets. La mesure attend le
+         * son, et part trois secondes après son retour, fondu fini. */
+        : audio_out_tap_level() <= -900 || audio_out_local_level() <= -900 ? (wait = true, DUOCTL_WHY_SOUND)
+        : DUOCTL_WHY_NONE;
+    if (soon)
+        *soon = wait;
+    return why;
 }
 
 /* Fin de la mesure, quelle qu'elle soit : le silence est levé, le programme reprend */
@@ -366,6 +385,10 @@ static void mic_end(duoctl_mic_t result, duoctl_why_t why)
         LOG("bt", "synchro par les micros du module : retard remis à %u ms", (unsigned)d.m_before);
     }
     d.m_moved = false;
+    if (d.m_loud) {
+        d.m_loud = false;
+        audio_out_hold_loud(false);
+    }
     audio_out_flash_mute(false);
     d.m_muted = false;
     d.m_done = true;
@@ -376,6 +399,7 @@ static void mic_end(duoctl_mic_t result, duoctl_why_t why)
         d.m_resumes = 0;        /* menée à son terme : le compte des reprises repart */
     d.m_state = M_IDLE;
     d.m_pending = d.m_asked = d.m_cancel = d.m_redo = false;
+    d.m_first = false;          /* faite, manquée ou abandonnée : l'enceinte n'attend plus (hold_update) */
     if (result == DUOCTL_MIC_FAILED && !asked) {
         d.m_auto_off = true;    /* d'office et manquée : on n'insiste pas */
     } else if (result == DUOCTL_MIC_OK) {
@@ -407,7 +431,7 @@ static void mic_fail(duoctl_why_t why, const char *what)
 
 /* Un essai commence : l'ampli du poste allumé quel que soit le volume, et le silence, s'il n'est pas déjà en
  * place (les essais d'une même mesure se suivent sans que le programme revienne). L'enceinte y est tenue
- * éveillée par un son grave (audio_out.h). */
+ * éveillée par un son que l'on n'entend pas (audio_out.h). */
 static void mic_begin(uint32_t now)
 {
     audio_out_amp_need(MIC_AMP_MS);
@@ -553,8 +577,11 @@ static void mic_again(duoctl_why_t why, const char *what, bool retry)
         mic_fail(why, what);
         return;
     }
-    LOG("bt", "synchro par les micros du module : essai %u manqué, %s ; prochains bips à %d et %d dixièmes de dB",
-        (unsigned)d.m_tries, what, d.m_local, d.m_remote);
+    LOG("bt", "synchro par les micros du module : essai %u manqué, %s ; prochains bips à %d et %d dixièmes de dB%s",
+        (unsigned)d.m_tries, what, d.m_local, d.m_remote, d.m_loud ? ", enceinte tenue éveillée par le son grave qui s'entend" : "");
+    /* L'enceinte dormait peut-être, malgré le son qu'on n'entend pas : celui qui s'entend dès maintenant, pour
+     * qu'elle soit éveillée au bip suivant */
+    audio_out_hold_loud(d.m_loud);
     d.m_wide = true;            /* dans le même silence : le programme ne revient pas entre deux essais */
     d.m_state = M_PAUSE;
     d.m_t = platform_millis();
@@ -636,6 +663,7 @@ static void mic_err(const char *a)
         }
         /* baissé plus tôt parce qu'il saturait : remonté */
         d.m_remote = clamp_remote(d.m_remote + 60);
+        d.m_loud = true;
         mic_again(DUOCTL_WHY_REMOTE, "bip de l'enceinte pas entendu", true);
     } else if (!strcmp(word, "POSTE")) {
         /* monté, s'il ne l'a pas été par le volume d'écoute ; trop fort, baissé */
@@ -685,7 +713,13 @@ static void mic_event(const char *a)
         bool autom = !(settings_get()->spk_mic & 0x80u);
         take = d.spk && autom && !d.m_asked && !d.m_auto_off;
         first = take && !d.m_redo && !d.m_again;
-        if (take && d.m_state == M_IDLE) {
+        if (take && d.m_state == M_IDLE && d.m_pending && d.m_first) {
+            /* La première mesure de cette connexion reste à faire, et l'enceinte l'attend en silence : elle ne
+             * devient pas une mesure « refaite », espacée de la précédente. Elle laisse seulement le son se poser. */
+            d.m_wide = true;
+            d.m_can_t = now;
+            first = false;
+        } else if (take && d.m_state == M_IDLE) {
             if (!d.m_pending) {
                 d.m_tries = 0;
                 d.m_have_prev = false;
@@ -718,7 +752,7 @@ static void mic_tick(void)
 {
     uint32_t now = platform_millis();
     LOCK();
-    duoctl_why_t no = mic_cannot();
+    duoctl_why_t no = mic_cannot(NULL);
     bool cancel = d.m_cancel, pending = d.m_pending;
     d.m_cancel = false;
     UNLOCK();
@@ -734,9 +768,15 @@ static void mic_tick(void)
             d.m_resumes++;
             LOG("bt", "synchro par les micros du module : coupée par le poste, reprise dès qu'il le pourra (%u sur %u)",
                 (unsigned)d.m_resumes, (unsigned)MIC_RESUMES);
+            bool first = d.m_first;
             mic_end(DUOCTL_MIC_NONE, DUOCTL_WHY_NONE);
             LOCK();
             d.m_pending = true;
+            d.m_first = first;      /* c'était la première de la connexion : l'enceinte l'attend toujours */
+            /* (et si le module a signalé une interruption pendant elle, mic_end vient d'en faire une mesure
+             * « refaite », espacée de deux minutes : pas celle que l'enceinte attend en silence) */
+            if (first)
+                d.m_redo = false;
             d.m_tries = 0;
             d.m_have_prev = false;
             UNLOCK();
@@ -778,10 +818,39 @@ static void mic_tick(void)
     }
 }
 
+/* L'enceinte attend-elle sa première mesure en silence ? Appliqué à la sortie audio : elle n'en reçoit plus que
+ * les bips. Tâche de liaison, à chaque tour et après chaque message « MIC ». */
+static void hold_update(void)
+{
+    uint32_t now = platform_millis();
+    bool soon = false, late = false;
+    LOCK();
+    duoctl_why_t no = mic_cannot(&soon);
+    bool hold = d.spk && d.m_first && (d.m_pending || d.m_state != M_IDLE) && (!no || soon);
+    /* (le garde-fou ne compte que le temps où le poste, lui, joue : une pause peut durer) */
+    if (hold && !no) {
+        d.hold_ms += now - d.hold_t;
+        if (d.hold_ms >= MIC_HOLD_MAX_MS) {
+            d.m_first = false;
+            hold = false;
+            late = true;
+        }
+    }
+    d.hold_t = now;
+    UNLOCK();
+    if (late)
+        LOGW("bt", "enceinte : le poste a joué %u s sans elle et sa mesure n'est pas faite, le son lui est rendu", (unsigned)(MIC_HOLD_MAX_MS / 1000u));
+    if (hold != d.out_hold) {
+        d.out_hold = hold;
+        audio_out_tap_hold(hold);
+        LOG("bt", "enceinte : %s", hold ? "rien d'autre que les bips tant que son retard n'est pas mesuré" : "le son lui est rendu");
+    }
+}
+
 duoctl_why_t duoctl_mic_start(void)
 {
     LOCK();
-    duoctl_why_t why = mic_cannot();
+    duoctl_why_t why = mic_cannot(NULL);
     if (!why) {
         d.m_asked = d.m_pending = true;
         d.m_cancel = false;
@@ -814,7 +883,7 @@ void duoctl_mic_auto(bool on)
     settings_t *s = settings_get();
     s->spk_mic = (uint8_t)((s->spk_mic & 0x7Fu) | (on ? 0u : 0x80u));
     if (!on && !d.m_asked && d.m_state == M_IDLE)
-        d.m_pending = false;
+        d.m_pending = d.m_first = false;
     d.seq++;
     UNLOCK();
     settings_save();
@@ -824,6 +893,7 @@ bool duoctl_event(const char *m)
 {
     if (!strncmp(m, "MIC ", 4)) {
         mic_event(m + 4);
+        hold_update();          /* mesure finie : le son revient à l'enceinte sans attendre le tour suivant */
         return true;
     }
     /* un module d'avant la version 0.18.0 ne connaît pas « MIC ECOUTE » : on ne le lui redemande pas */
@@ -912,6 +982,8 @@ void duoctl_tick(bool speaker_on, const char *addr, bool ringing, bool awake)
      * micros du module dès que le poste le peut (mic_tick), écoute courte si elle l'a déjà été. */
     if (speaker_on && !was_on) {
         d.m_pending = !(settings_get()->spk_mic & 0x80u);
+        d.m_first = d.m_pending;        /* d'ici là, elle ne joue que les bips (hold_update) */
+        d.hold_ms = 0;
         d.m_asked = d.m_cancel = d.m_have_prev = d.m_redo = d.m_again = d.m_auto_off = false;
         d.m_redo_every = MIC_REDO_EVERY_MS;
         d.m_resumes = 0;
@@ -981,4 +1053,5 @@ void duoctl_tick(bool speaker_on, const char *addr, bool ringing, bool awake)
         UNLOCK();
     }
     mic_tick();
+    hold_update();
 }

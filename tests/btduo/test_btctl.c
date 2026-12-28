@@ -83,6 +83,8 @@ uint8_t audio_out_bips_left(void) { return 0; }
 /* mesure par les micros du module (duoctl.c, radio 0.19.0) : hors de ce banc, dont l'horloge ne tourne pas */
 bool audio_out_flash_mute(bool on) { (void)on; return true; }
 bool audio_out_flash_muted(void) { return true; }
+void audio_out_tap_hold(bool on) { (void)on; }
+void audio_out_hold_loud(bool loud) { (void)loud; }
 bool audio_out_flash_fire(int16_t l, int16_t r) { (void)l, (void)r; return true; }
 int16_t audio_out_tap_level(void) { return -150; }
 int16_t audio_out_local_level(void) { return -150; }

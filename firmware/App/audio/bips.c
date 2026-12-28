@@ -91,9 +91,10 @@ void bips_init(void)
     ready = true;
 }
 
-int16_t bips_hold(uint32_t pos)
+int16_t bips_hold(uint32_t pos, bool loud)
 {
-    return hold[pos % BIPS_HOLD_PERIOD];        /* tant que les tables ne sont pas faites : zéro */
+    /* tant que les tables ne sont pas faites : zéro */
+    return hold[(loud ? (pos % BIPS_HOLD_PERIOD) * BIPS_HOLD_LOUD : pos) % BIPS_HOLD_PERIOD];
 }
 
 void bips_flash(uint32_t pos, int16_t *local, int16_t *remote, uint32_t n)

@@ -83,8 +83,8 @@ uint8_t audio_out_bips_left(void);      /* cycles encore à jouer, celui en cour
  * éclair par essai.
  *
  * audio_out_flash_mute(true) : le programme se tait des deux côtés, en fondu de 10 ms, et le haut-parleur du
- * poste est coupé à sa sortie (son retard garde encore du programme : il ne le joue pas) ; un son grave et
- * très faible (bips_hold) tient l'enceinte éveillée. L'enceinte, elle, joue encore ce qui était parti vers
+ * poste est coupé à sa sortie (son retard garde encore du programme : il ne le joue pas) ; un son que l'on
+ * n'entend pas (bips_hold) tient l'enceinte éveillée. L'enceinte, elle, joue encore ce qui était parti vers
  * elle : c'est à l'appelant d'attendre son retard avant de lancer un bip. false : refusé (sortie arrêtée ou
  * pas à 48 kHz, bips de mesure en cours). Oublié, le silence se lève de lui-même au bout de trente secondes.
  *
@@ -97,6 +97,13 @@ uint8_t audio_out_bips_left(void);      /* cycles encore à jouer, celui en cour
 bool audio_out_flash_mute(bool on);
 bool audio_out_flash_fire(int16_t local_tenths, int16_t remote_tenths);
 bool audio_out_flash_muted(void);       /* le silence est en place (demandé, pas levé d'office) */
+/* L'enceinte attend sa mesure : elle ne reçoit ni le programme, ni les sonneries, ni les signaux du poste,
+ * seulement les bips de mesure et le son qui la tient éveillée. Le poste, lui, joue comme d'habitude. Le
+ * niveau rendu par audio_out_tap_level() reste celui qu'elle aurait. */
+void audio_out_tap_hold(bool on);
+/* Le son qui tient l'enceinte éveillée pendant les silences : d'origine 30 Hz, que l'on n'entend pas ;
+ * `loud` : 120 Hz, qui s'entend, pour l'essai qui suit un bip de l'enceinte pas entendu (elle dort peut-être) */
+void audio_out_hold_loud(bool loud);
 bool audio_out_flash_busy(void);        /* silence ou bip en cours */
 /* Niveau du programme envoyé en ce moment à l'enceinte, et au haut-parleur du poste : gain appliqué, en
  * dixièmes de dB sous le plein niveau (-900 : rien) */
