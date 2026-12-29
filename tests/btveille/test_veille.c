@@ -210,7 +210,15 @@ static struct {
     bool hold, jam;
     uint32_t debt_x1000;
     uint64_t spk_got_all;
-} md = {.bt = true};
+    /* test_son : le modem est occupé ailleurs (son Wi-Fi démarre) et ne se réarme que `slow_ms` après chaque
+     * échange. La liaison tient, mais porte moins de son qu'il ne s'en joue (poste du 29/12/2026). */
+    uint32_t slow_ms;
+    TickType_t ready_due;
+    bool ready_late;
+    /* test_son : ce qu'il rattrape en plus de la vitesse normale après un blocage, en trames par seconde
+     * (20 000 : une fois et demie la vitesse ; 2 205 : 1,05 fois, des paquets plus petits) */
+    uint32_t catch_up;
+} md = {.bt = true, .catch_up = 20000u};
 
 static void md_phone_run(void)
 {
@@ -236,7 +244,7 @@ static void md_spk_run(void)
         md.spk_at = now_ms;
         return;
     }
-    uint32_t used = (now_ms - md.spk_at) * 44100u, more = (now_ms - md.spk_at) * 20000u;
+    uint32_t used = (now_ms - md.spk_at) * 44100u, more = (now_ms - md.spk_at) * md.catch_up;
     if (more > md.debt_x1000)
         more = md.debt_x1000;
     used += more;
@@ -276,7 +284,7 @@ void HAL_GPIO_WritePin(GPIO_TypeDef *g, uint32_t pin, GPIO_PinState s)
 /* PRÊT (actif bas) sur D12, comme sur le montage d'essai */
 GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *g, uint32_t pin)
 {
-    return g == GPIOJ && pin == GPIO_PIN_11 && md_alive() ? GPIO_PIN_RESET : GPIO_PIN_SET;
+    return g == GPIOJ && pin == GPIO_PIN_11 && md_alive() && !md.ready_late ? GPIO_PIN_RESET : GPIO_PIN_SET;
 }
 
 void TIM8_UP_TIM13_IRQHandler(void);
@@ -360,9 +368,21 @@ HAL_StatusTypeDef HAL_SPI_TransmitReceive_DMA(SPI_HandleTypeDef *h, const uint8_
     return HAL_OK;
 }
 
+static void ready_edge_now(void);
+
 static void xfer_end(SPI_HandleTypeDef *h)
 {
     HAL_SPI_TxRxCpltCallback(h);
+    if (md.slow_ms) {
+        md.ready_late = true;       /* occupé ailleurs : PRÊT viendra plus tard (deliver) */
+        md.ready_due = now_ms + md.slow_ms;
+        return;
+    }
+    ready_edge_now();
+}
+
+static void ready_edge_now(void)
+{
     /* Le modem se réarme aussitôt et le dit par un front de PRÊT, que la radio capte par un
      * temporisateur : sans ce front elle attendrait 5 ms avant de regarder le niveau de la ligne */
     if (md.spk && md_alive()) {
@@ -382,6 +402,10 @@ static void deliver(void)
     if (tm.pending && (int32_t)(now_ms - tm.due) >= 0) {
         tm.pending = false;
         xfer_end(&hspi);
+    }
+    if (md.ready_late && (int32_t)(now_ms - md.ready_due) >= 0) {
+        md.ready_late = false;
+        ready_edge_now();
     }
 }
 
@@ -417,7 +441,20 @@ void btctl_event(const char *m) {}
 void btctl_link(bool up) { ctl_up = up; }
 static bool spk_on;
 bool btctl_speaker_on(void) { return spk_on; }
-void btctl_tick(void) {}
+/* la radio a vu le modem manquer de son pour l'enceinte (btlink.c, peer_dry_watch) */
+static unsigned disturbed, disturbed_ms;
+void duoctl_disturbed(uint32_t ms, const char *what) { disturbed++; disturbed_ms = ms; }
+/* test_son : une autre tâche retient celle de la liaison `link_hold` ms, une fois (l'écran, des lignes écrites
+ * au journal par le port série) */
+static uint32_t link_hold;
+void btctl_tick(void)
+{
+    if (link_hold) {
+        uint32_t ms = link_hold;
+        link_hold = 0;
+        vTaskDelay(ms);
+    }
+}
 void btctl_get(btctl_status_t *s) { memset(s, 0, sizeof *s); }
 #ifndef VRAI_BTSPK
 void btspk_stats(btspk_stats_t *s) { memset(s, 0, sizeof *s); }
@@ -462,6 +499,7 @@ uint32_t btspk_produce(int16_t *d, uint32_t m)
     return m;
 }
 bool btspk_restarting(void) { return false; }      /* (la vraie conversion : test_son) */
+uint32_t btspk_dry_age_ms(void) { return UINT32_MAX; }
 #else
 /* La vraie conversion : son temps de calcul est compté, et ce qu'elle a converti aussi */
 static uint64_t made_all;
@@ -549,6 +587,16 @@ static void son(uint32_t ms)
     }
 }
 
+/* La sortie audio de la radio s'arrête `ms` (codec relancé : la station change de fréquence d'échantillonnage) :
+ * rien n'arrive à la recopie pendant ce temps */
+static void sans_son(uint32_t ms)
+{
+    TickType_t t0 = now_ms;
+    while (now_ms - t0 < ms)
+        vTaskDelay(1);
+    tap_at = now_ms;
+}
+
 /* Retard du son entre la sortie audio de la radio et l'enceinte : ce qui attend chez la radio, plus ce qui
  * attend chez le modem */
 static double retard(void)
@@ -590,8 +638,10 @@ int main(void)
         md.ph_stream = phone;
         md.ph_x1000 = 0;
         long long base = en_trop();
+        unsigned d0 = disturbed;
         son(20000);
         double r0 = retard();
+        CHECK(disturbed == d0);     /* (anneau du modem vide au départ : ce n'est pas avoir manqué de son) */
         printf("   régime établi : retard %.1f ms, %lld trames converties d'avance\n", r0, en_trop() - base);
         /* (192 ms : 100 chez la radio, 93 chez le modem ; ce qui est converti d'avance tient dans un paquet) */
         CHECK(r0 > 180 && r0 < 205 && en_trop() - base >= 0 && en_trop() - base <= BL_PCM_MAX_FRAMES);
@@ -647,6 +697,88 @@ int main(void)
             printf("   suspendu %u ms%s : retard %.1f ms une seconde après la reprise, %.1f à 10 s, %.1f à 30 s\n", (unsigned)pause[h],
                    h == 3 || h == 4 ? ", anneau vidé à la reprise" : "", r1, r10, r30);
             CHECK(r1 > 175 && r1 < 210 && r10 > 180 && r10 < 205 && r30 > 180 && r30 < 205);
+        }
+        /* 3. Le modem est occupé ailleurs un instant (son Wi-Fi démarre) : il ne se réarme que 18 ms après
+         * chaque échange. La liaison tient, mais porte trois fois moins de son qu'il ne s'en joue : son avance
+         * fond, puis il envoie du silence à l'enceinte. Ce son-là est resté chez la radio ; à la reprise le
+         * modem refait son avance, pas plus, et le reste était joué en retard pendant une demi-minute (poste du
+         * 29/12/2026 : 63 ms de silence à l'allumage du Wi-Fi, l'enceinte ne jouait plus avec le poste). Il doit
+         * être sauté : retard revenu une seconde et demie après. Et la radio doit avoir vu le modem à court de
+         * son, pour faire mesurer de nouveau le retard de l'enceinte. */
+        static const uint32_t lent[] = {120, 250, 400, 1000};
+        for (unsigned b = 0; b < sizeof lent / sizeof lent[0]; b++) {
+            son(3000);
+            md_spk_run();
+            md.spk_dry = 0;
+            unsigned seen = disturbed;
+            md.slow_ms = 18;
+            son(lent[b]);
+            md.slow_ms = 0;
+            son(1500);
+            double r = retard();
+            uint32_t dry = md.spk_dry / 44100u;
+            son(8500);
+            double r10 = retard();
+            printf("   modem occupé ailleurs %u ms : silence chez lui %u ms, retard %.1f ms 1,5 s après, %.1f à 10 s ; vu par la "
+                   "radio %u fois (%u ms)\n", (unsigned)lent[b], (unsigned)dry, r, r10, disturbed - seen, disturbed_ms);
+            CHECK(r > 175 && r < 210 && r10 > 180 && r10 < 205);
+            CHECK(dry ? disturbed == seen + 1 : disturbed == seen);
+        }
+        /* 4. La tâche de liaison retenue 40 ms toutes les 900 ms pendant trois minutes (quelques lignes écrites
+         * au journal, l'écran) : le modem ne vide pas son anneau, il n'y a rien à sauter, et la correction doit
+         * continuer de tourner. Avec un regard relancé à chaque retenue, elle restait gelée : retard de 192 à
+         * 217 ms, des sauts de 30 ms (relecture du 29/12/2026). */
+        {
+            son(5000);
+            double rmin = 1e9, rmax = 0;
+            unsigned seen = disturbed;
+            for (int i = 0; i < 200; i++) {
+                link_hold = 40;
+                for (int k = 0; k < 4; k++) {
+                    son(225);
+                    double r = retard();
+                    rmin = r < rmin ? r : rmin;
+                    rmax = r > rmax ? r : rmax;
+                }
+            }
+            printf("   liaison retenue 40 ms toutes les 900 ms, trois minutes : retard de %.1f à %.1f ms, vu par la radio %u fois\n",
+                   rmin, rmax, disturbed - seen);
+            CHECK(rmin > 140 && rmax < 205 && disturbed == seen);
+        }
+        /* 5. Blocage Bluetooth court (50 ms) rattrapé lentement, à 1,05 fois la vitesse : le modem doit ce son à
+         * l'enceinte et vient le chercher ; le sauter faisait tomber le retard de 39 ms (relecture du 29/12/2026) */
+        {
+            son(3000);
+            md.catch_up = 2205u;
+            double rmin = 1e9;
+            for (int i = 0; i < 10; i++) {
+                md.jam = true;
+                son(50);
+                md.jam = false;
+                son(1500);
+                double r = retard();
+                rmin = r < rmin ? r : rmin;
+                son(1500);
+            }
+            md.catch_up = 20000u;
+            printf("   10 blocages de 50 ms rattrapés à 1,05 fois la vitesse : retard au plus bas %.1f ms 1,5 s après\n", rmin);
+            CHECK(rmin > 165);         /* (146 quand ce son était sauté) */
+        }
+        /* 6. La sortie audio de la radio s'arrête 400 ms (codec relancé pour une station à une autre fréquence
+         * d'échantillonnage) : le modem manque de son, mais le retard revient de lui-même, et la radio ne fait
+         * pas mesurer de nouveau l'enceinte pour cela (relecture du 29/12/2026 : un silence et un bip six
+         * secondes après chaque changement de station) */
+        {
+            son(3000);
+            md_spk_run();
+            md.spk_dry = 0;
+            unsigned seen = disturbed;
+            sans_son(400);
+            son(3000);
+            double r = retard();
+            printf("   sortie audio arrêtée 400 ms : silence chez le modem %u ms, retard %.1f ms trois secondes après, vu par la "
+                   "radio %u fois\n", (unsigned)(md.spk_dry / 44100u), r, disturbed - seen);
+            CHECK(md.spk_dry > 0 && r > 175 && r < 210 && disturbed == seen);
         }
         md.spk = spk_on = false;
         md.ph_stream = false;

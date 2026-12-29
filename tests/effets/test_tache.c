@@ -183,14 +183,28 @@ static void ui_step(void)
     }
 }
 
+static struct { bool paused; uint32_t delay_s, buffer_s; } status;
+/* Le poste entier s'arrête un moment (un secteur de sa mémoire flash s'efface) : la tâche audio ne reprend la
+ * main qu'après, pendant que l'émetteur, lui, continue (le récepteur garde ses unités audio et les rend d'un
+ * coup). Et ce que l'écran a montré de pire comme retard, lu à chaque milliseconde. */
+static uint64_t freeze_until_us;
+static uint32_t shown_max, shown_prev, shown_flips;     /* le pire retard montré, et le nombre de fois où il a changé */
+static void a_freeze(int32_t ms) { freeze_until_us = now_us + (uint64_t)ms * 1000u; }
+
 void vTaskDelay(uint32_t ticks)
 {
     if (busy_start_us >= busy_from_us && now_us - busy_start_us > max_busy_us)
         max_busy_us = now_us - busy_start_us;
     uint64_t t_end = now_us + ticks * 1000ull;
-    while (now_us < t_end) {
+    while (now_us < t_end || now_us < freeze_until_us) {
         radio_step();
         ui_step();
+        if (status.delay_s > shown_max)
+            shown_max = status.delay_s;
+        if (status.delay_s != shown_prev) {
+            shown_prev = status.delay_s;
+            shown_flips++;
+        }
         cpu(1000);
     }
     radio_step();
@@ -259,7 +273,6 @@ static void on_slide(void) {}
 static dab_pad_t pad;
 static uint8_t au_buf[TS_AU_MAX];
 static int16_t stereo[2048 * 2];
-static struct { bool paused; uint32_t delay_s, buffer_s; } status;
 #define LIVE_LATENCY_MS 600
 #define PCM_TARGET_MS 300
 static void apply_volume(void) {}
@@ -349,6 +362,8 @@ static void fresh(uint32_t dec_us, double off_s)
     played_n = 0;
     paused = live_req = new_station = playing = tone_on = false;
     seek_req = 0;
+    freeze_until_us = 0;
+    shown_max = shown_prev = shown_flips = 0;
     phone = false;
     au_seq = AU0;
     next_sf_us = (uint64_t)(off_s * 1e6);
@@ -451,6 +466,91 @@ static void t_ordinaire(void)
     CHECK(breaks(2, 15) == 2 && underruns == 0);    /* le silence de la pause, rien d'autre */
     NEAR(lag_at(12) - lag_at(3), 3.0, 0.06);
     CHECK(status.delay_s == 3);
+
+    /* Radio 0.20.2. Le poste s'arrête une seconde et demie (poste du 29/12/2026 : un secteur de la mémoire flash
+     * s'effaçait, deux secondes après la mesure du retard de l'enceinte). Les unités audio reçues entre-temps
+     * arrivent d'un coup : sans rien faire, le poste reste 2,1 s derrière le direct, au lieu de 0,6, et l'écran
+     * montre un retard que personne n'a demandé. Il doit revenir au direct de lui-même, sans rien afficher. */
+    fresh(6000, 0);
+    at(10, a_freeze, 1500);
+    run(20);
+    NEAR(lag_at(9), 0.6, 0.15);
+    NEAR(lag_at(15), 0.6, 0.15);
+    NEAR(lag_at(19), 0.6, 0.15);
+    CHECK(shown_max == 0 && status.delay_s == 0 && reg_target == 28800);
+    /* un arrêt plus court laisse le poste sous le seuil : la régulation du direct le rattrape, sans saut */
+    fresh(6000, 0);
+    at(10, a_freeze, 400);
+    run(20);
+    CHECK(shown_max == 0 && status.delay_s == 0 && reg_target == 28800 && breaks(12, 20) == 0);
+    /* Un retard demandé, lui, se garde et s'affiche : pause de 3 s, puis le même arrêt du poste */
+    fresh(6000, 0);
+    at(5, a_pause, 1);
+    at(8, a_pause, 0);
+    at(12, a_freeze, 1500);
+    run(22);
+    NEAR(lag_at(11) - lag_at(3), 3.0, 0.06);
+    /* (le son déjà décodé a continué de jouer pendant l'arrêt : 1,2 s de plus, pas 1,5) */
+    NEAR(lag_at(20) - lag_at(3), 4.2, 0.2);
+    CHECK(status.delay_s >= 4 && status.delay_s <= 5 && shown_max <= 5);
+    /* de même après un saut de dix secondes en arrière */
+    fresh(6000, 0);
+    at(30, a_seek, -10);
+    at(34, a_freeze, 1500);
+    run(44);
+    NEAR(lag_at(42) - lag_at(29), 11.2, 0.2);
+    CHECK(status.delay_s >= 11 && status.delay_s <= 12);
+    /* Effets en service sans qu'aucun ne déplace la tête (mode Ambient laissé allumé, fenêtre fermée) : le même
+     * arrêt du poste. Le retard restait, s'affichait, et l'écran changeait cent cinquante fois en quarante
+     * secondes entre « EN DIRECT » et « −00:01 » (relecture du 29/12/2026). Rien ne doit s'afficher, et le
+     * poste revient au direct. */
+    static const int32_t gel[] = {700, 1500};
+    for (unsigned g = 0; g < 2; g++) {
+        fresh(6000, 0);
+        at(3, a_amb, 1);
+        at(10, a_freeze, gel[g]);
+        at(30, a_amb, 0);           /* (le son du mode Ambient ne se compare pas à l'émission : éteint pour finir) */
+        run(40);
+        /* (700 ms : le poste reste juste sous le seuil, c'est la régulation du direct qui le ramène, ce que ce
+         * banc ne joue pas ; 1500 ms : il revient d'un coup) */
+        if (g)
+            NEAR(lag_at(38), 0.6, 0.2);
+        else
+            CHECK(lag_at(38) < 1.3);
+        CHECK(shown_max == 0 && shown_flips == 0 && status.delay_s == 0 && reg_target == 28800);
+    }
+    /* fenêtre des effets ouverte sans rien régler, arrêt du poste, fenêtre refermée cinq secondes après */
+    fresh(6000, 0);
+    at(3, a_open, 1);
+    at(10, a_freeze, 1800);
+    at(17, a_open, 0);
+    run(30);
+    NEAR(lag_at(28), 0.6, 0.2);
+    CHECK(shown_max == 0 && status.delay_s == 0);
+    /* un effet qui déplace la tête (demi-vitesse pendant quatre secondes) : le retard pris est voulu, il se garde
+     * et s'affiche, même après un arrêt du poste */
+    fresh(6000, 0);
+    at(5, a_speed, 500);
+    at(9, a_speed, 1000);
+    at(14, a_freeze, 1500);
+    run(26);
+    CHECK(lag_at(24) - lag_at(3) > 2.5 && status.delay_s >= 3);
+    /* une pause d'un instant ne fait pas un retard demandé pour toujours : revenu au direct, il ne l'est plus */
+    fresh(6000, 0);
+    at(5, a_pause, 1);
+    at(5.3, a_pause, 0);
+    at(12, a_freeze, 1500);
+    run(22);
+    NEAR(lag_at(21), 0.6, 0.15);
+    CHECK(status.delay_s == 0);
+    /* et « DIRECT » rend au retard son statut : un arrêt du poste ensuite est rattrapé comme le premier */
+    fresh(6000, 0);
+    at(30, a_seek, -10);
+    at(34, a_live, 0);
+    at(38, a_freeze, 1500);
+    run(48);
+    NEAR(lag_at(47), 0.6, 0.15);
+    CHECK(status.delay_s == 0);
 
     /* −10 s, +10 s, puis −10 s deux fois */
     fresh(6000, 0);

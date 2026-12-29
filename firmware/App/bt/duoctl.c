@@ -41,16 +41,33 @@
 #define MIC_LOWER_LOUD 120      /* bip trop fort pour les micros : 12 dB de moins la fois suivante */
 #define MIC_NET_FOUND 300       /* ressemblance d'un bip trouvé, en millièmes (esp32/main/ecoute.c) */
 #define MIC_KEEP_STEP 4         /* un niveau n'est réécrit que s'il a bougé de 2 dB (pas de 0,5 dB) */
-/* Mesure refaite à la demande du module (« MIC REFAIRE » : le son vers l'enceinte a été interrompu) : cinq
- * secondes après la dernière interruption, et jamais moins de deux minutes après la mesure précédente.
- * Une liaison qui coupe sans cesse ne doit pas faire taire le poste toutes les deux minutes : chaque mesure
- * refaite double cet espacement (2, 4, 8 minutes… une demi-heure au plus), et une mesure d'office manquée
- * (enceinte dans une autre pièce : jamais entendue) arrête les suivantes. La connexion suivante de
- * l'enceinte, ou un réglage réussi à l'écran, remet tout à zéro. (Relecture du 28/12/2026 : une heure
- * d'écoute, une interruption toutes les 30 s, enceinte jamais entendue : 29 silences et 58 bips à fond.) */
+/* Mesure refaite parce que le son vers l'enceinte a été interrompu (« MIC REFAIRE » du module : sa liaison
+ * Bluetooth a bloqué ; duoctl_disturbed() : il a manqué de son) : cinq secondes après la dernière
+ * interruption, et jamais moins d'une minute après la mesure précédente (deux minutes jusqu'à la radio
+ * 0.20.1 : poste du 29/12/2026, enceinte restée décalée après l'allumage du Wi-Fi, que rien n'a remesurée).
+ * Une liaison qui coupe sans cesse ne doit pas faire taire le poste toutes les minutes : chaque mesure
+ * refaite double cet espacement (deux minutes, quatre, huit… une demi-heure au plus), et il ne repart du plus
+ * court qu'après un long calme, quatre fois l'espacement atteint. Une mesure d'office manquée (enceinte dans
+ * une autre pièce : jamais entendue) arrête les suivantes. La connexion suivante de l'enceinte, ou un réglage
+ * réussi à l'écran, remet tout à zéro. (Relecture du 28/12/2026 : une heure d'écoute, une interruption toutes
+ * les 30 s, enceinte jamais entendue : 29 silences et 58 bips à fond.) */
 #define MIC_REDO_SETTLE_MS 5000u
-#define MIC_REDO_EVERY_MS 120000u
+#define MIC_REDO_EVERY_MS 60000u
 #define MIC_REDO_MAX_MS 1920000u
+#define MIC_REDO_CALM 4u
+/* Contrôle. Une mesure d'office qui change le retard de plus de 10 ms est refaite trente secondes plus tard,
+ * programme revenu : le retard d'une enceinte n'est pas le même quatre secondes après sa connexion, ou juste
+ * après une interruption, que trente secondes plus tard (poste du 29/12/2026, JBL Flip 3 : 405 ms à la
+ * connexion, 445 ms mesurés à la main 33 et 36 secondes après elle, à 0,1 ms près ; entre les deux, le poste
+ * et elle ne jouaient plus ensemble ; sur le banc, le retard que la radio et le module y mettent ne bouge pas
+ * de 3 ms entre 4 et 25 secondes). Trente secondes et non vingt : c'est le délai où elle était posée. La série s'arrête dès qu'un contrôle confirme la mesure
+ * d'avant, ou retrouve le retard qui servait avant la série (ce qu'on avait mesuré entre-temps était
+ * passager) ; trois contrôles au plus. Le profil de l'enceinte ne garde que le retard d'une série finie :
+ * sinon il garderait le retard passager de la connexion, et la connexion suivante, le retrouvant, ne
+ * contrôlerait plus rien. */
+#define MIC_CHECK_MS 30000u
+#define MIC_CHECK_MOVED_MS 10u
+#define MIC_CHECKS 3
 /* Mesure d'office coupée par le poste lui-même (pause, sourdine, station qui change, réveil, veille) : ce n'est
  * pas l'enceinte qui a manqué. Elle reprend quand le poste le peut de nouveau, deux fois au plus : avec un
  * silence de quelques secondes, on touche volontiers quelque chose à ce moment-là. */
@@ -75,6 +92,7 @@ static struct {
     uint8_t addr[6];
     /* réglages en cours : ceux du profil de l'enceinte, ou ceux d'origine */
     uint16_t delay_ms;
+    uint16_t settled_ms;        /* celui que garde le profil : réglé à la main, ou mesuré par une série finie (MIC_CHECK_MS) */
     uint8_t vol_local, vol_remote;
     bool measured;
     uint8_t bips;
@@ -106,6 +124,10 @@ static struct {
     bool m_auto_off;            /* une mesure d'office a manqué : plus aucune jusqu'à la prochaine connexion */
     uint8_t m_resumes;          /* reprises d'une mesure d'office coupée par le poste (MIC_RESUMES au plus) */
     bool m_first;               /* la première mesure de cette connexion reste à faire : l'enceinte se tait jusque-là */
+    bool m_check;               /* la mesure en attente est un contrôle : à m_check_t, sans l'espacement des mesures refaites */
+    uint8_t m_checks;           /* contrôles déjà demandés dans la série en cours */
+    uint16_t m_base;            /* retard qui servait avant la série */
+    uint32_t m_check_t;
     bool m_loud;                /* bip de l'enceinte pas entendu : le son de recours la tient éveillée à l'essai suivant */
     uint32_t hold_t;            /* dernier passage dans hold_update */
     uint32_t hold_ms;           /* temps, depuis la connexion, où le poste a joué pendant qu'elle attendait */
@@ -148,7 +170,7 @@ static int16_t code_level(uint8_t code, int16_t unset)
 void duoctl_init(void)
 {
     spkprof_init();
-    d.delay_ms = duo_delay_ms(settings_get()->spk_delay);
+    d.delay_ms = d.settled_ms = duo_delay_ms(settings_get()->spk_delay);
     d.m_local = code_level(settings_get()->spk_mic & 0x7Fu, DUOCTL_MIC_LOCAL);
     d.m_remote = DUOCTL_MIC_REMOTE;
 }
@@ -157,7 +179,7 @@ void duoctl_init(void)
 static void load(bool use)
 {
     const spkprof_t *p = d.has_addr ? spkprof_find(d.addr, use) : NULL;
-    d.delay_ms = duo_delay_ms(p ? p->delay : settings_get()->spk_delay);
+    d.delay_ms = d.settled_ms = duo_delay_ms(p ? p->delay : settings_get()->spk_delay);
     d.vol_local = p ? p->vol_local : d.has_addr ? DUOCTL_LOCAL_DEFAULT : 0;
     d.vol_remote = p ? p->vol_remote : 0;
     d.measured = p && SPKPROF_MEASURED(p);
@@ -170,12 +192,25 @@ static void load(bool use)
     d.seq++;
 }
 
-/* Garde les réglages en cours dans le profil de l'enceinte connue. Sous verrou. */
+/* Le retard vient d'être réglé à la main (écran, page) : un contrôle en attente ne le déferait pas trente
+ * secondes plus tard, et un contrôle en cours est abandonné (mic_tick), son résultat ne s'y substitue pas.
+ * Sous verrou. */
+static void check_drop(void)
+{
+    if (d.m_check && d.m_state == M_IDLE)
+        d.m_pending = d.m_check = false;
+    else if (d.m_check)
+        d.m_cancel = true;
+    d.m_checks = 0;
+}
+
+/* Garde les réglages en cours dans le profil de l'enceinte connue. Sous verrou. Le retard gardé est
+ * `settled_ms` : pas celui d'une mesure qui attend son contrôle (MIC_CHECK_MS). */
 static void keep(bool measured)
 {
     d.measured = measured;
     if (d.has_addr) {
-        spkprof_put(d.addr, duo_delay_store(d.delay_ms), d.vol_local, d.vol_remote, measured, d.bip);
+        spkprof_put(d.addr, duo_delay_store(d.settled_ms), d.vol_local, d.vol_remote, measured, d.bip);
         d.changed_ms = platform_millis();
     }
     d.seq++;
@@ -219,7 +254,8 @@ void duoctl_set_delay(uint16_t ms)
 {
     bool general;
     LOCK();
-    d.delay_ms = duo_delay_ms(duo_delay_store(ms));     /* par pas de 5 ms, borné */
+    d.delay_ms = d.settled_ms = duo_delay_ms(duo_delay_store(ms));     /* par pas de 5 ms, borné */
+    check_drop();
     general = !d.has_addr;
     if (general)
         settings_get()->spk_delay = duo_delay_store(ms);
@@ -253,6 +289,7 @@ void duoctl_poll(void)
 }
 
 static void mic_fail(duoctl_why_t why, const char *what);
+static void hold_update(void);
 
 void duoctl_link(bool up)
 {
@@ -398,8 +435,10 @@ static void mic_end(duoctl_mic_t result, duoctl_why_t why)
     if (result != DUOCTL_MIC_NONE)
         d.m_resumes = 0;        /* menée à son terme : le compte des reprises repart */
     d.m_state = M_IDLE;
-    d.m_pending = d.m_asked = d.m_cancel = d.m_redo = false;
+    d.m_pending = d.m_asked = d.m_cancel = d.m_redo = d.m_check = false;
     d.m_first = false;          /* faite, manquée ou abandonnée : l'enceinte n'attend plus (hold_update) */
+    if (result != DUOCTL_MIC_OK)
+        d.m_checks = 0;         /* (réussie : mic_ok décide de la suite de la série) */
     if (result == DUOCTL_MIC_FAILED && !asked) {
         d.m_auto_off = true;    /* d'office et manquée : on n'insiste pas */
     } else if (result == DUOCTL_MIC_OK) {
@@ -636,16 +675,51 @@ static void mic_ok(long tenths, int lvl_local, int lvl_remote, int net_local, in
     mic_levels_keep();
     LOCK();
     unsigned was = d.delay_ms;
-    if (d.m_asked)
+    bool asked = d.m_asked;
+    if (asked)
         ms = (ms + d.m_prev + 1u) / 2u;
+    /* Faut-il un contrôle (MIC_CHECK_MS) ? Oui si cette mesure d'office a changé le retard, sauf si c'est pour
+     * retrouver celui d'avant la série. */
+    if (!d.m_checks)
+        d.m_base = (uint16_t)was;
+    unsigned moved = ms > was ? ms - was : was - ms, off = ms > d.m_base ? ms - d.m_base : d.m_base - ms;
+    bool back = d.m_checks && off <= MIC_CHECK_MOVED_MS;
+    bool check = !asked && !(settings_get()->spk_mic & 0x80u) && moved > MIC_CHECK_MOVED_MS && !back && d.m_checks < MIC_CHECKS;
     d.delay_ms = (uint16_t)ms;  /* à la milliseconde, pour cette connexion ; le profil le garde par pas de 5 ms */
     d.mic_ms = (uint16_t)ms;
-    keep(d.measured);
+    if (!check) {
+        d.settled_ms = (uint16_t)ms;
+        keep(d.measured);
+    }
     UNLOCK();
-    LOG("bt", "poste et enceinte, synchronisés par les micros du module : poste retardé de %u ms (%u avant)", ms, was);
+    /* (une seule ligne, et courte : chaque ligne retient la tâche de liaison une dizaine de millisecondes, et il
+     * s'en écrit déjà quatre à cet instant ; btlink.c, adv_poll) */
+    LOG("bt", "poste et enceinte, synchronisés par les micros du module : poste retardé de %u ms (%u avant)%s", ms, was,
+        check ? ", à contrôler dans 30 s" : d.m_checks ? back ? ", retard d'avant retrouvé : gardé" : ", contrôle fait : gardé" : "");
     (void)was;
     mic_apply_delay();
     mic_end(DUOCTL_MIC_OK, DUOCTL_WHY_NONE);
+    if (!check) {
+        d.m_checks = 0;
+        return;
+    }
+    uint32_t now = platform_millis();
+    LOCK();
+    bool go = d.spk && !d.m_auto_off && !d.m_asked;
+    if (go) {
+        /* (une interruption signalée pendant la mesure a fait redemander une mesure par mic_end : le contrôle en
+         * tient lieu, écoute longue ; sinon il écoute autour de cette mesure) */
+        d.m_checks++;
+        d.m_wide = d.m_redo;
+        d.m_pending = d.m_check = true;
+        d.m_redo = false;
+        d.m_tries = 0;
+        d.m_have_prev = false;
+        d.m_check_t = now + MIC_CHECK_MS;
+    } else {
+        d.m_checks = 0;
+    }
+    UNLOCK();
 }
 
 static void mic_err(const char *a)
@@ -686,6 +760,55 @@ static void mic_err(const char *a)
     }
 }
 
+/* Le son vers l'enceinte a été interrompu `ms` millisecondes : son retard est à mesurer de nouveau, une fois le
+ * son revenu pour de bon (MIC_REDO_SETTLE_MS) et pas trop souvent (m_redo_every) */
+static void mic_redo(unsigned long ms, const char *what)
+{
+    uint32_t now = platform_millis();
+    bool take, first;
+    LOCK();
+    bool autom = !(settings_get()->spk_mic & 0x80u);
+    take = d.spk && autom && !d.m_asked && !d.m_auto_off;
+    first = take && !d.m_redo && !d.m_again;
+    if (take && d.m_state == M_IDLE && d.m_pending && d.m_first) {
+        /* La première mesure de cette connexion reste à faire, et l'enceinte l'attend en silence : elle ne
+         * devient pas une mesure « refaite », espacée de la précédente. Elle laisse seulement le son se poser. */
+        d.m_wide = true;
+        d.m_can_t = now;
+        first = false;
+    } else if (take && d.m_state == M_IDLE && d.m_pending && d.m_check) {
+        /* Un contrôle attend déjà : il en tiendra lieu, une fois le son revenu pour de bon */
+        if ((int32_t)(d.m_check_t - (now + MIC_REDO_SETTLE_MS)) < 0)
+            d.m_check_t = now + MIC_REDO_SETTLE_MS;
+        d.m_wide = true;
+        first = false;
+    } else if (take && d.m_state == M_IDLE) {
+        if (!d.m_pending) {
+            d.m_tries = 0;
+            d.m_have_prev = false;
+            d.m_wide = true;        /* il a pu changer de beaucoup */
+            /* (après un long calme, l'espacement repart du plus court) */
+            if (d.m_done && now - d.m_done_t >= MIC_REDO_CALM * d.m_redo_every)
+                d.m_redo_every = MIC_REDO_EVERY_MS;
+        }
+        d.m_pending = d.m_redo = true;
+        d.m_redo_t = now;
+    } else if (take) {
+        d.m_again = true;
+    }
+    UNLOCK();
+    /* (dit une fois par mesure à refaire : une liaison qui bloque sans cesse ne remplit pas le journal) */
+    if (first)
+        LOG("bt", "le son vers l'enceinte a été interrompu %lu ms (%s) : son retard sera mesuré de nouveau", ms, what);
+    (void)ms, (void)what;       /* (pour le journal) */
+}
+
+void duoctl_disturbed(uint32_t ms, const char *what)
+{
+    mic_redo(ms, what);
+    hold_update();
+}
+
 /* Message « MIC … » du module */
 static void mic_event(const char *a)
 {
@@ -707,33 +830,7 @@ static void mic_event(const char *a)
     } else if (!strncmp(a, "REFAIRE", 7)) {
         /* Le son vers l'enceinte a été interrompu (liaison Bluetooth bloquée, téléphone qui se relie) : elle a
          * vidé puis refait son avance, et son retard n'est sans doute plus celui qui a été mesuré */
-        uint32_t now = platform_millis();
-        bool take, first;
-        LOCK();
-        bool autom = !(settings_get()->spk_mic & 0x80u);
-        take = d.spk && autom && !d.m_asked && !d.m_auto_off;
-        first = take && !d.m_redo && !d.m_again;
-        if (take && d.m_state == M_IDLE && d.m_pending && d.m_first) {
-            /* La première mesure de cette connexion reste à faire, et l'enceinte l'attend en silence : elle ne
-             * devient pas une mesure « refaite », espacée de la précédente. Elle laisse seulement le son se poser. */
-            d.m_wide = true;
-            d.m_can_t = now;
-            first = false;
-        } else if (take && d.m_state == M_IDLE) {
-            if (!d.m_pending) {
-                d.m_tries = 0;
-                d.m_have_prev = false;
-                d.m_wide = true;        /* il a pu changer de beaucoup */
-            }
-            d.m_pending = d.m_redo = true;
-            d.m_redo_t = now;
-        } else if (take) {
-            d.m_again = true;
-        }
-        UNLOCK();
-        /* (dit une fois par mesure à refaire : une liaison qui bloque sans cesse ne remplit pas le journal) */
-        if (first)
-            LOG("bt", "le son vers l'enceinte a été interrompu %lu ms : son retard sera mesuré de nouveau", strtoul(a + 7, NULL, 10));
+        mic_redo(strtoul(a + 7, NULL, 10), "liaison Bluetooth");
     } else if (sscanf(a, "OK %ld %d %d %d %d %d %u", &t, &v[0], &v[1], &v[2], &v[3], &v[4], &loud) >= 6) {
         if (d.m_state == M_FLASH) {
             d.m_heard = true;
@@ -768,11 +865,16 @@ static void mic_tick(void)
             d.m_resumes++;
             LOG("bt", "synchro par les micros du module : coupée par le poste, reprise dès qu'il le pourra (%u sur %u)",
                 (unsigned)d.m_resumes, (unsigned)MIC_RESUMES);
-            bool first = d.m_first;
+            bool first = d.m_first, check = d.m_check;
+            uint8_t checks = d.m_checks;
             mic_end(DUOCTL_MIC_NONE, DUOCTL_WHY_NONE);
             LOCK();
             d.m_pending = true;
             d.m_first = first;      /* c'était la première de la connexion : l'enceinte l'attend toujours */
+            d.m_check = check;      /* ou un contrôle : il le reste, sa série aussi */
+            d.m_checks = checks;
+            if (check)
+                d.m_redo = false;
             /* (et si le module a signalé une interruption pendant elle, mic_end vient d'en faire une mesure
              * « refaite », espacée de deux minutes : pas celle que l'enceinte attend en silence) */
             if (first)
@@ -791,7 +893,9 @@ static void mic_tick(void)
         if (pending && (cancel || no == DUOCTL_WHY_SPEAKER))
             mic_end(DUOCTL_MIC_NONE, DUOCTL_WHY_NONE);
         else if (pending && !no && now - d.m_can_t >= DUOCTL_MIC_SETTLE_MS &&
-                 /* redemandée par le module : une fois le son revenu pour de bon, et pas trop souvent */
+                 /* contrôle : à son heure */
+                 (!d.m_check || (int32_t)(now - d.m_check_t) >= 0) &&
+                 /* refaite après une interruption : une fois le son revenu pour de bon, et pas trop souvent */
                  (!d.m_redo || (now - d.m_redo_t >= MIC_REDO_SETTLE_MS && (!d.m_done || now - d.m_done_t >= d.m_redo_every))))
             mic_begin(now);
         break;
@@ -855,6 +959,8 @@ duoctl_why_t duoctl_mic_start(void)
         d.m_asked = d.m_pending = true;
         d.m_cancel = false;
         d.m_redo = d.m_again = false;   /* (demandée à l'écran : ni l'attente ni l'espacement des mesures refaites d'office) */
+        d.m_check = false;              /* (ni contrôle : ses deux mesures d'accord en tiennent lieu) */
+        d.m_checks = 0;
         if (!d.m_moved)
             d.m_before = d.delay_ms;
         if (d.m_state == M_IDLE) {      /* (sinon celle de la connexion est en cours : elle devient celle-ci) */
@@ -882,8 +988,10 @@ void duoctl_mic_auto(bool on)
     LOCK();
     settings_t *s = settings_get();
     s->spk_mic = (uint8_t)((s->spk_mic & 0x7Fu) | (on ? 0u : 0x80u));
-    if (!on && !d.m_asked && d.m_state == M_IDLE)
+    if (!on && !d.m_asked && d.m_state == M_IDLE) {
+        check_drop();
         d.m_pending = d.m_first = false;
+    }
     d.seq++;
     UNLOCK();
     settings_save();
@@ -934,7 +1042,8 @@ bool duoctl_event(const char *m)
             err = "ENCEINTE";
         else {
             LOCK();
-            d.delay_ms = duo_delay_ms(duo_delay_store((uint16_t)v[0]));
+            d.delay_ms = d.settled_ms = duo_delay_ms(duo_delay_store((uint16_t)v[0]));
+            check_drop();
             d.vol_local = (uint8_t)-v[1];
             d.vol_remote = (uint8_t)-v[2];
             keep(v[3] != 0);

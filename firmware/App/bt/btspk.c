@@ -74,6 +74,27 @@ static uint32_t watch_level;
 #define WATCH_STEP_MS 200
 #define WATCH_FALL 1500u        /* en 200 ms, un module qui rattrape en prend plus de 4000 ; ne rattrape pas : aucune */
 #define WATCH_NEAR 1440u        /* à 30 ms de l'avance visée : il n'y a plus rien en trop */
+/* Le même regard, sans que le module ait cessé de demander. Quand il est occupé ailleurs (son Wi-Fi démarre),
+ * la liaison tient mais porte moins de son qu'il ne s'en joue : son avance fond, il envoie du silence à
+ * l'enceinte, et le son qu'il n'a pas pris reste ici. À la reprise il refait son avance, pas plus : il n'a rien
+ * rattrapé, le silence est joué. Ce qui reste ici en trop était alors joué en retard, et la correction mettait
+ * une demi-minute à le résorber, à 0,3 % par seconde : poste et enceinte ne jouaient plus ensemble tout ce temps
+ * (poste du 29/12/2026 : 63 ms de silence à l'allumage du Wi-Fi ; banc tests/btveille, test_son, 3). Jusqu'à la
+ * radio 0.20.1, ce son en trop n'était regardé qu'après un silence du module, ou sauté quand ce qui lui manque
+ * bondissait d'une demande à la suivante, ce qui n'arrive pas quand la liaison ralentit sans s'arrêter. Dès
+ * qu'il y a 40 ms de trop ici, on regarde donc s'il fond ; sinon il est sauté.
+ * Seulement si le module a vidé son anneau entre-temps (ce qui lui manque a atteint toute son avance) : c'est
+ * le signe qu'il a joué du silence. Sans cela le son en trop vient d'un blocage de sa liaison Bluetooth, anneau
+ * plein : il le doit à l'enceinte et viendra le chercher, parfois lentement, et le sauter faisait tomber le
+ * retard de 39 ms pour vingt secondes ; ou d'une liaison retenue 40 ms de temps en temps, et le regard,
+ * relancé à chaque fois, empêchait la correction de tourner (relecture du 29/12/2026). */
+#define WATCH_START 1920u
+#define WATCH_EMPTY (BTSPK_PEER_AHEAD - 240u)   /* à un paquet près de toute son avance */
+static bool peer_empty;         /* il a vidé son anneau depuis qu'il y a du son en trop ici */
+/* La sortie audio de la radio s'est arrêtée (codec relancé : la station change de fréquence d'échantillonnage)
+ * et la conversion s'est trouvée à sec : quand, pour la liaison (btspk_dry_age_ms) */
+static TickType_t dry_at;
+static bool dry_ever;
 /* Le module ne peut pas devoir plus d'une demi-seconde (24000 trames à 48 kHz) : ce qui reste ici au-delà,
  * avance comprise, est vieux quoi qu'il arrive. Pendant un long silence du module, seul ce son-là, le plus
  * récent, est gardé (l'anneau en tient 680 ms). */
@@ -81,6 +102,11 @@ static uint32_t watch_level;
 #define STALE (KEEP + 2400u)
 static uint32_t ov_seen;        /* blocs que la recopie n'a pas pu écrire, au dernier regard */
 static bool jumped;             /* du son a été sauté ici depuis la dernière demande : ce qui était converti d'avance date d'avant */
+/* Pour le journal : pourquoi la conversion repart comme au départ, et ce qu'elle saute ou rejoue alors. Les six
+ * premières fois depuis la connexion de l'enceinte, puis une sur seize. (Poste du 29/12/2026 : le journal ne
+ * disait rien de ce que la radio avait fait du son pendant et après une interruption.) */
+static const char *why;
+static uint32_t restarts;
 
 /* ---------------------------------------------------------------- recopie (interruption) */
 
@@ -152,6 +178,10 @@ void btspk_enable(bool en)
         started = false;
         idle = false;
         watching = jumped = false;
+        peer_empty = false;
+        dry_ever = false;
+        why = NULL;
+        restarts = 0;
         ov_seen = overruns;
         wr_on = wr;
         on = true;
@@ -234,6 +264,8 @@ void btspk_peer_need(uint32_t frames)
         frames = BTSPK_PEER_AHEAD;
     if (frames >= peer_need + EMPTIED)
         emptied = true;
+    if (frames >= WATCH_EMPTY)
+        peer_empty = true;
     peer_need = frames;
 }
 
@@ -269,6 +301,7 @@ uint32_t btspk_produce(int16_t *dst, uint32_t max)
         started = false;
         watching = false;
         wr_on = w;
+        why = "la liaison n'a rien porté, l'anneau de la radio a débordé";
     } else if (started && w - ipos > STALE) {
         /* Le module ne prend plus rien depuis longtemps (liaison Bluetooth bloquée, son suspendu) : on ne
          * garde que le son le plus récent, ce qu'il peut devoir à l'enceinte plus l'avance. S'il ne vient
@@ -302,8 +335,19 @@ uint32_t btspk_produce(int16_t *dst, uint32_t max)
     }
     if (emptied) {
         emptied = false;
+        if (started)
+            why = "le module a vidé son avance";
         started = false;
         watching = false;
+    }
+    /* du son en trop ici alors qu'il demande toujours, et qu'il a vidé son anneau (plus haut, WATCH_START). Au
+     * départ aussi : il prend alors son avance en 100 ms, et le regard s'arrête de lui-même. */
+    if (started && w - ipos <= TARGET + WATCH_NEAR)
+        peer_empty = false;             /* plus rien en trop : ce qu'il a vidé est refait */
+    if (started && !watching && max && peer_empty && w - ipos > TARGET + WATCH_START) {
+        watching = true;
+        watch_at = now;
+        watch_level = w - ipos;
     }
     if (watching && started) {
         uint32_t level = w - ipos;
@@ -314,6 +358,7 @@ uint32_t btspk_produce(int16_t *dst, uint32_t max)
             if (level + WATCH_FALL > watch_level) {
                 started = false;        /* il ne le prend pas : du vieux son, on repart comme au départ */
                 watching = false;
+                why = "le module n'a pas repris le son resté ici";
             } else {
                 watch_at = now;
                 watch_level = level;
@@ -325,6 +370,14 @@ uint32_t btspk_produce(int16_t *dst, uint32_t max)
          * retard (ce qui précède dans l'anneau date de l'écoute d'avant) */
         if (w - wr_on < ahead + TAPS)
             return 0;
+        if (why) {
+            int32_t skip = (int32_t)(w - ahead - ipos);         /* trames sautées ; négatif : rejouées */
+            if (restarts < 6 || restarts % 16u == 0)
+                LOG("btspk", "le son vers l'enceinte repart (%s) : %ld ms %s, %lu fois depuis sa connexion", why,
+                    (long)((skip < 0 ? -skip : skip) / 48), skip < 0 ? "rejoués" : "sautés", (unsigned long)restarts + 1u);
+            restarts++;
+            why = NULL;
+        }
         restart(w, ahead);
         started = true;
     }
@@ -361,10 +414,18 @@ uint32_t btspk_produce(int16_t *dst, uint32_t max)
          * correction refaire l'avance à sa butée, ce qui prenait plus d'une minute. */
         started = false;
         wr_on = w;
+        why = "la sortie audio de la radio s'est arrêtée";
+        dry_at = now;
+        dry_ever = true;
         return n;
     }
     regulate(w - ipos);
     return n;
+}
+
+uint32_t btspk_dry_age_ms(void)
+{
+    return dry_ever ? (uint32_t)(xTaskGetTickCount() - dry_at) * portTICK_PERIOD_MS : UINT32_MAX;
 }
 
 bool btspk_restarting(void)

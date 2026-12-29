@@ -69,6 +69,9 @@ typedef struct {
 void fx_get(fx_status_t *st);
 /* Aucun effet réglé (la fenêtre peut être ouverte) */
 bool fx_neutral(void);
+/* Un effet réglé déplace la tête par rapport au direct : vitesse, envers, boucle, scratch. Pas le mode Ambient,
+ * ni la fenêtre seulement ouverte : le retard pris pendant ce temps n'a pas été demandé (radio.c, late_wanted). */
+bool fx_shifts(void);
 
 /* --- Moteur (tâche audio) ------------------------------------------------------------------ */
 

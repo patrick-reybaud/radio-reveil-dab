@@ -35,6 +35,10 @@ uint32_t btspk_produce(int16_t *dst, uint32_t max);
  * vidé chez le module, son resté trop longtemps ici) ? Le son déjà converti et pas encore parti (btlink.c,
  * spk_stage) est alors d'avant ce nouveau départ : il ne doit pas partir. */
 bool btspk_restarting(void);
+/* Depuis combien de temps la conversion s'est trouvée à sec pour la dernière fois, la sortie audio de la radio
+ * arrêtée (UINT32_MAX : jamais depuis que l'enceinte joue). Le module manque alors de son sans que le retard de
+ * l'enceinte ait à être mesuré de nouveau : il revient de lui-même. Tâche de liaison. */
+uint32_t btspk_dry_age_ms(void);
 
 typedef struct {
     bool on;

@@ -950,6 +950,45 @@ static void do_seek(int32_t seconds, bool fx_on)
     ts_seek_back(back > 0 ? (uint32_t)back : 0);
 }
 
+/* Le retard sur le direct a été demandé : pause, saut en arrière, effets. Sinon c'est un retard subi : la tâche
+ * audio n'a pas tourné pendant une seconde (un secteur de la mémoire flash qui s'efface suspend les lectures de
+ * la banque 2, storage_flash.c), les unités audio se sont entassées dans la file, et le poste se retrouvait
+ * 1,2 s derrière le direct sans rien pour le ramener : à ce seuil exact, l'écran passait sans fin de « EN
+ * DIRECT » à « −00:01 » (poste du 29/12/2026, après la sauvegarde du retard de l'enceinte). Un retard subi
+ * ne s'affiche pas, et le poste revient de lui-même au direct au bout d'une seconde. De même effets en service,
+ * quand aucun ne déplace la tête (mode Ambient, fenêtre seulement ouverte). Sans matériel : make -C tests/effets. */
+static bool late_wanted;
+static uint32_t late_since;     /* depuis quand le poste est en retard sans qu'on l'ait demandé ; 0 : il ne l'est pas */
+#define LATE_UNWANTED_MS 1000u
+
+static void late_want(void)
+{
+    late_wanted = true;
+    late_since = 0;
+}
+
+/* À chaque régulation (toutes les 100 ms). `live` : le poste est au direct ; `can` : il joue, à vitesse normale ;
+ * `ms` : son retard. Rend vrai si ce retard est à montrer. */
+static bool late_step(bool live, bool can, uint32_t now, uint32_t ms)
+{
+    if (live) {
+        late_wanted = false;    /* revenu au direct : par la touche, une autre station, ou de lui-même */
+        late_since = 0;
+    } else if (!late_wanted && can) {
+        if (!late_since) {
+            late_since = now ? now : 1u;
+        } else if (now - late_since >= pdMS_TO_TICKS(LATE_UNWANTED_MS)) {
+            LOG("radio", "retard de %lu ms pris sans qu'on l'ait demandé : retour au direct", (unsigned long)ms);
+            late_since = 0;
+            live_req = true;    /* au tour suivant, comme la touche « DIRECT » */
+        }
+    } else {
+        late_since = 0;
+    }
+    (void)ms;                   /* (pour le journal) */
+    return !live && late_wanted;
+}
+
 static void audio_task(void *arg)
 {
     (void)arg;
@@ -1047,6 +1086,8 @@ static void audio_task(void *arg)
             int32_t seconds = seek_req;
             seek_req = 0;
             taskEXIT_CRITICAL();
+            if (seconds < 0)
+                late_want();            /* (un saut en avant ne fait que réduire un retard déjà voulu) */
             do_seek(seconds, fx_on);
         }
 
@@ -1054,6 +1095,8 @@ static void audio_task(void *arg)
          * décodeur, une demi-seconde en avance. La pause y arrête la tête, et la file différée garde
          * le retard pris, quel que soit l'effet. */
         if (fx_wanted()) {
+            if (paused || fx_shifts())
+                late_want();            /* (pause, vitesse, envers, boucle, scratch : le retard qui en sort est voulu) */
             if (!fx_on) {
                 /* Le son qui attend dans le tampon de sortie (0,3 s) retarderait chaque geste : on
                  * n'en garde que 50 ms, et la tête se place sur la bande là où il s'arrête. Cela ne
@@ -1092,9 +1135,10 @@ static void audio_task(void *arg)
                     audio_out_regulate(total, out_rate * LIVE_LATENCY_MS / 1000);
                 else
                     audio_out_regulate(0, 0);
+                bool shown = late_step(live && !paused, playing && fx_steady(), now, total * 1000u / out_rate);
                 LOCK();
                 status.paused = paused;
-                status.delay_s = live && !paused ? 0 : total / out_rate;
+                status.delay_s = shown || paused ? total / out_rate : 0;
                 status.buffer_s = ts_buffered_aus() * frames_per_au / out_rate;
                 UNLOCK();
             }
@@ -1128,6 +1172,7 @@ static void audio_task(void *arg)
         }
 
         if (paused) {
+            late_want();
             if (!was_paused) {
                 /* On reprendra exactement là où l'on s'est arrêté : le PCM déjà décodé est jeté,
                  * le lecteur du tampon différé recule d'autant, et la bande des effets avec lui */
@@ -1196,11 +1241,12 @@ static void audio_task(void *arg)
             } else {
                 audio_out_regulate(0, 0);
             }
+            /* Retard subi (plus haut, late_wanted) : pas affiché, et rattrapé d'un coup s'il dure */
+            uint32_t late_ms = ts_delay_aus() * au_ms + audio_out_level() * 1000 / out_rate;
+            bool shown = late_step(live, playing && !prebuffer, now, late_ms);
             LOCK();
             status.paused = paused;
-            status.delay_s = (ts_delay_aus() * au_ms + audio_out_level() * 1000 / out_rate) / 1000;
-            if (live)
-                status.delay_s = 0;
+            status.delay_s = shown ? late_ms / 1000 : 0;
             status.buffer_s = ts_buffered_aus() * au_ms / 1000;
             UNLOCK();
         }

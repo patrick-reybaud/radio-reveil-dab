@@ -47,6 +47,12 @@ static uint32_t active_base, write_off, generation;
 /* Registre de sauvegarde n° 2 du RTC (0 : heure réglée, 1 : dernier réveil sonné) */
 #define GUARD_REG RTC_BKP_DR2
 static uint32_t bad_addr;            /* un mot illisible commence ici : fin forcée du journal, 0 = aucun */
+/* Pour le journal : écritures depuis le démarrage, et pourquoi la dernière n'a pas tenu dans le secteur. Un
+ * changement de secteur efface l'autre, ce qui arrête le poste une à deux secondes (plus haut) : savoir à quel
+ * rythme le secteur se remplit dit s'il faut s'en occuper (poste du 29/12/2026 : effacement en pleine écoute,
+ * deux secondes après la mesure du retard de l'enceinte). */
+static uint32_t writes, written;
+static const char *full_why;
 static volatile uint32_t guard_at;   /* enregistrement en cours de lecture, 0 hors lecture */
 
 static bool in_sector(uint32_t addr, uint32_t base)
@@ -163,16 +169,20 @@ static bool program(uint32_t addr, const uint8_t *src, uint32_t len)
 
 static bool append(uint32_t base, uint32_t *off, uint16_t key, const void *data, uint16_t len, uint32_t gen)
 {
-    if (*off + rec_size(len) > SECTOR_SIZE || beyond(base, *off))
+    if (*off + rec_size(len) > SECTOR_SIZE || beyond(base, *off)) {
+        full_why = beyond(base, *off) ? "mot illisible" : "secteur plein";
         return false;
+    }
     /* Jamais sur une zone qui n'est pas vierge. Après une coupure pendant l'écriture des données,
      * l'en-tête manque et la position libre retombe sur des mots déjà écrits : les reprogrammer les
      * rendrait illisibles. L'appelant recopie alors le journal dans l'autre secteur. */
     guard_at = base + *off;
     bool blank = erased((const void *)(base + *off), rec_size(len));
     guard_at = 0;
-    if (!blank)
+    if (!blank) {
+        full_why = "écriture coupée auparavant";
         return false;
+    }
     rec_hdr_t h;
     memset(&h, 0xFF, sizeof h);
     h.magic = MAGIC;
@@ -181,6 +191,7 @@ static bool append(uint32_t base, uint32_t *off, uint16_t key, const void *data,
     h.seq = gen;
     h.crc = crc32(data, len);
     /* données d'abord, en-tête ensuite : un enregistrement n'est valide qu'une fois complet */
+    full_why = "écriture refusée par la mémoire";
     if (!program(base + *off + WORD, data, len))
         return false;
     if (!program(base + *off, (const uint8_t *)&h, WORD))
@@ -292,14 +303,19 @@ bool storage_write(store_key_t key, const void *buf, size_t len)
     xSemaphoreTake(lock, portMAX_DELAY);
     bool ok = append(active_base, &write_off, key, buf, (uint16_t)len, generation);
     if (!ok) {
-        uint32_t old = active_base;
+        uint32_t old = active_base, was = write_off;
+        const char *cause = full_why;
         ok = compact((uint16_t)key) && append(active_base, &write_off, key, buf, (uint16_t)len, generation);
-        log_write(ok ? LOG_INFO : LOG_ERROR, "store", "compactage %s", ok ? "ok" : "ERREUR");
+        log_write(ok ? LOG_INFO : LOG_ERROR, "store", "compactage %s (%s à %lu octets, clé %u de %u octets ; depuis le démarrage, %lu "
+                  "écritures, %lu octets)", ok ? "ok" : "ERREUR", cause, (unsigned long)was, (unsigned)key, (unsigned)len,
+                  (unsigned long)writes, (unsigned long)written);
         /* L'ancien secteur garde un mot illisible : l'effacer maintenant que tout est recopié,
          * sinon sa relecture lèverait de nouveau la faute après une coupure de courant */
         if (ok && bad_addr && in_sector(bad_addr, old))
             erase(old == sector_base(SECTOR_A) ? SECTOR_A : SECTOR_B);
     }
+    writes++;
+    written += rec_size((uint16_t)len);
     xSemaphoreGive(lock);
     return ok;
 }

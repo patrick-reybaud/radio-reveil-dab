@@ -62,8 +62,17 @@
  *                     MIC REFAIRE <ms>                 le son vers l'enceinte a été interrompu ce temps (liaison
  *                                                      Bluetooth bloquée, téléphone qui se relie) : son retard a
  *                                                      pu changer. La mesure est refaite cinq secondes après la
- *                                                      dernière interruption, jamais moins de deux minutes après
- *                                                      la précédente, si le réglage « à chaque connexion » est mis
+ *                                                      dernière interruption, jamais moins d'une minute après
+ *                                                      la précédente (puis deux minutes, quatre… quand les
+ *                                                      interruptions se suivent), si le réglage « à chaque
+ *                                                      connexion » est mis
+ *
+ * Radio 0.20.2. Deux choses de plus refont la mesure, sans rien demander au module :
+ *   - la radio voit elle-même que le module a manqué de son pour l'enceinte (son anneau vide dans un relevé de la
+ *     liaison, btlink.c) : il a joué du silence à la place, ce que « MIC REFAIRE » ne signalait pas ;
+ *   - une mesure d'office qui change le retard de plus de 10 ms est contrôlée trente secondes plus tard, programme
+ *     revenu, trois fois au plus : le retard d'une enceinte juste après sa connexion ou après une interruption
+ *     n'est pas toujours celui qu'elle garde ensuite. Le profil de l'enceinte ne garde que le retard contrôlé.
  *
  * L'écoute est courte, autour du retard connu, quand l'enceinte a déjà été mesurée ; longue (100 à 1000 ms)
  * la première fois, au second essai quand le premier n'a rien trouvé, et après une interruption. Le bip de
@@ -167,6 +176,9 @@ void duoctl_poll(void);
 /* Depuis la tâche de liaison */
 void duoctl_link(bool up);
 bool duoctl_event(const char *msg);     /* true : c'était un message SYNC */
+/* Le son vers l'enceinte a été interrompu `ms` millisecondes, pour la raison `what` (une ligne du journal) : son
+ * retard sera mesuré de nouveau, comme après un « MIC REFAIRE » du module. Tâche de liaison. */
+void duoctl_disturbed(uint32_t ms, const char *what);
 /* À chaque tour : `speaker_on` l'enceinte joue, `addr` son adresse telle que le module la donne (vide ou
  * NULL si aucune n'est gardée), `ringing` un réveil ou un minuteur sonne, `awake` le poste est en marche (en
  * veille son ampli est coupé : pas de mesure) */

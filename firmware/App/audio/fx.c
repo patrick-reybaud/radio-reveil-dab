@@ -385,6 +385,11 @@ bool fx_neutral(void)
     return p_speed == 1000 && !p_reverse && !p_loop_ms && !p_ambient && !p_scratch;
 }
 
+bool fx_shifts(void)
+{
+    return p_speed != 1000 || p_reverse || p_loop_ms || p_scratch;
+}
+
 void fx_get(fx_status_t *st)
 {
     st->engaged = engaged;

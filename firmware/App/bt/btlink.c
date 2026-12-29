@@ -10,6 +10,7 @@
 #include "btaudio.h"
 #include "btctl.h"
 #include "bugctl.h"
+#include "duoctl.h"
 #include "btspk.h"
 #include "btlink_proto.h"
 #include "fwupdate.h"
@@ -432,6 +433,23 @@ static bool wait_flag(const volatile bool *flag, const volatile bool *flag2, uin
     return *flag;
 }
 
+static struct {
+    bool pending;
+    TickType_t at;
+    uint16_t radio_ms, module_ms;
+    int16_t ppm;
+} adv;
+#define ADV_LATER_MS 500u
+
+static void adv_poll(void)
+{
+    if (!adv.pending || xTaskGetTickCount() - adv.at < pdMS_TO_TICKS(ADV_LATER_MS))
+        return;
+    adv.pending = false;
+    LOG("bt", "avance du son vers l'enceinte à la mesure : radio %u ms (%d ppm), module %u ms", (unsigned)adv.radio_ms,
+        (int)adv.ppm, (unsigned)adv.module_ms);
+}
+
 static void on_event(const char *msg)
 {
     /* Les demandes de la page au sujet du journal ne s'y écrivent pas : elle le lit par morceaux,
@@ -455,9 +473,57 @@ static void on_event(const char *msg)
     bugctl_event(msg);           /* déclaration d'un bug : de même */
     if (replay_link_event(msg))
         return;
+    /* Mesure du retard de l'enceinte : ce que la radio et le module gardaient d'avance à ce moment-là. Le reste
+     * du retard mesuré est à l'enceinte ; d'une mesure à l'autre, on voit ainsi qui a bougé. Relevé avant que la
+     * mesure soit traitée, écrit plus tard (adv_poll) : chaque ligne du journal retient cette tâche une dizaine
+     * de millisecondes (port série), celles d'une fin de mesure en font déjà 35, et à 46 la conversion croit que
+     * le module a vidé son avance et repart pour rien (relecture du 29/12/2026). */
+    if (!strncmp(msg, "MIC OK ", 7)) {
+        btspk_stats_t k;
+        btspk_stats(&k);
+        adv.radio_ms = (uint16_t)(k.level / 48u);
+        adv.ppm = (int16_t)k.ppm;
+        adv.module_ms = (uint16_t)((uint32_t)st.spk_fill * 10u / 441u);
+        adv.at = xTaskGetTickCount();
+        adv.pending = true;
+    }
     btctl_event(msg);
     if (!strncmp(msg, "HELLO", 5))
         snprintf(st.hello, sizeof st.hello, "%s", msg + (msg[5] == ' ' ? 6 : 5));
+}
+
+/* Le module a-t-il manqué de son pour l'enceinte ? Il en garde 93 ms d'avance ; quand la liaison ne lui en porte
+ * plus pendant plus longtemps que cela (lui ou la radio arrêtés un instant : son Wi-Fi qui démarre, un secteur de
+ * la mémoire flash de la radio qui s'efface), son anneau se vide et il envoie du silence à l'enceinte. Rien ne
+ * le disait à la radio, et l'enceinte restait décalée du poste jusqu'à la mesure suivante, faite à la main (poste
+ * du 29/12/2026 : 0,8 s de silence deux secondes après la mesure, puis 63 ms à l'allumage du Wi-Fi). Un relevé
+ * presque vide, une fois le flux parti, le dit ; la mesure est redemandée quand l'anneau est de nouveau à
+ * moitié plein. Pas quand c'est la sortie audio de la radio qui s'était arrêtée (codec relancé pour une station
+ * qui n'est pas à 48 kHz) : le retard revient alors de lui-même, et la mesure aurait fait taire le poste pour
+ * rien six secondes après chaque changement de station (relecture du 29/12/2026). */
+#define SPK_PRIMED 2048u
+#define SPK_DRY 256u
+static bool peer_primed, peer_dry;
+static TickType_t peer_dry_at;
+
+static void peer_dry_watch(void)
+{
+    if (!st.peer_spk || !btctl_speaker_on()) {
+        peer_primed = peer_dry = false;
+        return;
+    }
+    if (st.spk_fill >= SPK_PRIMED) {
+        if (peer_dry) {
+            peer_dry = false;
+            uint32_t ms = (uint32_t)(xTaskGetTickCount() - peer_dry_at) * portTICK_PERIOD_MS;
+            if (btspk_dry_age_ms() > ms + 1000u)
+                duoctl_disturbed(ms, "le module a manqué de son");
+        }
+        peer_primed = true;
+    } else if (peer_primed && !peer_dry && st.spk_fill <= SPK_DRY) {
+        peer_dry = true;
+        peer_dry_at = xTaskGetTickCount();
+    }
 }
 
 static TickType_t down_since;     /* la liaison est absente depuis ce tick */
@@ -686,6 +752,10 @@ static bool exchange(void)
         return false;
     }
     st.packets++;
+    /* (l'heure de cet échange, prise avant de traiter ce qu'il porte : un message qui fait écrire plusieurs lignes
+     * au journal retient la tâche des dizaines de millisecondes, et le relevé suivant en était daté d'autant
+     * trop tard) */
+    TickType_t done_at = xTaskGetTickCount();
 
     if (!bl_check(rx_buf)) {
         if (dump_left) {
@@ -771,7 +841,8 @@ static bool exchange(void)
              * joué pendant la pause. */
             st.spk_at = st.xfer_at;
         }
-        st.xfer_at = xTaskGetTickCount();
+        peer_dry_watch();
+        st.xfer_at = done_at;
         /* Son du téléphone dans la demi-seconde. L'échéance n'est comparée à l'heure que tant
          * qu'elle est fraîche : comparée sans cela, une échéance vieille de plus de 2^31 ms (25 jours
          * de marche sans téléphone) redevenait « à venir » pour 25 jours, et la liaison enchaînait
@@ -975,6 +1046,7 @@ static void link_task(void *arg)
             probe_modem();
         }
         rate_poll();
+        adv_poll();
         if (req_tone_ms) {
             uint32_t ms = req_tone_ms;
             req_tone_ms = 0;
