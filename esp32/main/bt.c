@@ -174,35 +174,199 @@ static struct {
 } tx;
 static volatile uint32_t spk_out_frames, spk_silence, spk_packets, spk_late;
 static volatile uint32_t spk_wait_max;     /* la plus longue de ces attentes, en ms (bt_stats_log) */
+static volatile uint32_t spk_late_max;     /* le plus grand retard du son dû à l'enceinte, au-dessus de l'ordinaire, en ms */
 
-/* Le son vers l'enceinte a été interrompu : un paquet que la liaison radio n'a pas pris pendant SPK_GAP_MS,
- * du son sauté après un long blocage, ou la suspension le temps qu'un téléphone se relie. L'enceinte a alors
- * vidé son avance, puis l'a refaite à sa façon : son retard n'est plus celui que la radio a mesuré, et le
- * poste et elle ne jouent plus ensemble (poste du 28/12/2026). La radio en est prévenue (« MIC REFAIRE ») et
- * mesure de nouveau, une fois le son revenu pour de bon. Pas pendant les cinq premières secondes : la radio
- * mesure d'elle-même à chaque connexion. */
-#define SPK_GAP_MS 150u
+/* Le son vers l'enceinte a été interrompu : la liaison radio l'a retenu, ou il a été suspendu (un téléphone
+ * se relie, l'enceinte a mis le flux en pause). L'enceinte a alors vidé son avance, puis l'a refaite à sa
+ * façon : son retard n'est plus celui que la radio a mesuré, et le poste et elle ne jouent plus ensemble
+ * (poste du 28/12/2026). La radio en est prévenue (« MIC REFAIRE ») et mesure de nouveau, cinq secondes après
+ * le dernier de ces messages. Pas pendant les cinq premières secondes : la radio mesure d'elle-même à chaque
+ * connexion.
+ *
+ * Ce qui compte pour l'enceinte, c'est le RETARD du son : ce qui lui est dû à cet instant et qu'elle n'a pas
+ * encore reçu. Il a trois parts : ce qui reste à encoder, le paquet qui attend son tour, et les paquets de son
+ * confiés au contrôleur, qu'il garde tant que l'enceinte ne les a pas reçus (`air`). Jusqu'au module 0.19.0,
+ * seul un paquet resté 150 ms à attendre son tour comptait pour une interruption. Deux trous passaient donc
+ * sans que la radio le sache, et l'enceinte restait décalée (poste du 01/01/2027 : « à chaque trou dans la
+ * transmission je constate une désynchro ») : celui que le contrôleur encaisse seul, parce qu'il prend encore
+ * plusieurs paquets quand plus rien ne passe, et celui que font des attentes courtes qui s'ajoutent (chaque
+ * paquet retenu 100 ms, et le son a vite une demi-seconde de retard sans qu'un seul ait attendu 150 ms).
+ *
+ * Ce retard se juge au-dessus de l'ORDINAIRE (`lag.base`), le plus petit retard que cette liaison donne : un
+ * contrôleur qui garde chaque paquet 80 ms, radio partagée avec le Wi-Fi, donne 100 ms de retard en permanence
+ * sans que l'enceinte manque de rien. À SPK_LATE_MS au-dessus, l'avance de l'enceinte a pu y passer : c'est dit
+ * à la radio une fois le retard fini, ou toutes les deux secondes tant qu'il dure.
+ *
+ * Trois règles, chacune née d'un défaut montré par la relecture du 01/01/2027 :
+ * - Un retard est FINI quand il est resté une seconde sous le seuil, pas quand il est retombé tout en bas : sur
+ *   une liaison qui donne d'ordinaire des à-coups de 80 ou 100 ms, il n'y retombe jamais, le message était
+ *   redit toutes les deux secondes sans fin, et la radio, qui attend cinq secondes de calme, ne mesurait plus.
+ * - L'ordinaire ne suit pas le retard. Il est cherché pendant les cinq premières secondes du flux ; ensuite il
+ *   ne monte qu'à la fin d'un retard (il devient le plus petit retard de la seconde de calme : l'enceinte a
+ *   refait son avance à ce niveau-là), et ne descend que vers un niveau retrouvé dans chacune des trois
+ *   dernières secondes (à la fin d'un trou tous les paquets gardés passent d'un coup, et le retard tombe un
+ *   instant ; sur une liaison aux à-coups, lui ne retombe tout en bas qu'un instant par à-coup). Un ordinaire qui
+ *   montait de lui-même avalait les retards lents : trois marches de 100 ms à quinze secondes d'écart, 330 ms
+ *   en tout, sans un message. S'il est monté de SPK_LATE_MS ou plus à la fin d'un retard, sa retombée est dite
+ *   aussi (`lag.high`) : un retard de deux minutes n'était dit « fini » qu'en son milieu.
+ * - Une liaison AGITÉE (`lag.busy` : cinq messages en trente secondes, retards et retombées) ne fait pas crier
+ *   sans fin : le seuil passe à ce qu'elle fait d'ordinaire (le plus grand retard des dix secondes d'avant)
+ *   plus SPK_LATE_ROOM_MS, jusqu'à ce qu'elle se calme. (Troisième relecture : un contrôleur qui garde les
+ *   paquets 250 ms pendant quatre secondes, puis 20 ms pendant quatre, faisait dire un retard et une retombée
+ *   à chaque tour, sans fin, et la radio n'avait jamais ses cinq secondes de calme.)
+ * Et un retard qui dure depuis deux secondes alors que les paquets partent à l'heure (rien n'attend d'être
+ * encodé : tout le retard est dans le contrôleur) s'est POSÉ : il est fini lui aussi, et devient l'ordinaire.
+ * C'est le cas d'un contrôleur qui se met à garder les paquets plus longtemps (le Wi-Fi s'allume). Pas celui
+ * d'un blocage, où plus rien ne part : il est redit tant qu'il dure, pour que la radio ne mesure pas au
+ * milieu. */
+#define SPK_LATE_MS 150u
+#define SPK_LATE_CALM_MS 1000u
+#define SPK_LATE_FIND_MS 10u        /* au départ du flux, l'ordinaire monte d'une milliseconde par ce temps */
+#define SPK_LATE_ROOM_MS 50u
+#define SPK_LATE_MANY 5u
+#define SPK_LATE_MANY_MS 30000u
+#define SPK_LATE_PEAK_MS 10000u
 #define SPK_GAP_WARM_MS 5000u
 #define SPK_GAP_EVERY_MS 2000u      /* un message au plus par deux secondes */
+#define SPK_USUAL_MS 30000u         /* l'ordinaire est écrit au journal ce temps après le départ du flux */
 static uint32_t spk_started_ms, spk_gap_said_ms, spk_gaps;
 static bool spk_gap_said;
 
-static void spk_gap(uint32_t ms)
+/* Paquets de son confiés au contrôleur et que l'enceinte n'a pas encore reçus. La pile compte, par liaison,
+ * les paquets en route (num_packets_sent), mais de toute sorte : les réponses de signalisation y sont aussi,
+ * et six d'entre elles passaient pour 120 ms de son en retard (relecture du 01/01/2027). Les paquets d'une
+ * liaison passent dans l'ordre. Chaque paquet de son reçoit donc son rang parmi tous ceux partis sur la
+ * liaison (ceux que le contrôleur a dit passés, plus ceux en route, lui compris), et il est passé quand le
+ * contrôleur en a dit passés autant (« Number Of Completed Packets », hci_handler). */
+#define SPK_AIR_MAX 24u             /* au-delà le son a déjà un tiers de seconde de retard : le compte s'arrête là */
+static struct {
+    hci_con_handle_t handle;        /* la liaison de l'enceinte, telle que la pile la connaît */
+    uint32_t done;                  /* paquets de cette liaison que le contrôleur a dit passés */
+    uint32_t top;                   /* le plus haut rang donné */
+    uint32_t seq[SPK_AIR_MAX];      /* rang de chaque paquet de son en route */
+    uint8_t frames[SPK_AIR_MAX];    /* et ses trames */
+    uint8_t first, count;
+} air;
+
+enum { LAG_LINK, LAG_PHONE, LAG_PAUSE, LAG_FELL };
+static struct {
+    /* l'ordinaire */
+    bool based;
+    uint32_t base;      /* en ms */
+    uint32_t rise_at;
+    uint32_t f_lo[4], f_at;     /* plus petit retard de la seconde en cours et des trois d'avant */
+    uint8_t f_n;
+    uint32_t high;      /* niveau où l'ordinaire est monté d'un coup, à la fin d'un retard ; 0 : aucun */
+    /* liaison agitée */
+    bool busy;
+    uint32_t peak, peak_now, peak_at;   /* plus grand retard des dix secondes d'avant, de celles en cours */
+    uint32_t said_at[SPK_LATE_MANY - 1u];   /* instants des derniers messages (retards et retombées) */
+    uint8_t said_n;
+    /* le retard en cours, et ce qui reste à dire à la radio */
+    bool on;            /* le son est en retard en ce moment */
+    bool calm;          /* … mais sous le seuil depuis `calm_at` */
+    uint32_t calm_at;
+    uint32_t w_lo[2], w_at;     /* plus petit retard de la dernière seconde, par moitiés */
+    bool owed;          /* une interruption reste à dire à la radio */
+    uint8_t why;        /* LAG_LINK : retard pris sur la liaison radio ; LAG_FELL : retard retombé ; sinon suspension */
+    uint32_t since;     /* début de ce qui reste à dire */
+    uint32_t max;       /* le plus grand retard depuis, au-dessus de l'ordinaire, en ms */
+    uint32_t air;       /* le plus grand nombre de paquets de son gardés par le contrôleur depuis */
+    uint32_t held;      /* durée de la suspension, ou retard retombé, en ms */
+    /* relevé de l'ordinaire pour le journal, une fois par connexion */
+    uint32_t born, lo, hi, air_hi;
+    bool seen, told;
+} lag;
+
+/* La liaison de l'enceinte. (Par son adresse : le numéro de liaison n'est pas retenu quand l'appareil était
+ * déjà relié au moment où il a été choisi pour enceinte.) */
+static hci_connection_t *spk_link(void)
+{
+    return hci_connection_for_bd_addr_and_type(spk.id.addr, BD_ADDR_TYPE_ACL);
+}
+
+/* Un paquet de son de `frames` trames vient d'être confié au contrôleur */
+static void air_sent(uint8_t frames)
+{
+    hci_connection_t *c = spk_link();
+    if (!c)
+        return;
+    if (air.handle != c->con_handle) {      /* (autre liaison : le compte repart) */
+        air.handle = c->con_handle;
+        air.done = air.top = 0;
+        air.count = 0;
+    }
+    if (air.count == SPK_AIR_MAX) {         /* (plein : le plus ancien est oublié) */
+        air.first = (uint8_t)((air.first + 1u) % SPK_AIR_MAX);
+        air.count--;
+    }
+    /* Son rang. Il ne peut qu'avancer : quand le contrôleur est plein, la pile donne la main dès qu'il rend
+     * compte d'un paquet passé, avant que ce compte rendu arrive ici (L2CAP le reçoit le premier), et `done`
+     * a alors un compte rendu de retard. */
+    uint32_t rank = air.done + c->num_packets_sent;
+    if ((int32_t)(rank - air.top) <= 0)
+        rank = air.top + 1u;
+    air.top = rank;
+    unsigned i = (air.first + air.count) % SPK_AIR_MAX;
+    air.seq[i] = rank;
+    air.frames[i] = frames;
+    air.count++;
+}
+
+/* Le contrôleur dit `n` paquets de la liaison `handle` passés */
+static void air_done(hci_con_handle_t handle, uint16_t n)
+{
+    if (handle != air.handle)
+        return;
+    air.done += n;
+    while (air.count && (int32_t)(air.done - air.seq[air.first]) >= 0) {
+        air.first = (uint8_t)((air.first + 1u) % SPK_AIR_MAX);
+        air.count--;
+    }
+}
+
+/* Trames de son gardées par le contrôleur, et en combien de paquets */
+static uint32_t air_frames(uint32_t *packets)
+{
+    hci_connection_t *c = spk_link();
+    uint32_t n = c && c->con_handle == air.handle ? air.count : 0, frames = 0;
+    if (n && n > c->num_packets_sent)
+        n = c->num_packets_sent;    /* (jamais plus que ce que la pile compte en route, de toute sorte) */
+    for (uint32_t k = 1; k <= n; k++)
+        frames += air.frames[(air.first + air.count - k) % SPK_AIR_MAX];
+    *packets = n;
+    return frames;
+}
+
+/* `what` : ce qui est arrivé, pour le journal du poste. Rend vrai si c'est dit à la radio. */
+static bool spk_gap(uint32_t ms, const char *what)
 {
     uint32_t now = btstack_run_loop_get_time_ms();
     if (spk.state != SPK_STREAMING || now - spk_started_ms < SPK_GAP_WARM_MS)
-        return;
+        return false;
     if (spk_gap_said && now - spk_gap_said_ms < SPK_GAP_EVERY_MS)
-        return;
+        return false;
     spk_gap_said = true;
     spk_gap_said_ms = now;
     /* au journal les cinq premières fois, puis une fois sur trente : une liaison qui bloque sans cesse ne le
      * remplit pas (la radio, elle, est prévenue à chaque fois) */
     if (spk_gaps < 5 || spk_gaps % 30u == 0)
-        ESP_LOGW(TAG, "enceinte : son interrompu %lu ms, son retard est à mesurer de nouveau (%lu fois depuis sa connexion)",
-                 (unsigned long)ms, (unsigned long)spk_gaps + 1u);
+        ESP_LOGW(TAG, "enceinte : %s ; retard à mesurer de nouveau (%lu fois)", what, (unsigned long)spk_gaps + 1u);
     spk_gaps++;
     link_event("MIC REFAIRE %lu", (unsigned long)ms);
+    return true;
+}
+
+/* Le flux a été suspendu depuis `since` : à dire à la radio, à son tour (spk_late_watch) */
+static void lag_owe(uint32_t now, uint32_t since, uint8_t why)
+{
+    if (!lag.owed) {
+        lag.owed = true;
+        lag.since = since;
+        lag.max = lag.air = 0;
+    }
+    lag.held = now - since;
+    lag.why = why;
 }
 
 /* Débit du son vers l'enceinte. Le module n'a qu'une radio : quand elle sert aussi un téléphone qui joue,
@@ -342,12 +506,11 @@ static void send_media(void)
     uint32_t waited = btstack_run_loop_get_time_ms() - tx.asked_ms;
     if (waited > spk_wait_max)
         spk_wait_max = waited;
-    if (waited >= SPK_GAP_MS)
-        spk_gap(waited);
     if (!tx.frames)
         return;
     tx.sbc[0] = tx.frames;  /* en-tête SBC du paquet A2DP : nombre de trames */
     a2dp_source_stream_send_media_payload_rtp(spk.cid, source_seid, 0, tx.rtp_ts, tx.sbc, tx.sbc_count + 1);
+    air_sent(tx.frames);
     tx.rtp_ts += tx.frames * enc->num_audio_frames(&enc_ctx);
     tx.sbc_count = 0;
     tx.frames = 0;
@@ -385,6 +548,8 @@ static void fill_sbc(void)
 #define PHONE_SETUP_MS 12000u
 #define PHONE_SETTLE_MS 1000u
 static uint32_t tx_hold_until;                              /* 0 : pas de suspension */
+static bool tx_paused;                                      /* l'enceinte a mis le flux en pause… */
+static uint32_t tx_paused_ms;                               /* … à cet instant */
 static uint32_t tx_hold_since;                              /* son début */
 static hci_con_handle_t arriving = HCI_CON_HANDLE_INVALID;  /* liaison du téléphone qui arrive */
 
@@ -394,6 +559,169 @@ static void tx_hold(uint32_t ms)
     if (!tx_hold_until)
         tx_hold_since = now;
     tx_hold_until = until ? until : 1u;
+}
+
+/* Retard du son dû à l'enceinte, à chaque pas de la minuterie (voir SPK_LATE_MS) */
+static void spk_late_watch(uint32_t now)
+{
+    uint32_t packets, frames = air_frames(&packets);
+    uint32_t ms = (tx.samples_ready + (tx.frames + frames) * enc->num_audio_frames(&enc_ctx)) * 10u / 441u;
+    bool warm = now - lag.born < SPK_GAP_WARM_MS;
+    /* l'ordinaire */
+    if (!lag.based) {
+        lag.based = true;
+        lag.base = ms;
+        lag.rise_at = lag.peak_at = lag.w_at = now;
+        lag.w_lo[0] = lag.w_lo[1] = ms;
+    } else if (warm) {
+        /* départ du flux : on le cherche, il monte de 100 ms par seconde et descend aussitôt */
+        uint32_t up = (now - lag.rise_at) / SPK_LATE_FIND_MS;
+        lag.base += up;
+        lag.rise_at += up * SPK_LATE_FIND_MS;
+        if (ms < lag.base)
+            lag.base = ms;
+    }
+    /* (il ne descend que vers un niveau retrouvé dans chacune des trois dernières secondes) */
+    if (now - lag.f_at >= 1000u || !lag.f_n) {
+        lag.f_lo[3] = lag.f_lo[2];
+        lag.f_lo[2] = lag.f_lo[1];
+        lag.f_lo[1] = lag.f_lo[0];
+        lag.f_lo[0] = ms;
+        lag.f_at = now;
+        if (lag.f_n < 4u)
+            lag.f_n++;
+        uint32_t low = lag.f_lo[1] > lag.f_lo[2] ? lag.f_lo[1] : lag.f_lo[2];
+        if (lag.f_lo[3] > low)
+            low = lag.f_lo[3];
+        if (lag.f_n == 4u && !lag.on && low < lag.base)
+            lag.base = low;
+    } else if (ms < lag.f_lo[0]) {
+        lag.f_lo[0] = ms;
+    }
+    uint32_t over = ms > lag.base ? ms - lag.base : 0;
+    if (over > spk_late_max)
+        spk_late_max = over;
+    /* la dernière seconde */
+    if (now - lag.w_at >= SPK_LATE_CALM_MS / 2u) {
+        lag.w_lo[1] = lag.w_lo[0];
+        lag.w_lo[0] = ms;
+        lag.w_at = now;
+    } else if (ms < lag.w_lo[0]) {
+        lag.w_lo[0] = ms;
+    }
+    uint32_t w_lo = lag.w_lo[0] < lag.w_lo[1] ? lag.w_lo[0] : lag.w_lo[1];
+    /* (au journal, une fois par connexion : ce qu'est l'ordinaire avec cette enceinte, pour juger des seuils) */
+    if (!lag.told && !warm) {
+        if (!lag.seen || ms < lag.lo)
+            lag.lo = ms;
+        if (ms > lag.hi)
+            lag.hi = ms;
+        if (packets > lag.air_hi)
+            lag.air_hi = packets;
+        lag.seen = true;
+        if (now - lag.born >= SPK_USUAL_MS) {
+            lag.told = true;
+            ESP_LOGI(TAG, "enceinte : en temps ordinaire, son en retard de %lu à %lu ms, %lu paquets au plus au contrôleur (%u trames par paquet)",
+                     (unsigned long)lag.lo, (unsigned long)lag.hi, (unsigned long)lag.air_hi, tx.per_packet);
+        }
+    }
+    /* ce que la liaison fait d'ordinaire, et le seuil */
+    if (now - lag.peak_at >= SPK_LATE_PEAK_MS) {
+        lag.peak = lag.peak_now;
+        lag.peak_now = 0;
+        lag.peak_at = now;
+        if (lag.busy && lag.peak + SPK_LATE_ROOM_MS <= SPK_LATE_MS) {
+            lag.busy = false;
+            ESP_LOGI(TAG, "enceinte : liaison radio calmée, un retard de %u ms est de nouveau dit", (unsigned)SPK_LATE_MS);
+        }
+    }
+    if (over > lag.peak_now)
+        lag.peak_now = over;
+    uint32_t limit = SPK_LATE_MS;
+    if (lag.busy && lag.peak + SPK_LATE_ROOM_MS > limit)
+        limit = lag.peak + SPK_LATE_ROOM_MS;
+    /* un retard qui s'était installé retombe */
+    if (lag.high && lag.base + SPK_LATE_MS <= lag.high) {
+        if (!lag.owed) {
+            lag.owed = true;
+            lag.since = now;
+            lag.max = lag.air = 0;
+        }
+        lag.held = lag.high - lag.base;
+        lag.why = LAG_FELL;
+        lag.high = 0;
+    }
+    if (over >= limit && !lag.on) {
+        lag.on = true;
+        lag.calm = false;
+        if (!lag.owed) {
+            lag.owed = true;
+            lag.since = now;
+            lag.max = lag.air = lag.held = 0;
+            lag.why = LAG_LINK;
+        }
+    }
+    if (lag.on) {
+        if (over > lag.max)
+            lag.max = over;
+        if (packets > lag.air)
+            lag.air = packets;
+        /* Fini : resté une seconde sous le seuil ; ou posé : il dure depuis deux secondes, et les paquets
+         * partent à l'heure (moins de 50 ms de son attendent d'être encodées). L'enceinte a refait son avance
+         * à ce niveau-là : c'est l'ordinaire à présent. */
+        bool settled = now - lag.since >= SPK_GAP_EVERY_MS && tx.samples_ready < 2205u;
+        if (over >= limit)
+            lag.calm = false;
+        else if (!lag.calm) {
+            lag.calm = true;
+            lag.calm_at = now;
+        }
+        if (settled || (lag.calm && now - lag.calm_at >= SPK_LATE_CALM_MS)) {
+            lag.on = false;
+            if (w_lo >= lag.base + SPK_LATE_MS)
+                lag.high = w_lo;
+            if (w_lo > lag.base)
+                lag.base = w_lo;
+        }
+    }
+    if (!lag.owed)
+        return;
+    /* Dit une fois le retard fini ; tant qu'il dure, toutes les deux secondes. Et jamais plus d'un message par
+     * deux secondes : celui-ci attend son tour. */
+    if (lag.on && now - lag.since < SPK_GAP_EVERY_MS)
+        return;
+    if (spk_gap_said && now - spk_gap_said_ms < SPK_GAP_EVERY_MS)
+        return;
+    char what[112];
+    if (lag.why == LAG_LINK)
+        snprintf(what, sizeof what, "son en retard de %lu ms au plus en %lu ms (ordinaire %lu ms, contrôleur %lu paquets)%s",
+                 (unsigned long)lag.max, (unsigned long)(now - lag.since), (unsigned long)lag.base, (unsigned long)lag.air,
+                 lag.on ? ", encore" : "");
+    else if (lag.why == LAG_FELL)
+        snprintf(what, sizeof what, "son revenu d'un retard de %lu ms", (unsigned long)lag.held);
+    else
+        snprintf(what, sizeof what, "son suspendu %lu ms (%s)", (unsigned long)lag.held,
+                 lag.why == LAG_PHONE ? "un téléphone se relie" : "pause de l'enceinte");
+    if (spk_gap(lag.held > lag.max ? lag.held : lag.max, what) && (lag.why == LAG_LINK || lag.why == LAG_FELL)) {
+        /* liaison agitée ? C'est le cinquième message en trente secondes. */
+        bool many = lag.said_n == SPK_LATE_MANY - 1u && now - lag.said_at[0] < SPK_LATE_MANY_MS;
+        if (lag.said_n == SPK_LATE_MANY - 1u)
+            memmove(&lag.said_at[0], &lag.said_at[1], sizeof lag.said_at - sizeof lag.said_at[0]);
+        else
+            lag.said_n++;
+        lag.said_at[lag.said_n - 1u] = now;
+        if (many && !lag.busy) {
+            lag.busy = true;
+            if (lag.peak_now > lag.peak)
+                lag.peak = lag.peak_now;
+            ESP_LOGW(TAG, "enceinte : liaison radio agitée, seuls les retards de plus de %lu ms seront dits",
+                     (unsigned long)(lag.peak + SPK_LATE_ROOM_MS));
+        }
+    }
+    lag.owed = lag.on;
+    lag.why = LAG_LINK;
+    lag.since = now;
+    lag.max = lag.air = lag.held = 0;
 }
 
 static void tx_timer_cb(btstack_timer_source_t *t)
@@ -415,7 +743,7 @@ static void tx_timer_cb(btstack_timer_source_t *t)
          * qu'elle joue maintenant (btspk.c). */
         audio_flush(audio_spk);
         ESP_LOGI(TAG, "enceinte : le son reprend");
-        spk_gap(now - tx_hold_since);
+        lag_owe(now, tx_hold_since, LAG_PHONE);
     }
     tx.last_ms = now;
     uint32_t n = dt * 44100u + tx.frac;
@@ -426,8 +754,8 @@ static void tx_timer_cb(btstack_timer_source_t *t)
     if (tx.samples_ready > 22050u) {
         spk_late += tx.samples_ready - 22050u;
         tx.samples_ready = 22050u;
-        spk_gap(500);
     }
+    spk_late_watch(now);
     if (tx.ready_to_send)
         return;
     /* entre deux paquets : le débit qui convient à ce que la radio du module porte en ce moment */
@@ -443,14 +771,28 @@ static void tx_timer_cb(btstack_timer_source_t *t)
     }
 }
 
-static void tx_start(void)
+/* `resumed` : le flux repart après une pause que l'enceinte a demandée, sans nouvelle connexion. La radio ne
+ * mesurera pas d'elle-même : c'est à lui dire, et les cinq secondes du départ ne s'appliquent pas. */
+static void tx_start(bool resumed)
 {
+    uint32_t now = btstack_run_loop_get_time_ms();
     btstack_run_loop_remove_timer(&tx.timer);
     memset(&tx, 0, sizeof tx);
     tx_hold_until = 0;
-    spk_started_ms = btstack_run_loop_get_time_ms();
-    spk_gap_said = false;
-    spk_gaps = 0;
+    memset(&air, 0, sizeof air);
+    air.handle = HCI_CON_HANDLE_INVALID;
+    if (resumed) {
+        /* (l'ordinaire d'avant la pause vaut toujours ; seul le retard en cours est oublié) */
+        lag.on = lag.calm = lag.owed = false;
+        if (tx_paused)
+            lag_owe(now, tx_paused_ms, LAG_PAUSE);
+    } else {
+        memset(&lag, 0, sizeof lag);
+        lag.born = now;
+        spk_started_ms = now;
+        spk_gap_said = false;
+        spk_gaps = 0;
+    }
     tx.max_payload = btstack_min(a2dp_max_media_payload_size(spk.cid, source_seid), SBC_STORAGE - 1);
     /* Autant de trames par paquet au débit réduit qu'au plus haut : les paquets partent à la même cadence,
      * plus petits. Une enceinte qui règle son avance en nombre de paquets garde ainsi le même retard quand
@@ -458,6 +800,7 @@ static void tx_start(void)
     uint16_t full = sbc_frame_len(spk_sbc.blocks, spk_sbc.subbands, spk_sbc.mode, spk_sbc.max_bp);
     int n = full ? (tx.max_payload - 1) / full : 15;
     tx.per_packet = (uint8_t)(n < 1 ? 1 : n > 15 ? 15 : n);
+    tx_paused = false;
     audio_flush(audio_spk);
     btstack_run_loop_set_timer_handler(&tx.timer, tx_timer_cb);
     btstack_run_loop_set_timer(&tx.timer, TX_TIMER_MS);
@@ -483,24 +826,28 @@ void bt_stats_log(void)
         packets = spk_packets;
         late = spk_late;
         spk_wait_max = 0;
+        spk_late_max = 0;
         starved = 0;
         return;
     }
     /* Au journal du poste seulement quand le son a manqué. Deux causes, que cette ligne départage : le
-     * module garde 93 ms de son d'avance. Si la liaison radio avec l'enceinte a tenu un paquet plus longtemps
-     * que cela, c'est elle (portée, Wi-Fi au même moment) : tout est dû d'un coup à la reprise, et l'avance
-     * n'y suffit pas. Sinon c'est le son de la radio qui n'est pas arrivé à temps. Les cinq premières fois,
-     * puis une fois par minute : le journal ne s'en remplit pas. */
+     * module garde 93 ms de son d'avance. Si la liaison radio avec l'enceinte a retenu le son plus longtemps
+     * que cela (un paquet qui attend son tour, ou le son dû en retard : spk_late_watch), c'est elle (portée,
+     * Wi-Fi au même moment) : tout est dû d'un coup à la reprise, et l'avance n'y suffit pas. Sinon c'est le son
+     * de la radio qui n'est pas arrivé à temps. Les cinq premières fois, puis une fois par minute : le journal
+     * ne s'en remplit pas. */
     uint32_t stall = spk_wait_max, waiting = tx.ready_to_send ? btstack_run_loop_get_time_ms() - tx.asked_ms : 0;
+    uint32_t behind = spk_late_max;
     spk_wait_max = 0;
+    spk_late_max = 0;
     if (waiting > stall)
         stall = waiting;        /* il attend encore */
     if (spk_silence != silence || spk_late != late) {
         if (starved < 5 || starved % 12 == 0)
-            ESP_LOGW(TAG, "enceinte : en 5 s, %lu trames de silence, %lu sautées ; %s (un paquet a attendu %lu ms), tampon %lu",
+            ESP_LOGW(TAG, "enceinte : en 5 s, %lu trames de silence, %lu sautées ; %s (un paquet a attendu %lu ms, son en retard de %lu ms au plus), tampon %lu",
                      (unsigned long)(spk_silence - silence), (unsigned long)(spk_late - late),
-                     stall >= 80 ? "liaison Bluetooth bloquée" : "son non reçu de la radio", (unsigned long)stall,
-                     (unsigned long)audio_level(audio_spk));
+                     stall >= 80 || behind >= SPK_LATE_MS ? "liaison Bluetooth bloquée" : "son non reçu de la radio",
+                     (unsigned long)stall, (unsigned long)behind, (unsigned long)audio_level(audio_spk));
         starved++;
     }
     TRACE_SERIE(TAG, "enceinte : %lu trames/s, %lu paquets en 5 s, dont silence %lu trames, sautées %lu, tampon %lu",
@@ -951,7 +1298,8 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
         btstack_run_loop_remove_timer(&spk_watchdog);
         btstack_run_loop_remove_timer(&spk_check);
         gap_set_class_of_device(COD_SPEAKER);
-        if (spk.state != SPK_STREAMING) {
+        bool resumed = spk.state == SPK_STREAMING;
+        if (!resumed) {
             spk.state = SPK_STREAMING;
             spk.tries = 0;
             spk.last_status = 0;
@@ -964,7 +1312,7 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
             link_event("SPK NAME %.36s", spk.id.name);
             spkvol_after(spkvol.cid ? SPK_VOL_RETRY_MS : SPK_VOL_DELAY_MS);
         }
-        tx_start();
+        tx_start(resumed);
         break;
     case A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
         if (spk.state == SPK_STREAMING && enc && tx.ready_to_send)
@@ -984,6 +1332,8 @@ static void source_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint
             break;
         /* l'enceinte s'est mise en pause d'elle-même (sa touche) : la radio continue, on relance */
         tx_stop();
+        tx_paused = true;
+        tx_paused_ms = btstack_run_loop_get_time_ms();
         ESP_LOGI(TAG, "enceinte : pause demandée par l'enceinte, relance");
         a2dp_source_start_stream(spk.cid, source_seid);
         break;
@@ -1417,6 +1767,11 @@ static void hci_handler(uint8_t type, uint16_t channel, uint8_t *packet, uint16_
         return;
     bd_addr_t a;
     switch (hci_event_packet_get_type(packet)) {
+    case HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS:
+        /* paquets que le contrôleur a fait passer, par liaison (la pile a déjà mis ses comptes à jour) */
+        for (unsigned i = 0; size >= 3u && i < packet[2] && 7u + 4u * i <= size; i++)
+            air_done(little_endian_read_16(packet, 3 + 4 * (int)i) & 0x0fffu, little_endian_read_16(packet, 5 + 4 * (int)i));
+        break;
     case BTSTACK_EVENT_STATE:
         if (btstack_event_state_get_state(packet) == HCI_STATE_WORKING && !on) {
             on = true;

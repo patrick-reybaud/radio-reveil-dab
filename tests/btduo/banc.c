@@ -225,6 +225,11 @@ void memoire_note(unsigned what)
     (void)what;
 }
 
+/* Son dû à l'enceinte depuis le repère et qu'elle n'a pas reçu, en ms, à l'instant du dernier « MIC REFAIRE » */
+static const int *ref_frames;       /* trames SBC reçues par l'enceinte (de 128 échantillons, à 44,1 kHz) */
+static int ref_frames0, redo_behind;
+static uint32_t ref_at;
+
 void link_event(const char *fmt, ...)
 {
     va_list ap;
@@ -232,6 +237,8 @@ void link_event(const char *fmt, ...)
     char m[BL_MSG_MAX];
     vsnprintf(m, sizeof m, fmt, ap);
     va_end(ap);
+    if (ref_frames && !strncmp(m, "MIC REFAIRE", 11))
+        redo_behind = (int)(now - ref_at) - (*ref_frames - ref_frames0) * 1280 / 441;
     if (verbose)
         printf("      %7u → radio : %s\n", (unsigned)now, m);
     if (n_evs < EV_MAX) {
@@ -698,6 +705,7 @@ typedef struct remote {
     uint32_t page_ms;       /* temps pour la joindre la première fois */
     /* état */
     bool acl;
+    int acl_out;            /* paquets confiés au contrôleur pour lui, pas encore passés (morceaux de 1021 octets) */
     chan_t *sig, *media, *ctl;
     uint8_t label, pending;
     int step, probe_idx, n_our;
@@ -773,6 +781,7 @@ static chan_t chans[NCHAN];
 static uint16_t next_cid = 0x40;
 static btstack_packet_handler_t avdtp_service, avctp_service;
 static uint8_t out_buf[2048];
+static uint16_t spk_mtu = 895;      /* taille de paquet que l'enceinte accepte */
 
 static chan_t *chan_new(remote_t *dev, btstack_packet_handler_t handler, bool incoming, uint16_t psm)
 {
@@ -816,7 +825,7 @@ static void emit_opened(chan_t *c, uint8_t status)
     little_endian_store_16(e, 13, c->cid);
     little_endian_store_16(e, 15, c->cid + 0x100);
     little_endian_store_16(e, 17, 1691);
-    little_endian_store_16(e, 19, 895);
+    little_endian_store_16(e, 19, c->dev->is_phone ? 895 : spk_mtu);
     e[23] = c->incoming;
     c->handler(HCI_EVENT_PACKET, c->cid, e, sizeof e);
 }
@@ -912,12 +921,79 @@ uint8_t l2cap_disconnect(uint16_t cid)
     return 0;
 }
 
+/* Le contrôleur et la liaison radio. Un paquet confié au contrôleur pour une enceinte y reste jusqu'à ce qu'elle
+ * l'ait reçu : `air_ms` en temps ordinaire, et pas avant `air_hold_until` quand plus rien ne passe ; les paquets
+ * passent dans l'ordre. Il en garde `ctrl_slots` au plus ; au-delà, la pile ne donne plus la main (« can send
+ * now »). Comme la vraie pile, le banc compte les paquets en route par liaison, de toute sorte (son et
+ * signalisation), par morceaux de 1021 octets, et annonce ceux qui sont passés (« Number Of Completed
+ * Packets ») : bt.c lit l'un et l'autre. */
+static uint32_t air_ms = 1, air_hold_until, air_last;
+static uint32_t cansend_delay;              /* la pile fait attendre la main ce temps à chaque paquet (ms) */
+static uint32_t air_serial_ms;              /* liaison lente : un paquet à la fois, chacun ce temps après le précédent */
+static uint32_t air_busy_every, air_busy_ms;    /* la radio du module est prise ailleurs ce temps, tous les tant */
+static uint32_t air_jitter;                 /* chaque paquet est gardé 0 à tant de ms de plus, au hasard */
+static unsigned air_rnd_state = 2027;
+
+static unsigned air_rnd(unsigned n)
+{
+    air_rnd_state = air_rnd_state * 1103515245u + 12345u;
+    return n ? (air_rnd_state >> 8) % n : 0;
+}
+static int ctrl_slots = 8, ctrl_in_max;
+static bool nocp_off;                       /* les comptes rendus du contrôleur n'arrivent pas jusqu'à bt.c */
+static uint32_t spk_rx_at, spk_rx_gap;      /* dernier paquet de son reçu par l'enceinte, plus long écart entre deux */
+
+static void air_hold(uint32_t ms)
+{
+    air_hold_until = now + ms;
+}
+
+#define ACL_PARTS(len) (((int)(len) + 4 + 1020) / 1021)     /* (en-tête L2CAP de 4 octets) */
+
+hci_connection_t *hci_connection_for_bd_addr_and_type(const bd_addr_t addr, bd_addr_type_t type)
+{
+    static hci_connection_t c;
+    remote_t *r = remote_by_addr(addr);
+    if (type != BD_ADDR_TYPE_ACL || !r || !r->acl)
+        return NULL;
+    c.con_handle = remote_handle(r);
+    c.num_packets_sent = (uint8_t)r->acl_out;
+    return &c;
+}
+
 static void job_to_remote(void *a, uint32_t cid, const uint8_t *d, uint16_t n)
 {
-    (void)a;
+    remote_t *r = a;
     chan_t *c = chan_by_cid(cid);
-    if (c && c->open)
-        remote_rx(c->dev, c, d, n);
+    if (!r->is_phone && (int32_t)(air_hold_until - now) > 0) {
+        /* plus rien ne passe : ce paquet, déjà en route quand le trou a commencé, attend sa fin lui aussi */
+        post(air_hold_until - now, job_to_remote, a, cid, d, n);
+        return;
+    }
+    /* passé : la pile met son compte à jour, puis l'annonce. L2CAP l'apprend avant bt.c (il s'est inscrit le
+     * premier) et donne aussitôt la main à qui l'attendait : le paquet suivant part avant que bt.c ait reçu
+     * le compte rendu. */
+    r->acl_out -= ACL_PARTS(n);
+    for (int i = 0; i < NCHAN && !cansend_delay; i++)
+        if (chans[i].cid && chans[i].dev == r && chans[i].cansend && !r->is_phone && r->acl_out < ctrl_slots) {
+            chans[i].cansend = false;
+            uint8_t ce[4] = {L2CAP_EVENT_CAN_SEND_NOW, 2};
+            little_endian_store_16(ce, 2, chans[i].cid);
+            chans[i].handler(HCI_EVENT_PACKET, chans[i].cid, ce, sizeof ce);
+        }
+    uint8_t e[7] = {HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS, 5, 1};
+    little_endian_store_16(e, 3, remote_handle(r));
+    little_endian_store_16(e, 5, (uint16_t)ACL_PARTS(n));
+    if (!nocp_off)
+        hci_emit(e, sizeof e);
+    if (!c || !c->open || c->dev != r)
+        return;
+    if (c == r->media && !r->is_phone) {
+        if (spk_rx_at && now - spk_rx_at > spk_rx_gap)
+            spk_rx_gap = now - spk_rx_at;
+        spk_rx_at = now;
+    }
+    remote_rx(r, c, d, n);
 }
 
 uint8_t l2cap_send(uint16_t cid, const uint8_t *data, uint16_t len)
@@ -925,7 +1001,25 @@ uint8_t l2cap_send(uint16_t cid, const uint8_t *data, uint16_t len)
     chan_t *c = chan_by_cid(cid);
     if (!c || !c->open)
         return L2CAP_LOCAL_CID_DOES_NOT_EXIST;
-    post(1, job_to_remote, NULL, cid, data, len);
+    remote_t *r = c->dev;
+    uint32_t delay = 1;
+    r->acl_out += ACL_PARTS(len);
+    if (!r->is_phone) {
+        if (r->acl_out > ctrl_in_max)
+            ctrl_in_max = r->acl_out;
+        uint32_t t = now + air_ms + air_rnd(air_jitter ? air_jitter + 1 : 0);
+        if (air_serial_ms)
+            t = ((int32_t)(air_last - now) > 0 ? air_last : now) + air_serial_ms;
+        if ((int32_t)(air_last - t) > 0)
+            t = air_last;               /* dans l'ordre */
+        if (air_busy_every && t % air_busy_every < air_busy_ms)
+            t += air_busy_ms - t % air_busy_every;
+        if ((int32_t)(air_hold_until - t) > 0)
+            t = air_hold_until;
+        air_last = t;
+        delay = t - now;
+    }
+    post(delay, job_to_remote, r, cid, data, len);
     return 0;
 }
 
@@ -943,13 +1037,16 @@ uint8_t l2cap_send_prepared(uint16_t cid, uint16_t len)
     return l2cap_send(cid, out_buf, len);
 }
 
-static uint32_t cansend_delay;      /* la liaison radio fait attendre chaque paquet ce temps (ms) */
 static void job_cansend(void *a, uint32_t cid, const uint8_t *d, uint16_t n)
 {
     (void)a, (void)d, (void)n;
     chan_t *c = chan_by_cid(cid);
-    if (!c)
+    if (!c || !c->cansend)
+        return;     /* (déjà donnée, à l'arrivée d'un compte rendu du contrôleur) */
+    if (!c->dev->is_phone && c->dev->acl_out >= ctrl_slots) {
+        post(1, job_cansend, NULL, cid, NULL, 0);   /* le contrôleur est plein : la main attend qu'il se vide */
         return;
+    }
     c->cansend = false;
     uint8_t e[4] = {L2CAP_EVENT_CAN_SEND_NOW, 2};
     little_endian_store_16(e, 2, c->cid);
@@ -976,8 +1073,8 @@ bool l2cap_can_send_packet_now(uint16_t cid)
 
 uint16_t l2cap_get_remote_mtu_for_local_cid(uint16_t cid)
 {
-    (void)cid;
-    return 895;
+    chan_t *c = chan_by_cid(cid);
+    return c && !c->dev->is_phone ? spk_mtu : 895;
 }
 
 uint16_t l2cap_max_mtu(void)
@@ -1161,7 +1258,7 @@ uint8_t sdp_client_query_uuid16(btstack_packet_handler_t cb, bd_addr_t remote, u
 
 /* ---------------------------------------------------------------- AVDTP parlé par les appareils */
 
-static const uint8_t CAPS[] = {0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0xFF, 0xFF, 0x02, 0x35};
+static uint8_t CAPS[] = {0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0xFF, 0xFF, 0x02, 0x35};  /* (le dernier : bitpool maximal) */
 /* transport du son, puis SBC 44,1 kHz stéréo conjointe, 16 blocs, 8 sous-bandes, bitpool 2 à 53 */
 static const uint8_t CONF[] = {0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x21, 0x15, 0x02, 0x35};
 
@@ -1413,7 +1510,7 @@ static void remote_rx(remote_t *r, chan_t *c, const uint8_t *d, uint16_t n)
         /* en-tête RTP (12 octets), nombre de trames sur 4 bits, puis ces trames, entières */
         /* (leur longueur dépend du débit : 119 octets, ou 83 quand la radio du module est partagée) */
         unsigned frames = n > 12 ? d[12] : 0, len = frames ? (n - 13u) / frames : 0;
-        if (n < 13 || frames < 1 || frames > 15 || n != 13 + frames * len || (len != 119 && len != 83))
+        if (n < 13 || frames < 1 || frames > 15 || n != 13 + frames * len || (CAPS[9] == 0x35 && len != 119 && len != 83))
             r->bad_media++;
         r->media_frames += (int)frames;
         r->frame_len = (int)len;
@@ -1457,6 +1554,8 @@ static void remote_rx(remote_t *r, chan_t *c, const uint8_t *d, uint16_t n)
             r_rsp(r, label, REJ, si, e, 2);
         } else {
             r->configured = true;
+            if (!r->is_phone && len >= 2)
+                r->target = p[1] >> 2;
             r_rsp(r, label, ACC, si, NULL, 0);
         }
         break;
@@ -2175,41 +2274,699 @@ static void sc_debit(void)
           s->bad_media, enc_configs - 1);
 }
 
+/* Durée dite par le dernier « MIC REFAIRE », 0 s'il n'y en a pas */
+static unsigned redo_ms(void)
+{
+    for (int i = n_evs - 1; i >= 0; i--)
+        if (!strncmp(evs[i], "MIC REFAIRE ", 12))
+            return (unsigned)strtoul(evs[i] + 12, NULL, 10);
+    return 0;
+}
+
+static uint32_t redo_at(void)
+{
+    for (int i = n_evs - 1; i >= 0; i--)
+        if (!strncmp(evs[i], "MIC REFAIRE", 11))
+            return ev_at[i];
+    return 0;
+}
+
 /* Son vers l'enceinte interrompu : la radio est prévenue, pour mesurer de nouveau le retard de l'enceinte */
-static void sc_son_interrompu(void)
+static remote_t *spk_plays(void)
 {
     bt_on();
     remote_t *s = remote_new("enceinte", SPK_ADDR, false);
     bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
     run(8000);
-    CHECK(seen("MIC REFAIRE") == 0, "rien tant que le son part bien");
+    return s;
+}
+
+static void sc_son_interrompu(void)
+{
+    remote_t *s = spk_plays();
+    CHECK(seen("SPK ON") == 1 && seen("MIC REFAIRE") == 0, "rien tant que le son part bien");
+    CHECK(ctrl_in_max <= 2, "en temps ordinaire le contrôleur ne garde presque rien (%d paquets au plus)", ctrl_in_max);
+    /* un trou court : l'avance d'une enceinte y suffit */
+    air_hold(60);
+    run(3000);
+    CHECK(seen("MIC REFAIRE") == 0, "plus rien ne passe pendant 60 ms : l'avance de l'enceinte y suffit, rien n'est dit");
+    /* Le trou que le contrôleur encaisse seul : il garde huit paquets, 162 ms de son, et la pile n'attend son
+     * tour que le reste du temps. Aucun paquet n'attend 150 ms, et l'enceinte reste 200 ms sans rien recevoir. */
+    spk_rx_gap = 0;
+    ctrl_in_max = 0;
+    air_hold(200);
+    uint32_t t0 = now;
+    run(3000);
+    CHECK(spk_rx_gap >= 200 && ctrl_in_max == ctrl_slots, "plus rien ne passe pendant 200 ms : l'enceinte reste %u ms sans son, le contrôleur a gardé %d paquets",
+          (unsigned)spk_rx_gap, ctrl_in_max);
+    CHECK(seen("MIC REFAIRE") == 1, "… et c'est dit à la radio, une fois (%d)", seen("MIC REFAIRE"));
+    CHECK(redo_ms() >= 170 && redo_ms() <= 240, "… avec le retard que le son a pris au-dessus de l'ordinaire (%u ms pour 180 à 230)", redo_ms());
+    CHECK(redo_at() >= t0 + 1200 && redo_at() < t0 + 1700, "… une fois le son revenu à l'heure depuis une seconde (%u ms après le début du trou)",
+          (unsigned)(redo_at() - t0));
+    check_streaming(s, "après le trou");
+    /* Les attentes courtes qui s'ajoutent : chaque paquet attend 100 ms son tour, aucun 150 ms, et en 400 ms
+     * l'enceinte n'a reçu que quatre paquets, 81 ms de son */
+    run(2000);
+    int n0 = seen("MIC REFAIRE");
+    ref_frames = &s->media_frames;
+    ref_frames0 = s->media_frames;
+    ref_at = now;
     cansend_delay = 100;
     run(400);
     cansend_delay = 0;
+    run(3000);
+    CHECK(seen("MIC REFAIRE") == n0 + 1, "chaque paquet retenu 100 ms, pendant 400 ms : dit une fois (%d)", seen("MIC REFAIRE") - n0);
+    CHECK(redo_ms() >= 260 && redo_ms() <= 400, "… avec le retard que le son a pris (%u ms)", redo_ms());
+    /* (à 20 ms près : le repère tombe n'importe où entre deux paquets) */
+    CHECK(redo_behind <= 85, "… une fois ce retard rattrapé : il manque alors %d ms de son à l'enceinte, pas plus que d'ordinaire", redo_behind);
+    ref_frames = NULL;
+    /* Un trou qui dure : redit toutes les deux secondes (la radio attend cinq secondes de calme pour mesurer),
+     * et une dernière fois quand le son est revenu à l'heure */
     run(2000);
-    CHECK(seen("MIC REFAIRE") == 0, "paquets retenus 100 ms par la liaison radio : l'avance de l'enceinte y suffit, rien n'est dit");
-    cansend_delay = 300;
-    run(900);
-    cansend_delay = 0;
+    n0 = seen("MIC REFAIRE");
+    air_hold(5000);
+    t0 = now;
+    run(5000);
+    CHECK(seen("MIC REFAIRE") - n0 == 2, "plus rien ne passe pendant 5 s : dit deux fois pendant le trou (%d)", seen("MIC REFAIRE") - n0);
+    run(4000);
+    CHECK(seen("MIC REFAIRE") - n0 == 3, "… et une fois à la fin (%d)", seen("MIC REFAIRE") - n0);
+    CHECK(redo_at() >= t0 + 5000 && redo_at() < t0 + 7500, "… le son revenu à l'heure (%u ms après le début)", (unsigned)(redo_at() - t0));
+    check_streaming(s, "après le long trou");
+    /* (cinq retards dits en trente secondes : la liaison passe pour agitée, et seuls de plus grands retards
+     * seraient dits. Une minute de calme, et le seuil est revenu.) */
+    run(60000);
+    /* des trous qui se suivent de près : un message au plus par deux secondes */
+    n0 = seen("MIC REFAIRE");
+    t0 = now;
+    for (int i = 0; i < 6; i++) {
+        air_hold(200);
+        run(700);
+    }
     run(3000);
-    CHECK(seen("MIC REFAIRE") == 1, "paquets retenus 300 ms, plusieurs fois de suite : dit une fois (%d)", seen("MIC REFAIRE"));
-    check_streaming(s, "après le blocage");
+    int n = seen("MIC REFAIRE") - n0;
+    CHECK(n >= 2 && n <= 3, "six trous de 200 ms en 4,2 s : dit %d fois, pas plus d'une par deux secondes", n);
+    CHECK(redo_at() >= t0 + 3700, "… dont une après le dernier (%u ms après le début)", (unsigned)(redo_at() - t0));
+    run(10000);
+    CHECK(seen("MIC REFAIRE") - n0 == n, "puis plus rien tant que le son part bien");
     /* un téléphone se relie : le son vers l'enceinte lui laisse la place, puis reprend */
-    run(3000);
+    n0 = seen("MIC REFAIRE");
     phone_arrives(true);
     run(3000);
-    CHECK(seen("MIC REFAIRE") == 2, "suspendu le temps qu'un téléphone se relie : dit à la reprise (%d)", seen("MIC REFAIRE"));
+    CHECK(seen("MIC REFAIRE") - n0 == 1, "suspendu le temps qu'un téléphone se relie : dit à la reprise (%d)", seen("MIC REFAIRE") - n0);
+    CHECK(redo_ms() >= 900 && redo_ms() <= 13000, "… avec la durée de la suspension (%u ms)", redo_ms());
     /* juste après la connexion de l'enceinte, la radio mesure d'elle-même : rien à lui dire */
     bt_command("SPK OFF");
     run(3000);
     int e0 = n_evs;
     bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
     run(2500);
-    cansend_delay = 300;
-    run(900);
-    cansend_delay = 0;
-    run(1000);
+    air_hold(400);
+    run(1900);
     CHECK(seen_from(e0, "SPK ON") == 1 && seen_from(e0, "MIC REFAIRE") == 0, "dans les cinq secondes qui suivent la connexion : rien");
+    run(6000);
+    CHECK(seen_from(e0, "MIC REFAIRE") == 0, "… ni ensuite : le trou est passé");
+}
+
+/* Le retard se juge au-dessus de l'ordinaire : un contrôleur qui garde longtemps chaque paquet (radio du module
+ * partagée) ne fait ni crier sans cesse, ni taire un vrai trou */
+static void sc_trou_garde(void)
+{
+    ctrl_slots = 20;
+    air_ms = 80;
+    remote_t *s = spk_plays();
+    run(20000);
+    CHECK(seen("SPK ON") == 1 && seen("MIC REFAIRE") == 0, "le contrôleur garde chaque paquet 80 ms : rien en temps ordinaire");
+    check_streaming(s, "garde de 80 ms");
+    uint32_t t0 = now;
+    air_hold(300);
+    run(4000);
+    CHECK(seen("MIC REFAIRE") == 1, "… plus rien ne passe pendant 300 ms : dit une fois (%d)", seen("MIC REFAIRE"));
+    CHECK(redo_ms() >= 180 && redo_ms() <= 320, "… avec le retard pris au-dessus de l'ordinaire (%u ms)", redo_ms());
+    CHECK(redo_at() >= t0 + 300 && redo_at() < t0 + 1500, "… une fois le son revenu à l'ordinaire (%u ms après le début du trou)",
+          (unsigned)(redo_at() - t0));
+    run(30000);
+    CHECK(seen("MIC REFAIRE") == 1, "… et ce n'est pas redit ensuite (%d en 30 s)", seen("MIC REFAIRE") - 1);
+    /* la garde monte d'un coup et reste (le Wi-Fi s'allume) : dit une fois, quand le retard s'est posé, et
+     * c'est l'ordinaire ensuite */
+    int n0 = seen("MIC REFAIRE");
+    t0 = now;
+    air_ms = 260;
+    run(30000);
+    int n = seen("MIC REFAIRE") - n0;
+    CHECK(n == 1 && redo_at() >= t0 + 2000 && redo_at() < t0 + 3000, "la garde passe d'un coup de 80 à 260 ms et y reste : dit %d fois, %u ms après",
+          n, (unsigned)(redo_at() - t0));
+    CHECK(redo_ms() >= 150 && redo_ms() <= 230, "… avec le retard pris (%u ms pour 180)", redo_ms());
+    n0 = seen("MIC REFAIRE");
+    run(30000);
+    CHECK(seen("MIC REFAIRE") == n0, "… puis plus rien (%d en 30 s)", seen("MIC REFAIRE") - n0);
+    t0 = now;
+    air_hold(400);
+    run(4000);
+    CHECK(seen("MIC REFAIRE") == n0 + 1 && redo_at() >= t0 + 400, "… et un trou de 400 ms est encore dit, une fois (%d)", seen("MIC REFAIRE") - n0);
+    /* la garde retombe (le Wi-Fi s'éteint) : le retard qui s'était installé cesse, c'est dit aussi */
+    run(20000);
+    n0 = seen("MIC REFAIRE");
+    t0 = now;
+    air_ms = 20;
+    run(20000);
+    CHECK(seen("MIC REFAIRE") == n0 + 1 && redo_at() >= t0 + 2500 && redo_at() < t0 + 6000, "la garde retombe à 20 ms : dit une fois (%d), %u ms après",
+          seen("MIC REFAIRE") - n0, (unsigned)(redo_at() - t0));
+    CHECK(redo_ms() >= 200 && redo_ms() <= 280, "… avec le retard retombé (%u ms pour 240)", redo_ms());
+    run(40000);
+    /* un retard qui s'installe quatre secondes puis cesse : dit quand il s'est posé, et quand il a cessé */
+    n0 = seen("MIC REFAIRE");
+    t0 = now;
+    air_ms = 270;
+    run(4000);
+    air_ms = 20;
+    run(8000);
+    n = seen("MIC REFAIRE") - n0;
+    CHECK(n == 2 && redo_at() >= t0 + 4000, "250 ms de retard pendant quatre secondes : dit %d fois, la dernière %u ms après le début",
+          n, (unsigned)(redo_at() - t0));
+    /* des retards dits de loin en loin ne font pas une liaison agitée : après le cinquième de ce scénario, deux
+     * trous à huit secondes d'écart sont dits comme les premiers */
+    run(40000);
+    for (int k = 0; k < 3; k++) {
+        n0 = seen("MIC REFAIRE");
+        air_hold(250);
+        run(8000);
+        CHECK(seen("MIC REFAIRE") == n0 + 1, "un trou de 250 ms, %s : dit (%d)", k ? "huit secondes après le précédent" : "quarante secondes après le précédent",
+              seen("MIC REFAIRE") - n0);
+    }
+    /* une garde longue dès la connexion : rien */
+    for (int how = 0; how < 2; how++) {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            fails = 0;
+            n_evs = 0;
+            air_ms = how ? 180 : 130;
+            bt_command("SPK OFF");
+            run(3000);
+            int e0 = n_evs;
+            bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+            run(60000);
+            CHECK(seen_from(e0, "SPK ON") == 1 && seen_from(e0, "MIC REFAIRE") == 0, "garde de %u ms dès la connexion : rien en une minute (%d)",
+                  (unsigned)air_ms, seen_from(e0, "MIC REFAIRE"));
+            fflush(stdout);
+            _exit(fails ? 1 : 0);
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        fails += !(WIFEXITED(st) && !WEXITSTATUS(st));
+    }
+}
+
+/* Liaison irrégulière : la radio du module est prise ailleurs 80 ms toutes les 200 ms (le Wi-Fi), ou garde chaque
+ * paquet un temps au hasard. Le retard ne retombe jamais tout en bas : un trou y est dit une fois, pas toutes
+ * les deux secondes sans fin (relecture du 01/01/2027 : 60 messages en deux minutes, et la radio, qui attend
+ * cinq secondes de calme, ne mesurait plus). */
+static void sc_trou_agitee(void)
+{
+    static const struct {
+        uint32_t every, busy, jitter;
+        const char *what;
+    } cases[] = {{200, 80, 0, "radio prise ailleurs 80 ms toutes les 200 ms"},
+                 {300, 100, 0, "radio prise ailleurs 100 ms toutes les 300 ms"},
+                 {0, 0, 80, "paquets gardés 20 ms plus 0 à 80 au hasard"}};
+    for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            ctrl_slots = 20;
+            air_ms = cases[k].jitter ? 20 : 2;
+            air_busy_every = cases[k].every;
+            air_busy_ms = cases[k].busy;
+            air_jitter = cases[k].jitter;
+            remote_t *s = spk_plays();
+            run(30000);
+            CHECK(seen("SPK ON") == 1 && seen("MIC REFAIRE") == 0, "%s : rien en temps ordinaire", cases[k].what);
+            check_streaming(s, cases[k].what);
+            uint32_t t0 = now;
+            air_hold(300);
+            run(8000);
+            CHECK(seen("MIC REFAIRE") == 1 && redo_at() >= t0 + 300, "… un trou de 300 ms : dit une fois (%d), %u ms après son début",
+                  seen("MIC REFAIRE"), (unsigned)(redo_at() - t0));
+            run(120000);
+            CHECK(seen("MIC REFAIRE") == 1, "… et rien de plus en deux minutes (%d)", seen("MIC REFAIRE") - 1);
+            /* six autres trous de 300 ms, à des instants quelconques : tous dits, avec le même retard. L'ordinaire
+             * repris à la fin de chacun est bien le plus bas de la liaison, pas un de ses à-coups. */
+            unsigned lo = 9999, hi = 0;
+            int said = 0;
+            for (int i = 0; i < 6; i++) {
+                int n0 = seen("MIC REFAIRE");
+                air_hold(300);
+                run(9000 + 370u * (unsigned)i);
+                said += seen("MIC REFAIRE") == n0 + 1;
+                if (redo_ms() < lo)
+                    lo = redo_ms();
+                if (redo_ms() > hi)
+                    hi = redo_ms();
+            }
+            /* (de 280 à 380 ms selon l'instant où le trou tombe dans les à-coups de la liaison) */
+            CHECK(said == 6 && lo >= 270 && hi <= 400, "… six autres trous de 300 ms : %d dits, retards de %u à %u ms", said, lo, hi);
+            fflush(stdout);
+            _exit(fails ? 1 : 0);
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        fails += !(WIFEXITED(st) && !WEXITSTATUS(st));
+    }
+    /* Pire : la radio est prise ailleurs 170 ms chaque seconde, le seuil est passé chaque seconde. Dit cinq fois,
+     * puis le seuil monte à ce que fait cette liaison : plus rien, sauf un trou plus grand. */
+    ctrl_slots = 20;
+    air_busy_every = 1000;
+    air_busy_ms = 170;
+    remote_t *s = spk_plays();
+    run(60000);
+    int n = seen("MIC REFAIRE");
+    CHECK(n >= 5 && n <= 7, "radio prise ailleurs 170 ms chaque seconde : dit %d fois, puis le seuil monte", n);
+    check_streaming(s, "liaison agitée");
+    run(60000);
+    CHECK(seen("MIC REFAIRE") == n, "… et plus rien pendant la minute suivante (%d)", seen("MIC REFAIRE") - n);
+    uint32_t t0 = now;
+    air_hold(500);
+    run(6000);
+    CHECK(seen("MIC REFAIRE") == n + 1 && redo_at() >= t0 + 500, "… un trou de 500 ms y est encore dit, une fois (%d)", seen("MIC REFAIRE") - n);
+    /* la liaison se calme : le seuil redescend, et un trou de 250 ms est dit de nouveau */
+    air_busy_every = 0;
+    run(60000);
+    n = seen("MIC REFAIRE");
+    air_hold(250);
+    run(4000);
+    CHECK(seen("MIC REFAIRE") == n + 1, "… la liaison calmée, un trou de 250 ms est dit de nouveau (%d)", seen("MIC REFAIRE") - n);
+    for (int k = 0; k < 2; k++) {
+        run(4000);
+        n = seen("MIC REFAIRE");
+        air_hold(250);
+        run(4000);
+        CHECK(seen("MIC REFAIRE") == n + 1, "… et le suivant, huit secondes après, aussi (%d)", seen("MIC REFAIRE") - n);
+    }
+}
+
+/* Un contrôleur qui garde les paquets 250 ms pendant quatre secondes, puis 20 ms pendant quatre, et ainsi de
+ * suite (des rafales de Wi-Fi) : un retard à chaque montée, une retombée à chaque descente. Cinq messages, puis
+ * la liaison est tenue pour agitée, et la radio retrouve ses cinq secondes de calme. */
+static void sc_trou_creneaux(void)
+{
+    ctrl_slots = 30;
+    air_ms = 20;
+    spk_plays();
+    run(30000);
+    CHECK(seen("MIC REFAIRE") == 0, "garde de 20 ms : rien");
+    for (int i = 0; i < 15; i++) {
+        air_ms = 250;
+        run(4000);
+        air_ms = 20;
+        run(4000);
+    }
+    int n = seen("MIC REFAIRE");
+    CHECK(n >= 5 && n <= 7, "garde de 250 ms quatre secondes sur huit, deux minutes durant : dit %d fois en tout", n);
+    uint32_t last = redo_at();
+    for (int i = 0; i < 15; i++) {
+        air_ms = 250;
+        run(4000);
+        air_ms = 20;
+        run(4000);
+    }
+    CHECK(seen("MIC REFAIRE") == n, "… et plus rien pendant les deux minutes suivantes (%d), le dernier message %u s plus tôt", seen("MIC REFAIRE") - n,
+          (unsigned)((now - last) / 1000u));
+    /* la liaison calmée, un trou est dit de nouveau */
+    run(40000);
+    air_hold(250);
+    run(5000);
+    CHECK(seen("MIC REFAIRE") == n + 1, "… la garde revenue à 20 ms pour de bon, un trou de 250 ms est dit (%d)", seen("MIC REFAIRE") - n);
+}
+
+/* Un trou dans les cinq premières secondes, sur une liaison aux à-coups : l'ordinaire, cherché à ce moment-là,
+ * ne reste pas au niveau du trou (troisième relecture : il restait 70 ms trop haut, et un trou de 180 ms
+ * n'était plus dit) */
+static void sc_trou_depart(void)
+{
+    ctrl_slots = 20;
+    air_ms = 2;
+    air_busy_every = 200;
+    air_busy_ms = 80;
+    bt_on();
+    remote_new("enceinte", SPK_ADDR, false);
+    bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+    for (int i = 0; i < 800 && !seen("SPK ON"); i++)
+        run(10);
+    CHECK(seen("SPK ON") == 1, "liaison aux à-coups (radio prise ailleurs 80 ms toutes les 200 ms) : l'enceinte est reliée");
+    run(2000);
+    air_hold(400);
+    run(28000);
+    CHECK(seen("MIC REFAIRE") == 0, "un trou de 400 ms deux secondes après : rien (la radio mesure d'elle-même à la connexion)");
+    for (int i = 0; i < 4; i++) {
+        int n0 = seen("MIC REFAIRE");
+        air_hold(190);
+        run(9000 + 410u * (unsigned)i);
+        CHECK(seen("MIC REFAIRE") == n0 + 1, "… puis un trou de 190 ms : dit (%d)", seen("MIC REFAIRE") - n0);
+    }
+}
+
+/* Des retards qui s'ajoutent lentement : l'ordinaire ne les avale pas (relecture du 01/01/2027 : trois marches
+ * de 100 ms, 330 ms de retard en tout, et pas un message) */
+static void sc_trou_marches(void)
+{
+    static const char *const what[] = {"trois marches de 100 ms, à quinze secondes d'écart", "la garde monte de 1 à 400 ms en 45 secondes",
+                                       "un palier de 110 ms, puis un trou de 140 ms", "plus rien ne passe pendant quinze secondes",
+                                       "garde de 260 ms, et un trou de 100 ms"};
+    for (int k = 0; k < 5; k++) {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            ctrl_slots = 40;
+            air_ms = k == 4 ? 260 : 1;
+            spk_plays();
+            run(30000);
+            uint32_t t0 = now;
+            int n;
+            if (k == 0) {
+                air_ms = 100;
+                run(15000);
+                CHECK(seen("MIC REFAIRE") == 0, "%s : la première ne fait rien dire", what[k]);
+                air_ms = 200;
+                run(15000);
+                CHECK(seen("MIC REFAIRE") == 1 && redo_ms() >= 170 && redo_ms() <= 240, "… la deuxième est dite (%d), avec les deux ensemble (%u ms)",
+                      seen("MIC REFAIRE"), redo_ms());
+                air_ms = 300;
+                run(15000);
+                CHECK(seen("MIC REFAIRE") == 1, "… la troisième part de ce nouveau niveau : rien (%d)", seen("MIC REFAIRE") - 1);
+            } else if (k == 1) {
+                for (int i = 1; i <= 45; i++) {
+                    air_ms = 1 + (uint32_t)i * 399 / 45;
+                    run(1000);
+                }
+                run(10000);
+                n = seen("MIC REFAIRE");
+                CHECK(n >= 2 && n <= 4, "%s : dit %d fois en chemin", what[k], n);
+            } else if (k == 2) {
+                air_ms = 110;
+                run(20000);
+                CHECK(seen("MIC REFAIRE") == 0, "%s : le palier ne fait rien dire", what[k]);
+                air_hold(140);
+                run(5000);
+                CHECK(seen("MIC REFAIRE") == 1 && redo_ms() >= 220 && redo_ms() <= 300, "… le trou est dit (%d), avec le palier (%u ms)",
+                      seen("MIC REFAIRE"), redo_ms());
+            } else if (k == 3) {
+                air_hold(15000);
+                run(15000);
+                /* (redit toutes les deux secondes pour que la radio ne mesure pas au milieu ; au cinquième
+                 * message la liaison passe pour agitée, et le retard est dit fini) */
+                n = seen("MIC REFAIRE");
+                CHECK(n >= 5 && n <= 7, "%s : dit %d fois pendant", what[k], n);
+                run(10000);
+                CHECK(seen("MIC REFAIRE") == n + 1 && redo_at() >= t0 + 15000, "… et une fois à la fin (%d), %u ms après le début",
+                      seen("MIC REFAIRE") - n, (unsigned)(redo_at() - t0));
+                run(60000);
+                CHECK(seen("MIC REFAIRE") == n + 1, "… puis plus rien");
+            } else {
+                /* à la fin du trou tous les paquets gardés passent d'un coup : le retard tombe un instant, et
+                 * l'ordinaire ne le suit pas */
+                CHECK(seen("MIC REFAIRE") == 0, "%s : rien en temps ordinaire", what[k]);
+                air_hold(100);
+                run(60000);
+                CHECK(seen("MIC REFAIRE") == 0, "… le trou ne fait rien dire, ni le retour du son ensuite (%d)", seen("MIC REFAIRE"));
+                air_hold(300);
+                run(6000);
+                CHECK(seen("MIC REFAIRE") == 1, "… un trou de 300 ms est dit, une fois (%d)", seen("MIC REFAIRE"));
+            }
+            fflush(stdout);
+            _exit(fails ? 1 : 0);
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        fails += !(WIFEXITED(st) && !WEXITSTATUS(st));
+    }
+}
+
+/* Liaison lente : un paquet passe toutes les 40 ms, deux fois moins qu'il n'en faut, le temps que le contrôleur,
+ * plein, se vide au compte-gouttes. Le son prend près d'une seconde de retard : vingt paquets au contrôleur
+ * (0,4 s) et une demi-seconde à encoder, au-delà de laquelle le module saute. Chaque compte rendu du contrôleur
+ * ne retire que les paquets passés. */
+static unsigned redo_max_from(int from)
+{
+    unsigned m = 0;
+    for (int i = from; i < n_evs; i++)
+        if (!strncmp(evs[i], "MIC REFAIRE ", 12) && strtoul(evs[i] + 12, NULL, 10) > m)
+            m = (unsigned)strtoul(evs[i] + 12, NULL, 10);
+    return m;
+}
+
+static void sc_trou_lent(void)
+{
+    ctrl_slots = 20;
+    remote_t *s = spk_plays();
+    run(4000);
+    int e0 = n_evs;
+    uint32_t t0 = now;
+    ctrl_in_max = 0;
+    air_serial_ms = 40;
+    run(1000);
+    air_serial_ms = 0;
+    run(8000);
+    int n = seen_from(e0, "MIC REFAIRE");
+    CHECK(ctrl_in_max >= 18, "liaison lente pendant une seconde : le contrôleur a gardé jusqu'à %d paquets", ctrl_in_max);
+    CHECK(n >= 1 && n <= 3 && redo_at() >= t0 + 1000, "… dit %d fois, la dernière %u ms après le début", n, (unsigned)(redo_at() - t0));
+    /* (à un paquet près, 20 ms : quand le contrôleur est plein, chaque paquet part pendant que la pile traite
+     * le compte rendu du précédent, et son rang doit compter ce compte rendu) */
+    CHECK(redo_max_from(e0) >= 877 && redo_max_from(e0) <= 897, "… avec le retard que le son a pris, contrôleur compris (%u ms pour 887)", redo_max_from(e0));
+    check_streaming(s, "après la liaison lente");
+    run(20000);
+    CHECK(seen_from(e0, "MIC REFAIRE") == n, "… et plus rien ensuite");
+    /* Un retard qui grandit de 190 ms par seconde, contrôleur pas encore plein : il n'est pas « posé », et le
+     * retard dit est compté depuis l'ordinaire d'avant, pas depuis un ordinaire qui aurait suivi */
+    run(30000);
+    e0 = n_evs;
+    t0 = now;
+    air_serial_ms = 25;
+    run(4000);
+    air_serial_ms = 0;
+    run(10000);
+    CHECK(seen_from(e0, "MIC REFAIRE") >= 2 && seen_from(e0, "MIC REFAIRE") <= 4 && redo_at() >= t0 + 4000,
+          "un paquet toutes les 25 ms pendant quatre secondes : dit %d fois, la dernière %u ms après le début", seen_from(e0, "MIC REFAIRE"),
+          (unsigned)(redo_at() - t0));
+    CHECK(redo_max_from(e0) >= 650, "… avec tout le retard pris (%u ms)", redo_max_from(e0));
+    /* Le même, avec un contrôleur qui garde quarante paquets : rien n'attend d'être encodé, tout le retard est
+     * chez lui. Dit quand il s'est posé, et de nouveau tant qu'il bouge ; le dernier message vient après sa
+     * fin. */
+    fflush(stdout);
+    pid_t pid = fork();
+    if (!pid) {
+        fails = 0;
+        ctrl_slots = 40;
+        run(30000);
+        e0 = n_evs;
+        t0 = now;
+        air_serial_ms = 25;
+        run(3000);
+        air_serial_ms = 0;
+        run(10000);
+        CHECK(seen_from(e0, "MIC REFAIRE") >= 2 && seen_from(e0, "MIC REFAIRE") <= 3 && redo_at() >= t0 + 4500,
+              "contrôleur de quarante paquets, un paquet toutes les 25 ms pendant trois secondes : dit %d fois, la dernière %u ms après le début",
+              seen_from(e0, "MIC REFAIRE"), (unsigned)(redo_at() - t0));
+        CHECK(redo_max_from(e0) >= 400, "… avec le retard pris (%u ms)", redo_max_from(e0));
+        fflush(stdout);
+        _exit(fails ? 1 : 0);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    fails += !(WIFEXITED(st) && !WEXITSTATUS(st));
+}
+
+/* La signalisation passe par la même liaison : ses paquets ne comptent pas pour du son en retard */
+static void job_sig_burst(void *a, uint32_t burst, const uint8_t *d, uint16_t n)
+{
+    (void)d, (void)n;
+    remote_t *r = a;
+    if (!burst || !r->sig || !r->started)
+        return;
+    uint8_t seid = (uint8_t)(r->target << 2);
+    for (uint32_t i = 0; i < burst; i++)
+        r_cmd(r, SI_GETCAP, &seid, 1, 1 + i);
+    post(500, job_sig_burst, r, burst, NULL, 0);
+}
+
+/* Une autre liaison (un téléphone) a son propre trafic : le contrôleur en rend compte tous les 5 ms */
+static void job_foreign(void *a, uint32_t x, const uint8_t *d, uint16_t n)
+{
+    (void)a, (void)x, (void)d, (void)n;
+    uint8_t e[7] = {HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS, 5, 1, 0x23, 0x01, 1, 0};
+    hci_emit(e, sizeof e);
+    post(5, job_foreign, NULL, 0, NULL, 0);
+}
+
+static void sc_trou_signalisation(void)
+{
+    ctrl_slots = 20;
+    air_ms = 20;
+    remote_t *s = spk_plays();
+    ctrl_in_max = 0;
+    post(10, job_sig_burst, s, 6, NULL, 0);
+    post(10, job_foreign, NULL, 0, NULL, 0);
+    run(30000);
+    CHECK(seen("MIC REFAIRE") == 0 && ctrl_in_max >= 6, "l'enceinte interroge le poste par rafales de six demandes (%d paquets en route au plus) : rien (%d)",
+          ctrl_in_max, seen("MIC REFAIRE"));
+    check_streaming(s, "pendant les rafales");
+    /* (les comptes rendus de l'autre liaison, qui continuent pendant le trou, ne sont pas pris pour ceux de
+     * l'enceinte) */
+    uint32_t t0 = now;
+    air_hold(200);
+    run(4000);
+    CHECK(seen("MIC REFAIRE") == 1 && redo_at() >= t0 + 200, "… et un trou de 200 ms au milieu des rafales est dit, une fois (%d)", seen("MIC REFAIRE"));
+    CHECK(redo_ms() >= 170 && redo_ms() <= 260, "… avec le retard du son seul (%u ms)", redo_ms());
+    /* et une liaison lente, où le contrôleur se vide au compte-gouttes pendant que la signalisation continue :
+     * le rang de chaque paquet de son compte tout ce qui est parti sur la liaison */
+    run(40000);
+    int e0 = n_evs;
+    air_serial_ms = 40;
+    run(1000);
+    air_serial_ms = 0;
+    run(8000);
+    CHECK(seen_from(e0, "MIC REFAIRE") >= 1 && redo_max_from(e0) >= 700 && redo_max_from(e0) <= 950,
+          "… liaison lente pendant une seconde, au milieu des rafales : dit, avec le retard du son (%u ms pour 0,85 s)", redo_max_from(e0));
+}
+
+/* Si les comptes rendus du contrôleur n'arrivaient pas jusqu'au module, il lui reste le compte que tient la pile
+ * (signalisation comprise) : les trous sont vus quand même */
+static void sc_trou_sans_comptes(void)
+{
+    nocp_off = true;
+    spk_plays();
+    run(30000);
+    CHECK(seen("SPK ON") == 1 && seen("MIC REFAIRE") == 0, "sans comptes rendus : rien en temps ordinaire");
+    spk_rx_gap = 0;
+    uint32_t t0 = now;
+    air_hold(250);
+    run(4000);
+    CHECK(spk_rx_gap >= 250 && seen("MIC REFAIRE") == 1 && redo_at() >= t0 + 250, "… un trou de 250 ms : dit une fois (%d)", seen("MIC REFAIRE"));
+    CHECK(redo_ms() >= 200 && redo_ms() <= 300, "… avec le retard pris (%u ms)", redo_ms());
+    run(20000);
+    CHECK(seen("MIC REFAIRE") == 1, "… et plus rien ensuite");
+}
+
+/* L'appareil était déjà relié quand il a été choisi pour enceinte : sa liaison est retrouvée par son adresse */
+static void sc_trou_adoptee(void)
+{
+    bt_on();
+    remote_t *s = remote_new("enceinte", SPK_ADDR, false);
+    s->cod = 0x5A020C;      /* (classe d'un téléphone : le poste le garde quand il appelle de lui-même) */
+    remote_connect(s, 100);
+    run(1500);
+    CHECK(seen("SINK ON") == 1 && s->sig, "l'appareil appelle de lui-même et reste relié");
+    bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+    run(12000);
+    CHECK(seen("SPK ON") == 1 && seen("MIC REFAIRE") == 0, "choisi pour enceinte sur cette liaison : le son part");
+    spk_rx_gap = 0;
+    air_hold(200);
+    run(3000);
+    CHECK(spk_rx_gap >= 200 && seen("MIC REFAIRE") == 1, "plus rien ne passe pendant 200 ms (%u ms sans son) : dit une fois (%d)",
+          (unsigned)spk_rx_gap, seen("MIC REFAIRE"));
+}
+
+/* Le flux suspendu puis repris : toujours dit, même juste après un autre message, même sans nouvelle connexion */
+static void sc_trou_suspensions(void)
+{
+    remote_t *s = spk_plays();
+    /* un téléphone se relie une seconde après un trou : sa reprise tombe moins de deux secondes après le message
+     * du trou, et doit être dite quand même (elle attend son tour) */
+    air_hold(300);
+    run(1700);
+    CHECK(seen("MIC REFAIRE") == 1, "un trou de 300 ms : dit (%d)", seen("MIC REFAIRE"));
+    uint32_t t0 = now, said = redo_at();
+    spk_rx_gap = 0;
+    phone_arrives(true);
+    run(6000);
+    CHECK(spk_rx_gap >= 900, "un téléphone se relie aussitôt après : le son vers l'enceinte est suspendu (%u ms sans son)", (unsigned)spk_rx_gap);
+    CHECK(seen("MIC REFAIRE") == 2 && redo_at() >= t0 + 900 && redo_at() >= said + 2000,
+          "… et sa reprise est dite elle aussi (%d), %u ms après l'arrivée du téléphone, %u ms après le message du trou",
+          seen("MIC REFAIRE"), (unsigned)(redo_at() - t0), (unsigned)(redo_at() - said));
+    /* l'enceinte met elle-même le flux en pause (sa touche), le poste le relance : pas de nouvelle connexion,
+     * la radio ne mesurerait pas d'elle-même */
+    run(10000);
+    int n0 = seen("MIC REFAIRE"), on0 = seen("SPK ON");
+    uint8_t seid = (uint8_t)(s->target << 2);
+    t0 = now;
+    r_cmd(s, SI_SUSPEND, &seid, 1, 1);
+    run(2500);
+    CHECK(s->started && seen("SPK ON") == on0, "l'enceinte met le flux en pause, le poste le relance, sans nouvelle connexion");
+    CHECK(seen("MIC REFAIRE") == n0 + 1, "… c'est dit à la radio (%d)", seen("MIC REFAIRE") - n0);
+    check_streaming(s, "après la pause de l'enceinte");
+    /* et un trou une seconde après la relance est dit aussi : les cinq secondes du départ ne s'appliquent pas */
+    n0 = seen("MIC REFAIRE");
+    r_cmd(s, SI_SUSPEND, &seid, 1, 1);
+    run(1000);
+    air_hold(400);
+    run(5000);
+    CHECK(seen("MIC REFAIRE") == n0 + 2, "pause, relance, puis un trou de 400 ms une seconde après : la relance et le trou sont dits (%d)",
+          seen("MIC REFAIRE") - n0);
+    /* avec un contrôleur qui garde chaque paquet 180 ms : à la relance le contrôleur se remplit de nouveau, ce
+     * n'est pas un retard (l'ordinaire d'avant la pause vaut toujours) */
+    fflush(stdout);
+    pid_t pid = fork();
+    if (!pid) {
+        fails = 0;
+        ctrl_slots = 30;
+        air_ms = 180;
+        bt_command("SPK OFF");
+        run(3000);
+        int e0 = n_evs;
+        bt_command("SPK CONNECT " SPK_ADDR " Enceinte");
+        run(40000);
+        CHECK(seen_from(e0, "SPK ON") == 1 && seen_from(e0, "MIC REFAIRE") == 0, "garde de 180 ms : rien en temps ordinaire");
+        r_cmd(s, SI_SUSPEND, &seid, 1, 1);
+        run(20000);
+        CHECK(s->started && seen_from(e0, "MIC REFAIRE") == 1, "… pause de l'enceinte, relance : dit une fois, pas deux (%d)", seen_from(e0, "MIC REFAIRE"));
+        fflush(stdout);
+        _exit(fails ? 1 : 0);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    fails += !(WIFEXITED(st) && !WEXITSTATUS(st));
+}
+
+/* Toutes les tailles de paquet : cinq trames (enceinte aux petits paquets), sept, huit, et onze trames en deux
+ * morceaux pour le contrôleur (longs paquets, débit plus bas) */
+static void sc_trou_paquets(void)
+{
+    static const struct {
+        uint16_t mtu;
+        uint8_t bitpool;
+        int frames, parts;
+    } cases[] = {{672, 0x35, 5, 1}, {895, 0x35, 7, 1}, {1691, 0x35, 8, 1}, {1691, 40, 11, 2}};
+    for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            spk_mtu = cases[k].mtu;
+            CAPS[9] = cases[k].bitpool;
+            remote_t *s = spk_plays();
+            run(12000);
+            int f0 = s->media_frames, m0 = s->rx_media;
+            run(1000);
+            int per = s->rx_media - m0 ? (s->media_frames - f0) / (s->rx_media - m0) : 0;
+            CHECK(seen("SPK ON") == 1 && per == cases[k].frames && s->bad_media == 0 && seen("MIC REFAIRE") == 0,
+                  "paquets de %d trames (%d attendues), en %d morceau(x) : le son part, rien n'est dit", per, cases[k].frames, cases[k].parts);
+            air_hold(60);
+            run(3000);
+            CHECK(seen("MIC REFAIRE") == 0, "… un trou de 60 ms : rien");
+            spk_rx_gap = 0;
+            uint32_t t0 = now;
+            air_hold(250);
+            run(4000);
+            CHECK(spk_rx_gap >= 250 && seen("MIC REFAIRE") == 1 && redo_at() >= t0 + 250,
+                  "… un trou de 250 ms : dit une fois (%d)", seen("MIC REFAIRE"));
+            CHECK(redo_ms() >= 200 && redo_ms() <= 300, "… avec le retard pris (%u ms)", redo_ms());
+            run(20000);
+            CHECK(seen("MIC REFAIRE") == 1, "… et plus rien ensuite");
+            fflush(stdout);
+            _exit(fails ? 1 : 0);
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        fails += !(WIFEXITED(st) && !WEXITSTATUS(st));
+    }
 }
 
 static const struct {
@@ -2247,6 +3004,17 @@ static const struct {
     {"volume-interrompu", "enceinte lâchée ou éteinte pendant l'ouverture de sa commande", sc_volume_interrompu},
     {"debit", "débit du son de l'enceinte selon ce que la radio du module porte", sc_debit},
     {"interrompu", "son vers l'enceinte interrompu : la radio est prévenue", sc_son_interrompu},
+    {"trou-garde", "le contrôleur garde longtemps chaque paquet : le retard se juge au-dessus de l'ordinaire", sc_trou_garde},
+    {"trou-agitee", "liaison irrégulière : un trou dit une fois, jamais de message sans fin", sc_trou_agitee},
+    {"trou-marches", "retards qui s'ajoutent, qui durent, qui tombent un instant", sc_trou_marches},
+    {"trou-creneaux", "contrôleur qui garde les paquets par rafales : cinq messages, pas un par rafale", sc_trou_creneaux},
+    {"trou-depart", "trou dans les premières secondes sur une liaison aux à-coups", sc_trou_depart},
+    {"trou-lent", "liaison lente : le contrôleur se vide au compte-gouttes", sc_trou_lent},
+    {"trou-signalisation", "la signalisation ne compte pas pour du son en retard", sc_trou_signalisation},
+    {"trou-sans-comptes", "trous vus même sans les comptes rendus du contrôleur", sc_trou_sans_comptes},
+    {"trou-adoptee", "appareil déjà relié quand il est choisi pour enceinte", sc_trou_adoptee},
+    {"trou-suspensions", "flux suspendu puis repris : téléphone qui se relie, pause de l'enceinte", sc_trou_suspensions},
+    {"trou-paquets", "trous, selon la taille des paquets de l'enceinte", sc_trou_paquets},
 };
 #define N_SC (int)(sizeof scenarios / sizeof scenarios[0])
 

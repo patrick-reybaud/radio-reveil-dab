@@ -1015,8 +1015,9 @@ int main(void)
         /* (59 ms de moins : contrôlée trente secondes plus tard, sans attendre l'espacement des mesures refaites) */
         confirm(C, "MIC OK 2810 -300 -400 800 700 -700");
         CHECK(s.delay_ms == 281 && !fl.mute && fl.mutes == mutes + 2);
-        /* une série d'interruptions : une seule mesure, cinq secondes après la dernière. L'espacement a doublé
-         * après la première mesure refaite : deux minutes, pas une. */
+        /* une série d'interruptions : une seule mesure, cinq secondes après la dernière. La mesure refaite
+         * d'avant a servi (59 ms de changés, gardés au contrôle) : l'espacement est resté d'une minute, et
+         * celle-ci n'attend pas deux minutes. */
         run(REDO_EVERY, true, C, false);
         base = n_mic;
         mutes = fl.mutes;
@@ -1025,18 +1026,19 @@ int main(void)
             run(3000, true, C, false);
             CHECK(fl.mutes == mutes);
         }
-        run(2 * REDO_EVERY - REDO_EVERY - 12000 - 2000, true, C, false);
-        CHECK(fl.mutes == mutes);              /* deux secondes avant l'échéance */
-        run(2100, true, C, false);
+        run(1500, true, C, false);
+        CHECK(fl.mutes == mutes);              /* une demi-seconde avant l'échéance */
+        run(700, true, C, false);
         CHECK(fl.mutes == mutes + 1);
         run(800, true, C, false);
         duoctl_event("MIC PRET 20");
-        /* interruption pendant la mesure : elle ne vaut peut-être plus, une autre suivra, quatre minutes après */
+        /* interruption pendant la mesure : elle ne vaut peut-être plus, une autre suivra. Celle-ci retrouve le
+         * retard où il était, à 1 ms près : refaite pour rien, la suivante attend deux minutes. */
         duoctl_event("MIC REFAIRE 150");
         duoctl_event("MIC OK 2800 -300 -400 800 700 -700");
         run(30, true, C, false);
         CHECK(s.mic == DUOCTL_MIC_OK && n_mic == base + 1);
-        run(4 * REDO_EVERY - 3000, true, C, false);
+        run(2 * REDO_EVERY - 3000, true, C, false);
         CHECK(n_mic == base + 1);
         run(4000, true, C, false);
         CHECK(n_mic == base + 2);
@@ -1059,15 +1061,34 @@ int main(void)
         run(6000, true, C, false);
         CHECK(n_mic == base + 1);
         /* Cette mesure refaite manque (enceinte emportée dans une autre pièce : son bip n'arrive plus aux
-         * micros) : on n'insiste pas. Les interruptions suivantes ne font plus taire le poste, jusqu'à la
+         * micros). Elle avait été entendue depuis sa connexion : la mesure est refaite deux minutes après, puis
+         * quatre (radio 0.20.3 ; jusque-là une seule mesure manquée arrêtait tout). À la troisième manquée de
+         * suite, on n'insiste plus : les interruptions suivantes ne font plus taire le poste, jusqu'à la
          * prochaine connexion de l'enceinte, ou un réglage réussi à l'écran. */
-        duoctl_event("MIC PRET 20");
-        duoctl_event("MIC ERR ENCEINTE -300 800 150 0");
-        run(900, true, C, false);
-        duoctl_event("MIC PRET 20");
-        duoctl_event("MIC ERR ENCEINTE -300 800 150 0");
-        run(30, true, C, false);
+#define MISSED() \
+    do { \
+        duoctl_event("MIC PRET 20"); \
+        duoctl_event("MIC ERR ENCEINTE -300 800 150 0"); \
+        run(900, true, C, false); \
+        duoctl_event("MIC PRET 20"); \
+        duoctl_event("MIC ERR ENCEINTE -300 800 150 0"); \
+        run(30, true, C, false); \
+    } while (0)
+        MISSED();
         CHECK(s.mic == DUOCTL_MIC_FAILED && s.mic_why == DUOCTL_WHY_REMOTE && !fl.mute);
+        base = n_mic;
+        run(2 * REDO_EVERY - 2000, true, C, false);
+        CHECK(n_mic == base);                  /* pas avant deux minutes */
+        CHECK(wait_ask(base, 4000, C));
+        MISSED();
+        CHECK(s.mic == DUOCTL_MIC_FAILED && !fl.mute);
+        base = n_mic;
+        run(4 * REDO_EVERY - 2000, true, C, false);
+        CHECK(n_mic == base);                  /* puis quatre */
+        CHECK(wait_ask(base, 4000, C));
+        MISSED();
+        CHECK(s.mic == DUOCTL_MIC_FAILED && !fl.mute);
+#undef MISSED
         base = n_mic;
         mutes = fl.mutes;
         for (int k = 0; k < 20; k++) {
@@ -1594,8 +1615,9 @@ int main(void)
         run(120000, true, D, false);
         CHECK(n_mic == base + 1);
 
-        /* --- Le contrôle manque (enceinte emportée) : le retard mesuré reste en service, le profil garde l'ancien,
-         * et plus rien n'est mesuré d'office */
+        /* --- Le contrôle manque (enceinte emportée) : le retard mesuré reste en service, le profil garde l'ancien.
+         * Elle avait été entendue : la mesure est refaite deux minutes après, puis quatre ; à la troisième manquée
+         * de suite, plus rien n'est mesuré d'office */
         GONE();
         base = n_mic;
         run(DUOCTL_MIC_SETTLE_MS + 100, true, D, false);
@@ -1606,9 +1628,23 @@ int main(void)
         CHECK(wait_ask(base + 2, 1500, D));
         DONE("MIC ERR ENCEINTE -300 800 150 0");
         CHECK(s.mic == DUOCTL_MIC_FAILED && s.delay_ms == 405 && KEPT() == 445 && !fl.mute);
-        duoctl_disturbed(300, "essai");
-        run(120000, true, D, false);
+        run(2 * REDO_EVERY - 5000, true, D, false);     /* (KEPT() vient d'avancer l'heure de trois secondes) */
         CHECK(n_mic == base + 3);
+        CHECK(wait_ask(base + 3, 4000, D) && !strcmp(mic_msg, "MIC ECOUTE 1410 100 1000 20"));
+        DONE("MIC ERR ENCEINTE -300 800 150 0");
+        CHECK(wait_ask(base + 4, 1500, D));
+        DONE("MIC ERR ENCEINTE -300 800 150 0");
+        CHECK(s.mic == DUOCTL_MIC_FAILED && !fl.mute);
+        run(4 * REDO_EVERY - 2000, true, D, false);
+        CHECK(n_mic == base + 5);
+        CHECK(wait_ask(base + 5, 4000, D));
+        DONE("MIC ERR ENCEINTE -300 800 150 0");
+        CHECK(wait_ask(base + 6, 1500, D));
+        DONE("MIC ERR ENCEINTE -300 800 150 0");
+        CHECK(s.mic == DUOCTL_MIC_FAILED && s.delay_ms == 405 && KEPT() == 445 && !fl.mute);
+        duoctl_disturbed(300, "essai");
+        run(32 * REDO_EVERY, true, D, false);
+        CHECK(n_mic == base + 7);
 
         /* --- Un retard qui ne se pose pas : trois contrôles, pas un de plus ; le dernier est gardé. (Juste après un
          * contrôle manqué : la série repart bien de zéro.) */
@@ -1747,6 +1783,233 @@ int main(void)
         CHECK(n_mic == base + 1);
         CHECK(wait_ask(base + 1, 3000, D));
         DONE("MIC OK 4450 -300 -200 800 700 -700");
+
+        /* --- Radio 0.20.3 : seules les mesures refaites pour rien s'espacent. Une enceinte que chaque trou de la
+         * liaison décale est remesurée après chacun, une minute au moins après la mesure d'avant. */
+        GONE();
+        base = n_mic;
+        run(DUOCTL_MIC_SETTLE_MS + 100, true, D, false);
+        CHECK(ASKED(base));
+        DONE("MIC OK 4450 -300 -200 800 700 -700");
+        run(REDO_EVERY, true, D, false);
+        /* premier trou : le retard a changé pour de bon (445 → 520 ms, gardé au contrôle) */
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        CHECK(wait_ask(base, 7000, D));
+        DONE("MIC OK 5200 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 520 && KEPT() == 445);
+        CHECK(wait_ask(base + 1, CHECK_MS + 2000, D));
+        DONE("MIC OK 5200 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 520 && KEPT() == 520);
+        /* deuxième trou aussitôt : mesuré une minute après la dernière mesure, pas deux. (KEPT() vient
+         * d'avancer l'heure de trois secondes.) */
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        run(REDO_EVERY - 4500, true, D, false);
+        CHECK(n_mic == base);
+        CHECK(wait_ask(base, 3000, D));
+        DONE("MIC OK 5900 -300 -200 800 700 -700");
+        CHECK(wait_ask(base + 1, CHECK_MS + 2000, D));
+        DONE("MIC OK 5900 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 590 && KEPT() == 590);
+        /* troisième, et l'enceinte bouge encore entre les contrôles, sans revenir où elle était : trois
+         * contrôles au plus, le dernier est gardé. Aucun n'a confirmé la mesure d'avant : mesurer plus souvent
+         * n'y changerait rien, et la suivante attend deux minutes. */
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        run(REDO_EVERY - 4500, true, D, false);
+        CHECK(n_mic == base);
+        CHECK(wait_ask(base, 3000, D));
+        DONE("MIC OK 6300 -300 -200 800 700 -700");
+        CHECK(wait_ask(base + 1, CHECK_MS + 2000, D));
+        DONE("MIC OK 6500 -300 -200 800 700 -700");
+        CHECK(wait_ask(base + 2, CHECK_MS + 2000, D));
+        DONE("MIC OK 6700 -300 -200 800 700 -700");
+        CHECK(wait_ask(base + 3, CHECK_MS + 2000, D));
+        DONE("MIC OK 6900 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 690 && KEPT() == 690);
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        run(2 * REDO_EVERY - 4500, true, D, false);
+        CHECK(n_mic == base);
+        CHECK(wait_ask(base, 3000, D));
+        /* quatrième : le retard n'a pas bougé (692 pour 690). Refaite pour rien : la suivante attend quatre minutes */
+        DONE("MIC OK 6920 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 692);
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        run(4 * REDO_EVERY - 1500, true, D, false);
+        CHECK(n_mic == base);
+        CHECK(wait_ask(base, 3000, D));
+        /* cinquième : 750 ms cinq secondes après le trou, et de nouveau 692 au contrôle : l'enceinte s'était
+         * remise d'elle-même. Refaite pour rien aussi : la suivante attend huit minutes après le contrôle. */
+        DONE("MIC OK 7500 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 750);
+        CHECK(wait_ask(base + 1, CHECK_MS + 2000, D));
+        DONE("MIC OK 6920 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 692);
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        run(8 * REDO_EVERY - 1500, true, D, false);
+        CHECK(n_mic == base);
+        CHECK(wait_ask(base, 3000, D));
+        /* sixième : il a changé pour de bon. La mesure a servi : l'espacement repart du plus court, une minute */
+        DONE("MIC OK 6000 -300 -200 800 700 -700");
+        CHECK(wait_ask(base + 1, CHECK_MS + 2000, D));
+        DONE("MIC OK 6000 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 600);
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        run(REDO_EVERY - 1500, true, D, false);
+        CHECK(n_mic == base);
+        CHECK(wait_ask(base, 3000, D));
+        /* septième : 618 ms, puis 609 au contrôle. Ce contrôle confirme la mesure (9 ms d'écart), mais c'est le
+         * retard d'avant qui est retrouvé (600, à 9 ms près) : pour rien, la suivante attend deux minutes. La
+         * huitième, pour rien aussi : quatre. */
+        DONE("MIC OK 6180 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 618);
+        CHECK(wait_ask(base + 1, CHECK_MS + 2000, D));
+        DONE("MIC OK 6090 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 609);
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        run(2 * REDO_EVERY - 1500, true, D, false);
+        CHECK(n_mic == base);
+        CHECK(wait_ask(base, 3000, D));
+        DONE("MIC OK 6000 -300 -200 800 700 -700");
+        /* une mesure demandée à l'écran, réussie : l'espacement repart du plus court lui aussi */
+        base = n_mic;
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_NONE);
+        run(800, true, D, false);
+        CHECK(n_mic == base + 1);
+        duoctl_event("MIC PRET 20");
+        duoctl_event("MIC OK 6000 -300 -200 800 700 -700");
+        run(400, true, D, false);
+        duoctl_event("MIC PRET 20");
+        duoctl_event("MIC OK 6010 -300 -200 800 700 -700");
+        run(30, true, D, false);
+        CHECK(s.mic == DUOCTL_MIC_OK);
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        run(REDO_EVERY - 1500, true, D, false);
+        CHECK(n_mic == base);
+        CHECK(wait_ask(base, 3000, D));
+        DONE("MIC OK 6000 -300 -200 800 700 -700");
+        /* Une écoute manquée parmi des mesures réussies ne compte pas avec les suivantes : manquée, réussie,
+         * manquée, manquée, et la mesure est toujours refaite (trois manquées DE SUITE l'arrêteraient) */
+#define MISSED(n) \
+    do { \
+        DONE("MIC ERR ENCEINTE -300 800 150 0"); \
+        CHECK(wait_ask(n, 1500, D)); \
+        DONE("MIC ERR ENCEINTE -300 800 150 0"); \
+        CHECK(s.mic == DUOCTL_MIC_FAILED && !fl.mute); \
+    } while (0)
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        CHECK(wait_ask(base, 2 * REDO_EVERY + 6000, D));
+        MISSED(base + 1);
+        CHECK(wait_ask(base + 2, 4 * REDO_EVERY + 6000, D));
+        DONE("MIC OK 6000 -300 -200 800 700 -700");
+        CHECK(s.mic == DUOCTL_MIC_OK);
+        duoctl_event("MIC REFAIRE 230");
+        CHECK(wait_ask(base + 3, 8 * REDO_EVERY + 6000, D));
+        MISSED(base + 4);
+        CHECK(wait_ask(base + 5, 16 * REDO_EVERY + 6000, D));
+        MISSED(base + 6);
+        CHECK(wait_ask(base + 7, 32 * REDO_EVERY + 6000, D));
+        DONE("MIC OK 6000 -300 -200 800 700 -700");
+        CHECK(s.mic == DUOCTL_MIC_OK && s.delay_ms == 600);
+        /* Un contrôle manqué après une mesure qui a changé le retard : il est refait comme contrôle. La série
+         * avait servi : l'espacement revient à une minute, pas à huit fois ce qu'il était. */
+        /* (l'espacement est à son plus long, trente-deux minutes : après un calme de quatre fois autant, il
+         * repart du plus court) */
+        run(130 * REDO_EVERY, true, D, false);
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        CHECK(wait_ask(base, 7000, D));
+        DONE("MIC OK 6600 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 660);
+        CHECK(wait_ask(base + 1, CHECK_MS + 2000, D));
+        MISSED(base + 2);
+        CHECK(s.delay_ms == 660);
+        /* (la mesure refaite a doublé l'espacement, le contrôle manqué aussi : il est refait quatre minutes après) */
+        run(4 * REDO_EVERY - 2000, true, D, false);
+        CHECK(n_mic == base + 3);
+        CHECK(wait_ask(base + 3, 4000, D));
+        DONE("MIC OK 6600 -300 -200 800 700 -700");
+        CHECK(s.mic == DUOCTL_MIC_OK && s.delay_ms == 660 && KEPT() == 660);
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        run(REDO_EVERY - 4500, true, D, false);
+        CHECK(n_mic == base);
+        CHECK(wait_ask(base, 3000, D));                 /* une minute après, pas huit */
+        DONE("MIC OK 6600 -300 -200 800 700 -700");
+        /* Un retard réglé à la main après une mesure manquée : la mesure à refaire tombe, le réglage reste */
+        base = n_mic;
+        duoctl_event("MIC REFAIRE 230");
+        CHECK(wait_ask(base, 2 * REDO_EVERY + 6000, D));
+        MISSED(base + 1);
+        duoctl_set_delay(400);
+        run(16 * REDO_EVERY, true, D, false);
+        CHECK(n_mic == base + 2 && s.delay_ms == 400);
+        /* Une mesure demandée à l'écran pendant qu'une mesure manquée attend d'être refaite, puis un réglage à
+         * la main avant qu'elle parte : c'est la mesure demandée qui reste, elle se fait (troisième relecture :
+         * elle était retirée comme la mesure à refaire, et l'écran disait « mesure en cours » sans fin) */
+        duoctl_event("MIC REFAIRE 230");
+        CHECK(wait_ask(base + 2, 7000, D));
+        MISSED(base + 3);
+        /* (une pause vient d'être levée : la mesure demandée attend trois secondes avant de partir) */
+        fl.loc = -900;
+        run(30, true, D, false);
+        fl.loc = -100;
+        run(200, true, D, false);
+        base = n_mic;
+        CHECK(duoctl_mic_start() == DUOCTL_WHY_NONE);
+        run(500, true, D, false);
+        CHECK(n_mic == base);
+        duoctl_set_delay(400);
+        CHECK(wait_ask(base, 5000, D));
+        duoctl_event("MIC PRET 20");
+        duoctl_event("MIC OK 6000 -300 -200 800 700 -700");
+        run(400, true, D, false);
+        duoctl_event("MIC PRET 20");
+        duoctl_event("MIC OK 6010 -300 -200 800 700 -700");
+        run(30, true, D, false);
+        CHECK(s.mic == DUOCTL_MIC_OK && s.delay_ms == 601);        /* (moyenne de ses deux mesures) */
+        base = n_mic - 2;
+        duoctl_set_delay(400);
+        run(130 * REDO_EVERY, true, D, false);
+        CHECK(n_mic == base + 2 && s.delay_ms == 400);
+        /* Une interruption arrivée pendant que la mesure manquée attend d'être refaite : la mesure est alors due
+         * à l'interruption, et un réglage à la main ne la fait pas tomber (comme toute mesure refaite) */
+        duoctl_event("MIC REFAIRE 230");
+        CHECK(wait_ask(base + 2, 7000, D));
+        MISSED(base + 3);
+        run(10000, true, D, false);
+        duoctl_event("MIC REFAIRE 230");
+        duoctl_set_delay(400);
+        CHECK(wait_ask(base + 4, 64 * REDO_EVERY, D));
+        DONE("MIC OK 4000 -300 -200 800 700 -700");
+        CHECK(s.mic == DUOCTL_MIC_OK && s.delay_ms == 400);
+        base += 3;
+        run(130 * REDO_EVERY, true, D, false);
+        /* … et une interruption ensuite est mesurée comme les autres */
+        duoctl_event("MIC REFAIRE 230");
+        CHECK(wait_ask(base + 2, 7000, D));
+        DONE("MIC OK 6000 -300 -200 800 700 -700");
+        CHECK(wait_ask(base + 3, CHECK_MS + 2000, D));
+        DONE("MIC OK 6000 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 600);
+#undef MISSED
+        /* (elle s'en va et revient à 445 ms, gardés au contrôle : le profil est de nouveau celui de la suite) */
+        GONE();
+        base = n_mic;
+        run(DUOCTL_MIC_SETTLE_MS + 100, true, D, false);
+        CHECK(ASKED(base));
+        DONE("MIC OK 4450 -300 -200 800 700 -700");
+        CHECK(wait_ask(base + 1, CHECK_MS + 2000, D));
+        DONE("MIC OK 4450 -300 -200 800 700 -700");
+        CHECK(s.delay_ms == 445 && KEPT() == 445);
 
         /* --- Interruption pendant qu'un contrôle attend : pas de mesure de plus, le contrôle se fait une fois le
          * son revenu pour de bon (cinq secondes après), écoute longue */
