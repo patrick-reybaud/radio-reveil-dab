@@ -864,7 +864,8 @@ static void refresh_timeshift(void)
     /* Au bout de la ligne, une seule touche : « DIRECT » quand on est en retard ; sinon « Replay »
      * (DAB+, si la station a un catalogue) ou « Favori » (radio en ligne) */
     set_visible(btn_live, late);
-    set_visible(btn_replay, v == VIEW_RADIO && tuned && !late && ui_replay_offered());
+    /* « Replay » sans attendre que le DAB+ s'entende : il passe par le Wi-Fi (ui_replay_offered) */
+    set_visible(btn_replay, v == VIEW_RADIO && !late && ui_replay_offered());
     set_visible(btn_web_fav, web && !late);
     if (web) {
         bool fav = webradio_fav_uid(ui_rp.web.url) != 0;

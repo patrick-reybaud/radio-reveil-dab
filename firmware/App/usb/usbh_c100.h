@@ -8,7 +8,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-void usb_host_init(void);
+/* Initialise l'hôte et allume le port. Écrit au journal les registres du circuit USB3320. Avec
+ * phy_reset_first, remet d'abord le circuit dans son état de mise sous tension, puis vérifie que le 5 V
+ * arrive sur le port : après un redémarrage du STM32, le circuit garde son état, faute de broche de reset
+ * reliée sur la Discovery (usbh_c100.c). */
+void usb_host_init(bool phy_reset_first);
 void usb_host_poll(void);
 /* Coupe ou rétablit le 5 V du port (veille). */
 void usb_host_power(bool on);

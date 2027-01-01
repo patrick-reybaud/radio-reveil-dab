@@ -26,6 +26,7 @@
 #include "fx.h"
 #include "log.h"
 #include "neaacdec.h"
+#include "power.h"
 #include "queue.h"
 #include "replay.h"
 #include "rpplayer.h"
@@ -156,20 +157,45 @@ static void usb_wait(uint32_t ms)
  * une autre station l'interrompait aussi, si bien qu'elle n'allait jamais au bout (même poste, 18:19). */
 static volatile bool stop_asked;         /* radio_stop() demandé, pas encore exécuté */
 
+/* Le circuit USB de la Discovery n'est remis à zéro que par une coupure de courant (usbh_c100.c). Au premier
+ * allumage après un redémarrage du STM32 (mise à jour, chien de garde, erreur), il est donc remis dans son
+ * état de mise sous tension par ses registres, avant de demander le 5 V ; de même à chaque relance. Après
+ * une vraie mise sous tension, on n'y touche pas. Poste du 01/01/2027 : après une mise à jour, plus de 5 V
+ * sur le port et plus de DAB+, trois relances comprises, jusqu'à ce qu'on débranche le poste. */
+static bool phy_suspect;                 /* à remettre à zéro au prochain allumage du port */
+static bool phy_checked;                 /* la cause du démarrage a été lue */
+
+static bool cold_boot(void)
+{
+    const char *r = power_reset_text();
+    return !strcmp(r, "mise sous tension") || !strcmp(r, "baisse de tension");
+}
+
 static bool dongle_on(void)
 {
     static const uint16_t off_s[] = {0, 5, 20};
     char diag[180];
     if (dongle_ready && c100_present())
         return true;
+    if (!phy_checked) {
+        phy_suspect = !cold_boot();
+        phy_checked = true;
+    }
     dongle_ready = false;
     set_state(RADIO_STARTING);
+    /* Une relance précédente a échoué (ou le port est allumé depuis un démarrage suspect) : le port repart de
+     * zéro, pour que le circuit soit remis à zéro dès ce premier essai */
+    if (phy_suspect && usb_started) {
+        usb_host_shutdown();
+        usb_started = false;
+    }
     for (unsigned n = 0; n < sizeof off_s / sizeof off_s[0]; n++) {
         if (n) {
             usb_host_diag(diag, sizeof diag);
             LOGW("radio", "port USB : %s", diag);
             LOGW("radio", "récepteur %s : 5 V coupé %u s, puis nouvel essai (%u sur 3)",
                  usb_host_attached() ? "branché mais muet" : "absent", off_s[n], n + 1);
+            phy_suspect = true;
             usb_host_shutdown();
             usb_started = false;
             TickType_t t0 = xTaskGetTickCount();
@@ -179,7 +205,7 @@ static bool dongle_on(void)
                 break;
         }
         if (!usb_started) {
-            usb_host_init();
+            usb_host_init(phy_suspect);
             usb_started = true;
         } else {
             usb_host_power(true);
@@ -193,6 +219,7 @@ static bool dongle_on(void)
         if (dongle_ready) {
             if (n)
                 LOG("radio", "récepteur revenu à la mise sous tension n° %u", n + 1);
+            phy_suspect = false;
             break;
         }
     }

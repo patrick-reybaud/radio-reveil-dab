@@ -2,7 +2,9 @@
  * émissions trouvées par une recherche de mots dans leur titre, et émissions favorites.
  * Appui sur une ligne = écouter ; la touche à droite montre les autres épisodes. Dans une
  * recherche ou dans les favoris, l'appui sur une émission montre ses épisodes. La touche
- * « Favori » de l'écran des épisodes range l'émission dans les favoris, ou l'en retire. */
+ * « Favori » de l'écran des épisodes range l'émission dans les favoris, ou l'en retire.
+ * Un épisode écouté depuis la liste des épisodes d'une émission laisse place, à sa fin, à celui du
+ * dessous (le précédent dans le temps), sans repasser par le direct. */
 #include <stdio.h>
 #include <string.h>
 
@@ -67,9 +69,139 @@ static void duration_text(char *buf, size_t n, uint32_t s)
         snprintf(buf, n, "%u h %02u", (unsigned)(s / 3600), (unsigned)(s % 3600 / 60));
 }
 
+/* La touche « Replay » de l'écran radio : pour une station de Radio France, qu'elle s'entende déjà ou non
+ * (récepteur qui cherche, signal absent, récepteur en panne : le replay passe par le Wi-Fi), et sur toute
+ * autre station dès qu'il y a des émissions favorites. Poste du 01/01/2027 : le replay n'était offert
+ * qu'une fois le DAB+ calé. */
 bool ui_replay_offered(void)
 {
-    return ui_bt.modem && ui_rs.sid && replay_has_catalog(ui_rs.sid, ui_rs.label);
+    return ui_bt.modem && ((ui_rs.sid && replay_has_catalog(ui_rs.sid, ui_rs.label)) || replay_fav_count() > 0);
+}
+
+/* ---------------------------------------------------------------- enchaînement */
+
+#define CHAIN_WAIT_MS 90000u     /* épisode suivant introuvable au bout de ce temps : retour au direct. Plus que
+                                  * l'attente d'une liste d'épisodes (80 s), dont l'échec arrive avant. */
+
+/* Émission lancée depuis la liste des épisodes d'une émission (ouverte depuis les favoris, une journée ou
+ * une recherche). À sa fin, le lecteur garde la main (replay_hold_end) et l'épisode du dessous est lancé :
+ * le précédent dans le temps, puisque la liste va du plus récent au plus ancien. Demande de
+ * l'utilisateur du 01/01/2027 : les p'tits bateaux, sans revenir au DAB+ entre deux épisodes. */
+static struct {
+    bool on;                     /* l'émission en cours vient d'une liste d'épisodes */
+    bool waiting;                /* sa fin est atteinte, la suite est cherchée */
+    bool reopened;               /* la liste de l'émission a été redemandée */
+    uint32_t since;              /* début de l'attente (lv_tick) */
+    replay_item_t item;          /* épisode en cours */
+    char station[REPLAY_STATION_MAX];
+    /* L'émission, désignée par son adresse comme une favorite : c'est par elle que sa liste se redemande
+     * (les épisodes d'une liste ne portent pas de quoi la rouvrir). Vide avec un module d'avant la 0.7.1. */
+    char show_url[REPLAY_URL_MAX];
+    char show_name[REPLAY_SHOW_MAX];
+} chain;
+
+static void chain_start(bool on, const replay_item_t *it, const char *station)
+{
+    chain.on = on;
+    chain.waiting = chain.reopened = false;
+    if (!on)
+        return;
+    chain.item = *it;
+    snprintf(chain.station, sizeof chain.station, "%s", station);
+    replay_list_t l;
+    replay_list(&l);            /* la liste d'épisodes d'où l'émission est lancée */
+    snprintf(chain.show_url, sizeof chain.show_url, "%s", l.show ? l.show_url : "");
+    snprintf(chain.show_name, sizeof chain.show_name, "%s", l.show ? l.show_name : "");
+    replay_hold_end(true);
+}
+
+static void chain_end(const char *why)
+{
+    chain.on = chain.waiting = false;
+    replay_stop();
+    ui_toast(why);
+}
+
+/* Place de l'épisode en cours dans la liste d'épisodes affichée par le catalogue, -1 s'il n'y est pas. Le
+ * numéro donné par le modem suffit dans la même liste ; redemandée, la liste en a d'autres : l'heure de
+ * diffusion et le titre désignent alors l'épisode. */
+static int chain_find(const replay_list_t *l)
+{
+    replay_item_t x;
+    for (int i = 0; i < l->count && replay_item(i, &x); i++)
+        if (x.id == chain.item.id || (x.start == chain.item.start && !strcmp(x.title, chain.item.title)))
+            return i;
+    return -1;
+}
+
+static bool replay_screen_shown(void)
+{
+    ui_scr_t s = ui_current();
+    return s == UI_SCR_REPLAY || s == UI_SCR_REPLAY_SHOW || s == UI_SCR_REPLAY_FIND || s == UI_SCR_REPLAY_FAVS;
+}
+
+/* Appelée à chaque tour de l'interface tant que la suite est cherchée */
+static void chain_poll(void)
+{
+    if (!ui_rp.ended) {          /* le lecteur ne tient plus : arrêté d'ici ou d'ailleurs (direct, veille) */
+        chain.waiting = false;
+        return;
+    }
+    if (ui_rp.state == REPLAY_PAUSED) {
+        chain.since = lv_tick_get();   /* mis en pause à la fin : la suite attend qu'on reprenne */
+        return;
+    }
+    if (lv_tick_elaps(chain.since) > CHAIN_WAIT_MS) {
+        chain_end("Épisode suivant introuvable, retour au direct");
+        return;
+    }
+    replay_list_t l;
+    replay_list(&l);
+    bool ours = l.show && (!chain.show_url[0] || !strcmp(l.show_url, chain.show_url));
+    int at = ours ? chain_find(&l) : -1;
+    if (at >= 0 && at + 1 < l.count) {
+        replay_item_t next;
+        if (!replay_item(at + 1, &next)) {
+            chain_end("Épisode suivant introuvable, retour au direct");
+            return;
+        }
+        replay_play(&next, chain.station);
+        chain.item = next;
+        chain.waiting = chain.reopened = false;
+        replay_hold_end(true);
+        ui_toast("Épisode suivant");
+        return;
+    }
+    if (at >= 0) {               /* dernier épisode de la liste chargée */
+        if (l.state == REPLAY_LIST_LOADING)
+            return;
+        if (l.state == REPLAY_LIST_READY && l.more) {
+            replay_more();       /* les épisodes plus anciens */
+            return;
+        }
+        /* prête et sans suite : la fin de l'émission ; sinon la liste a échoué, ou cédé le canal à
+         * l'annuaire des radios en ligne */
+        chain_end(l.state == REPLAY_LIST_READY ? "Plus d'épisode à écouter, retour au direct"
+                                               : "Épisode suivant introuvable, retour au direct");
+        return;
+    }
+    /* La liste affichée n'est plus celle de l'émission (une autre a été ouverte depuis) : on la redemande,
+     * sauf si l'on est en train de regarder une liste du replay, qui changerait sous les yeux */
+    if (!chain.reopened) {
+        if (!chain.show_url[0] || replay_screen_shown()) {
+            chain_end("Émission terminée, retour au direct");
+            return;
+        }
+        replay_fav_t f = {0};
+        snprintf(f.title, sizeof f.title, "%s", chain.show_name);
+        snprintf(f.station, sizeof f.station, "%s", chain.station);
+        snprintf(f.url, sizeof f.url, "%s", chain.show_url);
+        replay_open_fav(&f);     /* comme une favorite : par l'adresse de l'émission */
+        chain.reopened = true;
+        return;
+    }
+    if (l.state != REPLAY_LIST_LOADING)
+        chain_end("Épisode suivant introuvable, retour au direct");
 }
 
 /* ---------------------------------------------------------------- actions */
@@ -79,7 +211,9 @@ static void row_cb(lv_event_t *e)
     replay_item_t it;
     if (!replay_item((int)(uintptr_t)lv_event_get_user_data(e), &it))
         return;
-    replay_play(&it, ui_current() == UI_SCR_REPLAY_SHOW ? show_station : cat_label);
+    bool show = ui_current() == UI_SCR_REPLAY_SHOW;
+    replay_play(&it, show ? show_station : cat_label);
+    chain_start(show, &it, show ? show_station : cat_label);
     ui_show(UI_SCR_RADIO);
 }
 
@@ -374,6 +508,8 @@ static void build_foot(view_t *v, const replay_list_t *l)
 
 static void refresh_view(view_t *v)
 {
+    if (v == &v_day && !cat_sid)
+        return;                 /* pas de journée à montrer (scr_replay_enter) */
     replay_list_t l;
     replay_list(&l);
     if (l.show != v->show || l.find != v->find)
@@ -529,12 +665,38 @@ void scr_replay_enter(void)
         snprintf(cat_label, sizeof cat_label, "%s", ui_rs.label);
         day = 0;
     }
+    /* Ouvert depuis une station sans catalogue (pour les favoris) : la dernière station de Radio France
+     * ouverte, sinon la première de la liste des stations */
+    for (int i = 0; !cat_sid && i < stations_count(); i++) {
+        const station_t *st = stations_get(i);
+        if (replay_has_catalog(st->sid, st->label)) {
+            cat_sid = st->sid;
+            snprintf(cat_label, sizeof cat_label, "%s", st->label);
+            day = 0;
+        }
+    }
     ui_set_text(v_day.title, cat_label[0] ? cat_label : "Replay");
     /* la recherche demande un module qui la connaît (version 0.7.0 ou plus) */
-    if (ui_wf.supported)
-        lv_obj_remove_flag(btn_search, LV_OBJ_FLAG_HIDDEN);
-    else
-        lv_obj_add_flag(btn_search, LV_OBJ_FLAG_HIDDEN);
+    ui_set_hidden(btn_search, !ui_wf.supported || !cat_sid);
+    ui_set_hidden(btn_older, !cat_sid);
+    ui_set_hidden(btn_newer, !cat_sid);
+    ui_set_hidden(lbl_day, !cat_sid);
+    if (!cat_sid) {
+        /* aucune station de Radio France dans la liste : seules les favorites s'ouvrent */
+        lv_obj_clean(v_day.list);
+        v_day.foot = NULL;
+        v_day.rows = 0;
+        v_day.number = UINT32_MAX;
+        lv_obj_t *t = ui_label(v_day.list, "Aucune station de Radio France dans la liste des stations.\n"
+                                           "Vos émissions favorites sont sous " UI_SYM_STAR ".",
+                               &ui_font_20, UI_COL_DIM);
+        lv_obj_set_width(t, LV_PCT(100));
+        lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_line_space(t, 8, 0);
+        lv_obj_set_style_pad_top(t, 120, 0);
+        return;
+    }
     /* au retour des épisodes : même journée, au même endroit, la liste est gardée */
     set_day(day);
 }
@@ -593,12 +755,23 @@ void ui_replay_tick(void)
     replay_get(&ui_rp);
     if (ui_rp.fail_seq != fail_seq) {
         fail_seq = ui_rp.fail_seq;
+        chain.on = chain.waiting = false;
         /* Radio allumée seulement : un réveil qui prépare ou joue une radio en ligne la redemande
          * de lui-même, puis sonne ; l'écran n'a pas à s'allumer en pleine nuit pour le dire. */
         if (app_mode() == APP_RADIO)
             ui_toast(ui_rp.error);
     } else if (ui_rp.end_seq != end_seq) {
         end_seq = ui_rp.end_seq;
-        ui_toast("Émission terminée, retour au direct");
+        if (ui_rp.ended && chain.on && ui_rp.item.id == chain.item.id) {
+            chain.waiting = true;       /* le lecteur se tait et attend l'épisode suivant */
+            chain.since = lv_tick_get();
+        } else {
+            chain.on = false;
+            if (ui_rp.ended)
+                replay_stop();          /* tenue par erreur : rien à enchaîner */
+            ui_toast("Émission terminée, retour au direct");
+        }
     }
+    if (chain.waiting)
+        chain_poll();
 }

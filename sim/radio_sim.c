@@ -488,6 +488,9 @@ static void update(void)
                 if (scan_reset)
                     stations_clear();
                 scan_next_ms = now;
+            } else if (getenv("SIM_NO_DAB")) {
+                /* SIM_NO_DAB=absent : récepteur absent du port ; SIM_NO_DAB=signal : rien ne se capte */
+                rs.state = !strcmp(getenv("SIM_NO_DAB"), "signal") ? RADIO_NO_SIGNAL : RADIO_ERROR;
             } else {
                 rs.state = RADIO_TUNING;
                 phase_until = now + (fast ? 0 : 800);

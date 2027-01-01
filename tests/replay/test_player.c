@@ -492,6 +492,87 @@ static void test_play(void)
     run(5000);
     GET();
     CHECK(s.state == REPLAY_OFF && s.end_seq == e + 2);
+
+    /* Épisodes enchaînés (replay_hold_end) : à la fin, le lecteur garde la main, en silence, une seule fin
+     * annoncée ; l'épisode suivant part sans que le direct reprenne entre les deux */
+    replay_play(&it, "FRANCE INTER");
+    replay_hold_end(true);
+    run(1500);
+    replay_seek(dur - 6);
+    run(1000);
+    GET();
+    e = s.end_seq;
+    run(20000);
+    GET();
+    CHECK(s.ended && s.end_seq == e + 1 && replay_active() && s.state == REPLAY_STARTING);
+    run(5000);
+    GET();
+    CHECK(s.ended && s.end_seq == e + 1 && replay_active());
+    replay_item_t it2 = it;
+    it2.id = 2;
+    replay_play(&it2, "FRANCE INTER");
+    GET();
+    CHECK(!s.ended && replay_active() && s.item.id == 2);
+    run(1500);
+    GET();
+    CHECK(s.state == REPLAY_PLAYING);
+    /* replay_play a remis le choix à faux : sans nouvelle demande, la fin rend le son au direct */
+    replay_seek(dur - 6);
+    run(20000);
+    GET();
+    CHECK(s.state == REPLAY_OFF && !s.ended && !replay_active() && s.end_seq == e + 2);
+    /* Fin tenue sans épisode suivant : le direct reprend seul au bout de 100 s, pause non comptée */
+    replay_play(&it, "FRANCE INTER");
+    replay_hold_end(true);
+    run(1500);
+    replay_seek(dur - 6);
+    run(20000);
+    GET();
+    CHECK(s.ended && replay_active());
+    replay_pause(true);
+    run(150000);
+    GET();
+    CHECK(s.ended && replay_active() && s.state == REPLAY_PAUSED);
+    replay_pause(false);
+    run(60000);
+    GET();
+    CHECK(s.ended && replay_active());
+    run(41000);
+    GET();
+    CHECK(!s.ended && !replay_active() && s.state == REPLAY_OFF);
+    /* Pendant la tenue, un retour en arrière fait réentendre la fin : elle revient, annoncée de nouveau */
+    replay_play(&it, "FRANCE INTER");
+    replay_hold_end(true);
+    run(1500);
+    replay_seek(dur - 6);
+    run(20000);
+    GET();
+    e = s.end_seq;
+    CHECK(s.ended);
+    replay_seek(dur - 8);
+    run(500);
+    GET();
+    CHECK(!s.ended && s.state != REPLAY_OFF);   /* l'AAC met un peu plus d'une demi-seconde à reprendre */
+    run(20000);
+    GET();
+    CHECK(s.ended && s.end_seq == e + 1 && replay_active());
+    replay_stop();
+    /* Arrêt pendant la tenue : direct aussitôt, et le choix ne survit pas */
+    replay_play(&it, "FRANCE INTER");
+    replay_hold_end(true);
+    run(1500);
+    replay_seek(dur - 6);
+    run(20000);
+    replay_stop();
+    GET();
+    CHECK(!s.ended && !replay_active());
+    replay_hold_end(true);      /* sans émission en cours : sans effet */
+    replay_play(&it, "FRANCE INTER");
+    run(1500);
+    replay_seek(dur - 6);
+    run(20000);
+    GET();
+    CHECK(s.state == REPLAY_OFF && !replay_active());
 }
 
 /* Le fichier joué devient le flux AAC donné (ADTS) */

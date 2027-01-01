@@ -123,6 +123,7 @@ typedef struct {
     uint32_t pos_s, dur_s;
     uint32_t ahead_s;             /* son reçu d'avance */
     uint32_t end_seq;             /* change quand une émission est finie */
+    bool ended;                   /* finie, et tenue pour l'épisode suivant (replay_hold_end) */
     uint32_t fail_seq;            /* change quand une lecture a échoué */
     const char *error;            /* raison du dernier échec */
     /* Radio en ligne (webradio.h) : un flux sans fin, donc ni position ni durée. `item.show` porte
@@ -140,6 +141,11 @@ bool replay_active(void);
 void replay_play(const replay_item_t *it, const char *station);
 void replay_pause(bool pause);
 void replay_seek(uint32_t second);
+/* Pour l'émission en cours : à sa fin, garder la main en silence au lieu de rendre le son au direct.
+ * L'interface lance alors l'épisode suivant (replay_play) ou arrête (replay_stop) ; sans l'un ni
+ * l'autre, le direct reprend au bout de 100 s (pause non comptée). replay_play() remet ce choix à faux : il se redemande
+ * pour chaque épisode. */
+void replay_hold_end(bool hold);
 /* Arrête le replay : la radio reprend en direct */
 void replay_stop(void);
 /* Veille : arrête le replay et coupe le Wi-Fi du modem */

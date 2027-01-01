@@ -39,6 +39,8 @@
 #define START_MS 1500u              /* avance avant de jouer */
 #define RESTART_MS 4000u            /* après un manque de données */
 #define STALL_MS 60000u             /* plus rien ne vient : abandon */
+#define HOLD_MAX_MS 100000u         /* fin d'un épisode tenue pour le suivant : au-delà, le direct reprend ; plus que
+                                     * l'attente d'une liste d'épisodes (80 s), dont l'échec arrive avant */
 #define OUT_AHEAD 4800u             /* 100 ms dans la sortie audio */
 #define LIN 4096                    /* ~10 trames sous les yeux du décodeur, pour se synchroniser */
 #define DEFAULT_RATE 16000u         /* 128 kbit/s, en attendant de savoir */
@@ -73,6 +75,11 @@ static struct {
     uint32_t lead_ms;               /* avance habituelle de ce flux, relevée tant qu'on l'écoute en direct */
     uint8_t retries;                /* demandes refaites parce que l'adresse était mal arrivée */
     char now[WEBRADIO_TITLE_MAX];   /* titre en cours */
+    /* Enchaînement des épisodes (replay_hold_end) : au bout de l'émission, le lecteur garde la main, en
+     * silence, jusqu'à ce que l'interface lance la suivante ou arrête. Le DAB+ ne reprend pas entre les deux. */
+    bool hold_end;
+    bool ended;                     /* fin atteinte et tenue */
+    TickType_t ended_at;
 } pl;
 static char title_in[WEBRADIO_TITLE_MAX];   /* titre en cours de réception, par morceaux */
 static uint32_t end_seq, fail_seq, received, underruns, bad_frames;
@@ -224,6 +231,7 @@ bool replay_link_receive(const uint8_t *pcm)
 
 static void halt(void)
 {
+    pl.hold_end = pl.ended = false;
     if (!pl.active)
         return;
     pl.active = false;
@@ -248,6 +256,7 @@ static void request(uint32_t sec)
     pl.rd = pl.wr = pl.live ? RP_LIVE_START : 0;
     pl.base_ms = sec * 1000u;
     pl.eof = false;
+    pl.ended = false;
     pl.filling = pl.buffering = true;
     pl.playing = false;
     pl.aac = pl.format_known = false;
@@ -295,6 +304,7 @@ void replay_play(const replay_item_t *it, const char *station)
     pl.active = true;
     pl.paused = false;
     pl.live = false;
+    pl.hold_end = false;    /* l'interface la redemande pour chaque épisode qu'elle enchaîne */
     pl.item = *it;
     snprintf(pl.station, sizeof pl.station, "%s", station);
     pl.rate = 0;
@@ -326,6 +336,7 @@ void webradio_play(const webradio_t *st)
     pl.total_ms = 0;
     pl.retries = 0;
     pl.now[0] = 0;
+    pl.hold_end = false;
     pl.active = true;
     if (link_ok && module_known && !module_web)
         failed(webradio_error_text("OLD"));     /* un module plus ancien ne connaît pas cette demande : il ne répondrait rien */
@@ -380,6 +391,8 @@ void replay_pause(bool pause)
 {
     rp_lock();
     if (pl.active) {
+        if (pl.ended && pl.paused && !pause)
+            pl.ended_at = xTaskGetTickCount();  /* la tenue ne compte pas pendant une pause */
         pl.paused = pause;
         /* Le direct continue sans nous. Pas avant d'avoir rien entendu : l'avance habituelle du
          * flux n'est pas encore connue, et ce qui s'amasse pendant la pause en fera partie. */
@@ -399,6 +412,7 @@ void replay_seek(uint32_t sec)
             ms = pl.total_ms > 2000u ? pl.total_ms - 2000u : 0;
         /* Déjà dans le tampon (ce qui vient d'être joué, ou l'avance) : on y va tout de suite */
         int64_t to = ((int64_t)ms - pl.base_ms) * rate_now() / 1000;
+        pl.ended = false;           /* fin tenue : l'émission reprend là, sa fin reviendra */
         uint32_t oldest = pl.wr > RING - AHEAD_MAX ? pl.wr - (RING - AHEAD_MAX) : 0;
         if (pl.rate && to >= (int64_t)oldest && (to < (int64_t)pl.wr || (pl.eof && to <= (int64_t)pl.wr))) {
             pl.rd = (uint32_t)to;
@@ -408,6 +422,14 @@ void replay_seek(uint32_t sec)
         }
         audio_out_flush();
     }
+    rp_unlock();
+}
+
+void replay_hold_end(bool hold)
+{
+    rp_lock();
+    if (pl.active && !pl.live)
+        pl.hold_end = hold;
     rp_unlock();
 }
 
@@ -441,7 +463,8 @@ void replay_get(replay_status_t *st)
     if (pl.active) {
         /* « en écoute » : du son est sorti. Des octets d'avance ne suffisent pas : un flux que le
          * poste ne sait pas décoder en donne aussi. */
-        st->state = pl.paused ? REPLAY_PAUSED : pl.buffering || !pl.playing ? REPLAY_STARTING : REPLAY_PLAYING;
+        st->state = pl.paused ? REPLAY_PAUSED : pl.buffering || !pl.playing || pl.ended ? REPLAY_STARTING : REPLAY_PLAYING;
+        st->ended = pl.ended;
         st->item = pl.item;
         memcpy(st->station, pl.station, sizeof st->station);
         st->dur_s = pl.total_ms / 1000u;
@@ -599,6 +622,11 @@ void replay_link_poll(void)
     /* L'avance est épuisée et plus rien n'arrive : le réseau est perdu pour de bon */
     if (pl.active && !pl.paused && pl.buffering && !pl.eof && now - pl.last_data > pdMS_TO_TICKS(STALL_MS))
         failed(replay_error_text("WIFI"));
+    /* Fin tenue pour un épisode suivant que l'interface n'a pas lancé : le direct reprend */
+    if (pl.active && pl.ended && !pl.paused && now - pl.ended_at > pdMS_TO_TICKS(HOLD_MAX_MS)) {
+        LOG("replay", "pas d'épisode suivant lancé : retour au direct");
+        halt();
+    }
     rp_unlock();
 }
 
@@ -856,6 +884,13 @@ static bool step(void)
         if (audio_out_level() == 0) {
             if (pl.live) {
                 failed(webradio_error_text("END"));     /* un flux en direct ne finit pas : le serveur l'a fermé */
+            } else if (pl.hold_end) {
+                if (!pl.ended) {
+                    pl.ended = true;
+                    pl.ended_at = xTaskGetTickCount();
+                    end_seq++;
+                    LOG("replay", "émission terminée, l'épisode suivant est attendu");
+                }
             } else {
                 pl.active = false;
                 end_seq++;

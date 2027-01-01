@@ -132,12 +132,186 @@ static void user_cb(USBH_HandleTypeDef *phost, uint8_t id)
     }
 }
 
-void usb_host_init(void)
+/* ---- Circuit USB3320 ----
+ *
+ * Sur la Discovery (schéma MB1248 D04, feuille 15), la broche de remise à zéro du circuit (RESETB) ne tient
+ * qu'à un tirage vers le 3,3 V : le pont SB30, qui la relierait au reset de la carte, est ouvert. Un
+ * redémarrage du STM32 (mise à jour, chien de garde, erreur) laisse donc le circuit dans l'état où il
+ * était ; seule une coupure de courant le remet à zéro. Or c'est lui qui allume le 5 V du port : sa sortie
+ * CPEN commande l'interrupteur STMPS2151. Poste du 01/01/2027, après une mise à jour : 5 V demandé par le
+ * cœur (PPWR), absent sur le port, récepteur invisible malgré trois relances, jusqu'à ce qu'on débranche le
+ * poste. Même chose le 26/12/2026 après les redémarrages d'un changement de fréquence.
+ *
+ * On ne peut que lui parler : ses registres (norme ULPI) se lisent et s'écrivent par le registre GPVNDCTL
+ * du cœur, au décalage 0x34. Il existe dans le cœur Synopsys, ST ne le documente pas ; son modérateur en
+ * donne l'usage pour ce même circuit. Chaque accès est borné à quelques millisecondes : s'il ne répond
+ * pas, on le dit et on continue comme avant. */
+#define ULPI_VND (*(volatile uint32_t *)(USB1_OTG_HS_PERIPH_BASE + 0x34u))
+#define ULPI_VND_WR (1u << 22)
+#define ULPI_VND_NEW (1u << 25)
+#define ULPI_VND_BUSY (1u << 26)
+#define ULPI_VND_DONE (1u << 27)
+
+/* Registres ULPI : adresse de lecture et d'écriture entière ; +1 met des bits à 1, +2 les met à 0 */
+#define ULPI_FUNC 0x04u      /* Function Control : XcvrSelect, TermSelect, OpMode, Reset (bit 5), SuspendM */
+#define ULPI_IFACE 0x07u     /* Interface Control */
+#define ULPI_OTG 0x0Au       /* OTG Control : tirages, DrvVbus (bit 5), DrvVbusExternal (bit 6, sortie CPEN) */
+#define ULPI_INT_RISE 0x0Du
+#define ULPI_INT_FALL 0x10u
+#define ULPI_STATUS 0x13u    /* lecture seule : VbusValid (bit 1), SessValid (bit 2), IdGnd (bit 4) */
+#define ULPI_DEBUG 0x15u     /* lecture seule : état des deux fils */
+#define ULPI_FUNC_RESET 0x20u
+#define ULPI_OTG_VBUS 0x60u  /* DrvVbus + DrvVbusExternal */
+#define ULPI_VBUS_VALID 0x02u
+
+/* Valeurs de mise sous tension (fiche du USB3320, tableau des registres) */
+#define ULPI_FUNC_POR 0x41u
+#define ULPI_IFACE_POR 0x00u
+#define ULPI_OTG_POR 0x06u
+#define ULPI_INT_POR 0x1Fu
+
+/* Lit (val < 0) ou écrit un registre du circuit. Retourne l'octet lu ou écrit, -1 sans réponse. Le cœur
+ * USB doit être initialisé (USBH_Init) et recevoir l'horloge de 60 MHz du circuit. */
+static int ulpi(uint8_t addr, int val)
 {
+    TickType_t t0 = xTaskGetTickCount();
+    while (ULPI_VND & ULPI_VND_BUSY)
+        if (xTaskGetTickCount() - t0 > pdMS_TO_TICKS(5))
+            return -1;
+    ULPI_VND = ((uint32_t)addr << 16) | ULPI_VND_NEW | (val >= 0 ? ULPI_VND_WR | ((uint32_t)val & 0xFFu) : 0u);
+    (void)ULPI_VND;     /* l'écriture est faite avant de guetter la fin */
+    t0 = xTaskGetTickCount();
+    for (;;) {
+        uint32_t v = ULPI_VND;
+        if ((v & (ULPI_VND_DONE | ULPI_VND_BUSY)) == ULPI_VND_DONE)
+            return val >= 0 ? val : (int)(v & 0xFFu);
+        if (xTaskGetTickCount() - t0 > pdMS_TO_TICKS(5))
+            return -1;
+    }
+}
+
+/* Le cœur USB est initialisé et reçoit son horloge : sinon chaque accès attendrait 5 ms pour rien */
+static bool phy_reachable(void)
+{
+    const HCD_HandleTypeDef *h = host.pData;
+    return h && h->State != HAL_HCD_STATE_ERROR;
+}
+
+static const char *hex2(char b[3], int v)
+{
+    if (v < 0)
+        return "--";
+    snprintf(b, 3, "%02x", (unsigned)v & 0xFFu);
+    return b;
+}
+
+/* Les registres du circuit en une ligne */
+static void phy_text(char *out, size_t size)
+{
+    int f = phy_reachable() ? ulpi(ULPI_FUNC, -1) : -1;
+    if (f < 0) {
+        snprintf(out, size, "registres illisibles (%s)", phy_reachable() ? "GPVNDCTL sans réponse" : "cœur USB arrêté");
+        return;
+    }
+    int i = ulpi(ULPI_IFACE, -1), o = ulpi(ULPI_OTG, -1), st = ulpi(ULPI_STATUS, -1), d = ulpi(ULPI_DEBUG, -1);
+    int id[4];
+    for (unsigned k = 0; k < 4; k++)
+        id[k] = ulpi((uint8_t)k, -1);
+    char b[9][3];
+    snprintf(out, size, "%s%s:%s%s, fonctions %s, interface %s, OTG %s, état %s, fils %s ; "
+             "5 V demandé au circuit %s, vu par lui %s", hex2(b[0], id[1]), hex2(b[1], id[0]), hex2(b[2], id[3]),
+             hex2(b[3], id[2]), hex2(b[4], f), hex2(b[5], i), hex2(b[6], o), hex2(b[7], st),
+             hex2(b[8], d < 0 ? -1 : d & 3), o < 0 ? "?" : (o & ULPI_OTG_VBUS) == ULPI_OTG_VBUS ? "oui" : "non",
+             st < 0 ? "?" : st & ULPI_VBUS_VALID ? "oui" : "non");
+}
+
+/* Remet le circuit dans son état de mise sous tension, autant que ses registres le permettent : remise à
+ * zéro de sa partie USB (bit Reset, qu'il efface lui-même une fois fini), puis valeurs d'origine des
+ * registres, que cette remise à zéro ne touche pas (norme ULPI 1.1, § 4.2). Avant USBH_Start : le cœur n'a
+ * encore rien demandé au port. */
+static bool phy_reset(void)
+{
+    if (!phy_reachable() || ulpi(ULPI_FUNC + 1u, ULPI_FUNC_RESET) < 0)
+        return false;
+    int f = -1;
+    TickType_t t0 = xTaskGetTickCount();
+    do {
+        vTaskDelay(pdMS_TO_TICKS(2));
+        f = ulpi(ULPI_FUNC, -1);
+    } while ((f < 0 || (f & ULPI_FUNC_RESET)) && xTaskGetTickCount() - t0 < pdMS_TO_TICKS(50));
+    bool ok = f >= 0 && !(f & ULPI_FUNC_RESET);
+    ok = ulpi(ULPI_FUNC, ULPI_FUNC_POR) >= 0 && ok;
+    ok = ulpi(ULPI_IFACE, ULPI_IFACE_POR) >= 0 && ok;
+    ok = ulpi(ULPI_OTG, ULPI_OTG_POR) >= 0 && ok;
+    ok = ulpi(ULPI_INT_RISE, ULPI_INT_POR) >= 0 && ok;
+    ok = ulpi(ULPI_INT_FALL, ULPI_INT_POR) >= 0 && ok;
+    return ok;
+}
+
+/* 5 V demandé directement au circuit par phy_vbus_check() : le cœur ne le retirerait peut-être pas non plus,
+ * c'est donc fait ici à chaque coupure (veille, relance) et refait à chaque rallumage. */
+static bool vbus_forced;
+
+static void phy_vbus_force(bool on)
+{
+    if (vbus_forced && phy_reachable())
+        ulpi(on ? ULPI_OTG + 1u : ULPI_OTG + 2u, ULPI_OTG_VBUS);
+}
+
+/* Après USBH_Start : le circuit voit-il le 5 V ? Sinon, la demande est faite directement dans son registre,
+ * au cas où celle du cœur ne lui serait pas parvenue. */
+static void phy_vbus_check(void)
+{
+    if (!phy_reachable())
+        return;
+    int s = -1;
+    for (unsigned ms = 0; ms < 500; ms += 20) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        s = ulpi(ULPI_STATUS, -1);
+        if (s >= 0 && (s & ULPI_VBUS_VALID)) {
+            LOG("usb", "5 V présent sur le port après %u ms", ms + 20);
+            return;
+        }
+    }
+    if (s < 0)
+        return;
+    int o = ulpi(ULPI_OTG, -1);
+    vbus_forced = true;
+    phy_vbus_force(true);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    s = ulpi(ULPI_STATUS, -1);
+    LOGW("usb", "5 V absent du port 0,5 s après la demande du cœur (OTG %02x) : demandé au circuit, %s",
+         o & 0xFF, s >= 0 && (s & ULPI_VBUS_VALID) ? "il est là" : "toujours absent");
+}
+
+void usb_host_init(bool phy_reset_first)
+{
+    char text[176];
     USBH_Init(&host, user_cb, 0);
+    phy_text(text, sizeof text);
+    LOG("usb", "circuit USB3320 : %s", text);
+    if (phy_reset_first) {
+        vbus_forced = false;
+        bool ok = phy_reset();
+        /* Le 5 V, s'il était resté là, vient d'être retiré : le récepteur reste une seconde hors tension, pour
+         * repartir d'une vraie mise sous tension plutôt que d'une coupure de quelques millisecondes */
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        /* Le cœur repart de zéro face au circuit remis à zéro, dans l'ordre d'une mise sous tension ; la remise
+         * à zéro du cœur efface aussi une interruption du port restée en attente */
+        USBH_DeInit(&host);
+        USBH_LL_DeInit(&host);
+        __HAL_RCC_USB1_OTG_HS_FORCE_RESET();
+        __HAL_RCC_USB1_OTG_HS_RELEASE_RESET();
+        USBH_Init(&host, user_cb, 0);
+        phy_text(text, sizeof text);
+        LOG("usb", "circuit USB3320 remis à zéro par ses registres (%s) : %s", ok ? "fait" : "réponse incomplète",
+            text);
+    }
     USBH_RegisterClass(&host, &c100_class);
     USBH_Start(&host);
     powered = true;
+    if (phy_reset_first)
+        phy_vbus_check();
 }
 
 /* Port hors tension : on ne fait plus tourner la pile, qui sinon relancerait le 5 V en
@@ -155,10 +329,12 @@ void usb_host_power(bool on)
     powered = on;
     if (on) {
         USBH_Start(&host);
+        phy_vbus_force(true);
     } else {
         active = false;
         USBH_Stop(&host);
         USB_DriveVbus(USB1_OTG_HS, 0);
+        phy_vbus_force(false);
     }
 }
 
@@ -168,6 +344,8 @@ void usb_host_shutdown(void)
     powered = false;
     USBH_Stop(&host);                   /* 5 V coupé, cœur arrêté */
     USB_DriveVbus(USB1_OTG_HS, 0);
+    phy_vbus_force(false);              /* avant de couper les horloges du cœur */
+    vbus_forced = false;
     USBH_DeInit(&host);
     USBH_LL_DeInit(&host);              /* interruption et horloges coupées */
     __HAL_RCC_USB1_OTG_HS_FORCE_RESET();

@@ -286,6 +286,8 @@ static void modem_tick(void)
 
 static replay_status_t st;
 static uint32_t ready_at, last_ms, frac_ms;
+static bool hold_end;                   /* replay_hold_end : fin tenue pour l'épisode suivant */
+static uint32_t ended_at;
 static uint32_t live_ms, delay_ms;      /* radio en ligne : durée d'écoute, retard sur le direct */
 #define LIVE_KEPT_S 180u                /* ce que le poste garde d'un direct pour y reculer */
 
@@ -326,6 +328,13 @@ static void advance(void)
         advance_live(now, el);
         return;
     }
+    if (st.ended) {
+        if (st.state != REPLAY_PAUSED && now - ended_at > 100000) {   /* comme le vrai lecteur */
+            st.ended = hold_end = false;
+            st.state = REPLAY_OFF;
+        }
+        return;
+    }
     if (st.state == REPLAY_STARTING && (int32_t)(now - ready_at) >= 0)
         st.state = REPLAY_PLAYING;
     if (st.state != REPLAY_PLAYING)
@@ -334,8 +343,14 @@ static void advance(void)
     st.pos_s += frac_ms / 1000;
     frac_ms %= 1000;
     if (st.pos_s >= st.dur_s) {
-        st.state = REPLAY_OFF;
         st.end_seq++;
+        if (hold_end) {
+            st.ended = true;            /* en silence, jusqu'à l'épisode suivant */
+            st.state = REPLAY_STARTING;
+            ended_at = now;
+        } else {
+            st.state = REPLAY_OFF;
+        }
     }
 }
 
@@ -410,6 +425,7 @@ bool replay_active(void)
 
 void webradio_play(const webradio_t *w)
 {
+    st.ended = hold_end = false;
     memset(&st.item, 0, sizeof st.item);
     snprintf(st.item.show, sizeof st.item.show, "%s", w->name);
     st.station[0] = 0;
@@ -436,6 +452,7 @@ void webradio_shift(int32_t seconds)
 
 void replay_play(const replay_item_t *it, const char *station)
 {
+    st.ended = hold_end = false;
     st.live = false;
     st.item = *it;
     snprintf(st.station, sizeof st.station, "%s", station);
@@ -454,13 +471,25 @@ void replay_pause(bool pause)
 
 void replay_seek(uint32_t s)
 {
-    if (st.state != REPLAY_OFF && !st.live)
+    if (st.state != REPLAY_OFF && !st.live) {
         st.pos_s = s < st.dur_s ? s : st.dur_s - 2;
+        if (st.ended) {             /* comme le vrai lecteur : l'émission reprend, sa fin reviendra */
+            st.ended = false;
+            st.state = REPLAY_PLAYING;
+        }
+    }
+}
+
+void replay_hold_end(bool hold)
+{
+    if (st.state != REPLAY_OFF && !st.live)
+        hold_end = hold;
 }
 
 void replay_stop(void)
 {
     st.state = REPLAY_OFF;
+    st.ended = hold_end = false;
 }
 
 void replay_off(void)
